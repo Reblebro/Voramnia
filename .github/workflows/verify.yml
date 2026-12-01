@@ -1,0 +1,59 @@
+name: Voramnia verification
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang lld gcc make python3
+      - run: |
+          mkdir -p evidence
+          clang --version | tee evidence/toolchain.txt
+          lld-link --version | tee -a evidence/toolchain.txt
+          gcc --version | tee -a evidence/toolchain.txt
+          python3 --version | tee -a evidence/toolchain.txt
+          set -o pipefail
+          make VM_STORAGE=1 test 2>&1 | tee evidence/host-tests.log
+          cp build/voramnia.img evidence/voramnia.img
+          cp build/EFI/BOOT/BOOTX64.EFI evidence/BOOTX64.EFI
+          make clean
+          make VM_STORAGE=1 all
+          cmp evidence/voramnia.img build/voramnia.img
+          cmp evidence/BOOTX64.EFI build/EFI/BOOT/BOOTX64.EFI
+          (cd evidence && sha256sum voramnia.img BOOTX64.EFI > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-${{ github.sha }}
+          path: evidence/
+          retention-days: 7
+  boot:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-${{ github.sha }}
+          path: evidence
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf python3
+      - run: |
+          (cd evidence && sha256sum -c SHA256SUMS)
+          dpkg-query -W qemu-system-x86 ovmf | tee evidence/firmware-versions.txt
+          python3 tools/sovereignty_gate.py --image evidence/voramnia.img --out guest-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guest-evidence-${{ github.sha }}
+          path: |
+            guest-evidence/
+            evidence/firmware-versions.txt
+          retention-days: 7

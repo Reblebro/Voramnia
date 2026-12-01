@@ -1,0 +1,57 @@
+#include "graphics.h"
+#include "memory.h"
+#include "pci.h"
+#include "input.h"
+#include "io.h"
+#include "interrupts.h"
+#include "vm.h"
+#include "timer.h"
+#include "virtio_state.h"
+static void serial_init(void){outb(0x3f9,0);outb(0x3fb,0x80);outb(0x3f8,1);outb(0x3fb,3);outb(0x3fa,0xc7);outb(0x3fc,0x0b);}
+static void log(const char*s){for(;*s;s++){unsigned n=10000;while(n--&&!(inb(0x3fd)&0x20)){}if(inb(0x3fd)&0x20)outb(0x3f8,*s);}}
+static void hex(uint64_t x){char s[19]="0x0000000000000000";for(int i=17;i>=2;i--){s[i]="0123456789abcdef"[x&15];x>>=4;}log(s);}
+static void value(const char*s,uint64_t x){log(s);hex(x);log("\r\n");}
+void fatal_exception(uint64_t vector,uint64_t error,uint64_t rip){log("VORAMNIA: FATAL EXCEPTION\r\n");value("VECTOR ",vector);value("ERROR ",error);value("RIP ",rip);if(vector==14){uint64_t cr2;__asm__ volatile("mov %%cr2,%0":"=r"(cr2));value("CR2 ",cr2);}for(;;)__asm__ volatile("cli; hlt");}
+static uint32_t pci_port(void*ctx,uint8_t b,uint8_t s,uint8_t f,uint8_t reg){(void)ctx;outl(0xcf8,0x80000000u|((uint32_t)b<<16)|((uint32_t)s<<11)|((uint32_t)f<<8)|(reg&0xfc));return inl(0xcfc);}
+static struct desktop d,old;
+static _Alignas(4096) uint64_t tables[512][512];
+static struct vm vm;
+static void halt(void) __attribute__((noreturn));
+static void halt(void){for(;;)__asm__ volatile("cli; hlt");}
+static int paging(const struct boot_info*b,uint64_t apic){
+ uint64_t cr4;__asm__ volatile("mov %%cr4,%0":"=r"(cr4));
+ /* Retain existing mappings rather than switching paging mode or active PCIDs. */
+ if(cr4&((1ULL<<12)|(1ULL<<17)))return 0;
+ uint32_t a0,b0,c0,d0;__asm__ volatile("cpuid":"=a"(a0),"=b"(b0),"=c"(c0),"=d"(d0):"a"(1),"c"(0));
+ if(!(d0&(1u<<16)))return 0; /* PAT support */
+ __asm__ volatile("rdmsr":"=a"(a0),"=d"(d0):"c"(0x277));
+ if((a0&255)!=6||(a0>>24)!=0)return 0; /* WB RAM, UC device mappings */
+ if(!vm_init(&vm,tables,512)||!vm_map(&vm,b->framebuffer,b->framebuffer_size,VM_UC))return 0;
+ if(apic&&!vm_map(&vm,apic,4096,VM_UC))return 0;
+ if(b->acpi.madt_valid)for(unsigned i=0;i<b->acpi.ioapic_count;i++)if(!vm_map(&vm,b->acpi.ioapic[i],4096,VM_UC))return 0;
+ if(!vm_firmware_ram(&vm,b->memory_map,b->map_size,b->descriptor_size))return 0;
+ /* Every byte of loader code/data is mapped by firmware descriptors. Check the
+    live stack, boot information, code and page-table pool before switching. */
+ uintptr_t sp;__asm__ volatile("mov %%rsp,%0":"=r"(sp));
+ if(!vm_lookup(&vm,sp,0,0)||!vm_lookup(&vm,(uintptr_t)b,0,0)||!vm_lookup(&vm,(uintptr_t)paging,0,0)||!vm_lookup(&vm,(uintptr_t)tables,0,0)||!vm_lookup(&vm,(uintptr_t)tables+sizeof tables-1,0,0))return 0;
+ cr4&=~(1ULL<<7);__asm__ volatile("mov %0,%%cr4"::"r"(cr4):"memory");
+ __asm__ volatile("mov %0,%%cr3"::"r"((uintptr_t)tables):"memory");uint64_t active;__asm__ volatile("mov %%cr3,%0":"=r"(active));return (active&VM_ADDR)==(uintptr_t)tables;
+}
+extern unsigned char kernel_stack[],kernel_stack_end[];
+static struct physmem mem;
+static struct pci_inventory pci;
+static struct keyboard kb;
+static struct mouse mouse;
+/* Explicit struct copy avoids a freestanding compiler-generated memcpy. */
+static void copy_desktop(struct desktop*to,const struct desktop*from){unsigned char*a=(unsigned char*)to;const unsigned char*b=(const unsigned char*)from;for(size_t i=0;i<sizeof(*to);i++)a[i]=b[i];}
+void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORAMNIA: EXIT_BOOT_SERVICES OK\r\nVORAMNIA: IDT READY\r\n");uintptr_t sp;uint16_t cs,ss;__asm__ volatile("mov %%rsp,%0; mov %%cs,%1; mov %%ss,%2":"=r"(sp),"=r"(cs),"=r"(ss));if(sp<(uintptr_t)kernel_stack||sp>=(uintptr_t)kernel_stack_end||cs!=8||ss!=16)halt();log("VORAMNIA: STACK AND SEGMENTS VERIFIED\r\n");
+ int valid_memory=phys_init(&mem,b->memory_map,b->map_size,b->descriptor_size,b->framebuffer,b->framebuffer_size);
+ uint64_t apic=local_apic_address();int own_paging=valid_memory&&paging(b,apic);log(own_paging?"VORAMNIA: PAGING OWNED\r\n":"VORAMNIA: PAGING FALLBACK\r\n");if(own_paging)value("VORAMNIA: PAGE TABLES ",vm.used);
+ if(valid_memory){value("VORAMNIA: FREE PAGES ",mem.free_pages);uint64_t a=phys_alloc(&mem,1,1);value("VORAMNIA: RESERVED TEST PAGE ",a);if(own_paging&&a&&vm_lookup(&vm,a,0,0)){volatile uint64_t*p=(volatile uint64_t*)(uintptr_t)a;*p=0x564f52414d4e4941ULL;if(*p!=0x564f52414d4e4941ULL)halt();*p=0;log("VORAMNIA: PAGE WRITE VERIFIED\r\n");if(!phys_free(&mem,a,1)||phys_free(&mem,a,1)||mem.free_pages!=mem.total_pages)halt();log("VORAMNIA: PAGE RELEASE VERIFIED\r\n");}}else log("VORAMNIA: MEMORY MAP REJECTED\r\n");
+ value("VORAMNIA: ACPI RSDP VALID ",b->acpi.rsdp_valid);value("VORAMNIA: ACPI FADT VALID ",b->acpi.fadt_valid);
+ uint32_t original=inl(0xcf8);outl(0xcf8,0x80000000u);if(inl(0xcf8)==0x80000000u){pci_scan(&pci,pci_port,0);value("VORAMNIA: PCI DEVICES ",pci.total);for(unsigned i=0;i<pci.count;i++){struct pci_device*p=&pci.devices[i];log("PCI ");hex(((uint64_t)p->bus<<16)|((uint64_t)p->slot<<8)|p->func);log(" ID ");hex(((uint64_t)p->vendor<<16)|p->device);log(" CLASS ");hex(((uint64_t)p->baseclass<<16)|((uint64_t)p->subclass<<8)|p->prog_if);log("\r\n");}}else log("VORAMNIA: PCI LEGACY CONFIG UNAVAILABLE\r\n");outl(0xcf8,original);
+ int mouse_ok=b->acpi.has_8042&&ps2_mouse_init();log(mouse_ok?"VORAMNIA: PS2 MOUSE READY\r\n":"VORAMNIA: PS2 MOUSE UNAVAILABLE\r\n");desktop_init(&d,b->width,b->height);
+ struct state_io storage;int disk=own_paging&&virtio_state_init(&pci,pci_port,0,&storage);if(disk){struct state_layout layout;int r=state_load(&storage,&layout);if(r>=0)log("VORAMNIA: STATE DISK READY\r\n");if(r==1){state_apply(&d,&layout);value("VORAMNIA: RESTORED GENERATION ",layout.generation);value("VORAMNIA: RESTORED X ",d.preferred[0].x);value("VORAMNIA: RESTORED Y ",d.preferred[0].y);}if(r<0)disk=0;}draw_desktop(b,&d);log("VORAMNIA: DESKTOP READY\r\n");
+ int clock=own_paging&&timer_start(&b->acpi);if(clock){__asm__ volatile("sti":::"memory");log("VORAMNIA: TIMER ARMED\r\n");for(unsigned tries=0;tries<16;tries++){__asm__ volatile("cli":::"memory");uint64_t before=timer_ticks();__asm__ volatile("sti; hlt; cli":::"memory");uint64_t after=timer_ticks();__asm__ volatile("sti":::"memory");if(after>before){value("VORAMNIA: IDLE TICKS BEFORE ",before);value("VORAMNIA: IDLE TICKS AFTER ",after);log("VORAMNIA: HALT WAKE VERIFIED\r\n");break;}}}else log("VORAMNIA: TIMER FALLBACK\r\n");
+ if(b->acpi.fadt_valid&&!b->acpi.has_8042){log("VORAMNIA: NO 8042; HALTING INPUT LOOP\r\n");if(!clock)halt();while(!timer_ticks())__asm__ volatile("hlt");log("VORAMNIA: TIMER IRQ VERIFIED\r\n");for(;;)__asm__ volatile("hlt");}
+ unsigned reported=0;for(;;){if(clock&&!reported&&timer_ticks()){reported=1;log("VORAMNIA: TIMER IRQ VERIFIED\r\n");}unsigned st=inb(0x64);if(st==0xff||!(st&1)){if(clock)__asm__ volatile("hlt":::"memory");else __asm__ volatile("pause");continue;}unsigned sc=inb(0x60);if(st&0xc0){if(st&0x20)mouse.count=0;else kb.extended=kb.skip=0;continue;}if(st&0x20){int dx,dy;unsigned buttons;if(!mouse_ok||!mouse_byte(&mouse,sc,&dx,&dy,&buttons))continue;copy_desktop(&old,&d);desktop_mouse(&d,dx,dy,buttons);}else{enum action a;if(!keyboard_byte(&kb,sc,&a))continue;copy_desktop(&old,&d);if(a==SAVE){uint64_t g;if(disk&&state_save(&storage,&d,&g)==1){value("VORAMNIA: SAVED GENERATION ",g);value("VORAMNIA: SAVED X ",d.preferred[0].x);value("VORAMNIA: SAVED Y ",d.preferred[0].y);}else log("VORAMNIA: SAVE FAILED\r\n");continue;}desktop_action(&d,a);}redraw_desktop(b,&old,&d);value("VORAMNIA: REDRAW PIXELS ",graphics_writes());value("VORAMNIA: ICON X ",d.icons[0].x);value("VORAMNIA: ICON Y ",d.icons[0].y);log("VORAMNIA: INPUT APPLIED\r\n");}}

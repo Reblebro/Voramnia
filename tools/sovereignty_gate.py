@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Three cold boots; real guest input and persistent layout. Never uses host disks.
+VM storage build: make VM_STORAGE=1 test. Artifacts are evidence, not success by existence.
+"""
+import argparse, hashlib, json, pathlib, re, shutil, socket, struct, subprocess, tempfile, time, zlib
+
+BASE = ("EXIT_BOOT_SERVICES OK", "IDT READY", "STACK AND SEGMENTS VERIFIED",
+        "PAGING OWNED", "PAGE WRITE VERIFIED", "PAGE RELEASE VERIFIED",
+        "STATE DISK READY", "DESKTOP READY", "TIMER ARMED", "HALT WAKE VERIFIED", "TIMER IRQ VERIFIED")
+BAD = ("FATAL EXCEPTION", "PAGING FALLBACK", "TIMER FALLBACK", "MEMORY MAP REJECTED", "SAVE FAILED")
+
+def digest(path):
+    with path.open('rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()
+
+def state_image(path):
+    b = bytearray(512); b[:8] = b'VORAST01'; struct.pack_into('<Q', b, 8, 2048)
+    struct.pack_into('<I', b, 508, zlib.crc32(b[:508]))
+    with path.open('xb') as f:
+        f.write(b); f.truncate(2048 * 512)
+
+def serial_ok(s):
+    if any(x in s for x in BAD): raise RuntimeError('guest reported fatal/fallback state')
+    lines = s.splitlines(); i = 0
+    for line in lines:
+        if i < len(BASE) and line == 'VORAMNIA: ' + BASE[i]: i += 1
+    return i == len(BASE)
+
+def last_value(s, key):
+    m = re.findall(r'^VORAMNIA: '+re.escape(key)+r' (0x[0-9a-f]{16})\r?$', s, re.M)
+    if not m: raise RuntimeError('missing serial value: '+key)
+    return int(m[-1], 16)
+
+def pixels(path):
+    raw = path.read_bytes(); m = re.match(rb'P6\s+(\d+)\s+(\d+)\s+255\s', raw)
+    if not m: raise RuntimeError('bad PPM screenshot')
+    w,h = map(int,m.groups()); data = raw[m.end():]
+    if not (640<=w<=16384 and 480<=h<=16384) or len(data)!=w*h*3:
+        raise RuntimeError('invalid screenshot dimensions or length')
+    if len(set(data[::3])) < 4: raise RuntimeError('blank or implausibly uniform framebuffer')
+    return w,h,data
+
+def visual_change(before,after):
+    a=pixels(before); b=pixels(after)
+    if a[:2]!=b[:2] or a[2]==b[2]: raise RuntimeError('no independent visual change')
+    return sum(a[2][i:i+3]!=b[2][i:i+3] for i in range(0,len(a[2]),3))
+
+class QMP:
+    def __init__(self,path,vm,deadline):
+        self.sock=socket.socket(socket.AF_UNIX); self.sock.settimeout(5)
+        while True:
+            if vm.poll() is not None or time.monotonic()>deadline: raise RuntimeError('QMP connection deadline or VM exit')
+            try: self.sock.connect(str(path)); break
+            except (FileNotFoundError,ConnectionRefusedError): time.sleep(.1)
+        self.f=self.sock.makefile('rwb'); self.seq=0
+        if 'QMP' not in self._read(): raise RuntimeError('missing QMP greeting')
+        self.call('qmp_capabilities')
+    def _read(self):
+        l=self.f.readline()
+        if not l: raise RuntimeError('QMP closed')
+        return json.loads(l)
+    def call(self,cmd,**args):
+        self.seq+=1; self.f.write((json.dumps({'execute':cmd,'arguments':args,'id':self.seq})+'\n').encode());self.f.flush()
+        for _ in range(256):
+            r=self._read()
+            if r.get('id')!=self.seq:continue
+            if 'error' in r: raise RuntimeError(str(r['error']))
+            if 'return' not in r: raise RuntimeError('malformed QMP result')
+            return r['return']
+        raise RuntimeError('too many unrelated QMP events')
+    def key(self,key):
+        self.call('input-send-event',events=[{'type':'key','data':{'down':True,'key':{'type':'qcode','data':key}}}]);time.sleep(.12)
+        self.call('input-send-event',events=[{'type':'key','data':{'down':False,'key':{'type':'qcode','data':key}}}]);time.sleep(.12)
+    def close(self):self.f.close();self.sock.close()
+
+def wait(vm,log,deadline,predicate):
+    while time.monotonic()<deadline:
+        s=log.read_text(errors='replace') if log.exists() else ''
+        if any(x in s for x in BAD): raise RuntimeError('guest failure marker')
+        if vm.poll() is not None: raise RuntimeError(f'VM prematurely exited: {vm.returncode}')
+        if predicate(s):return s
+        time.sleep(.1)
+    raise TimeoutError('guest milestone deadline')
+
+def regular(path):
+    if not path.is_file() or path.is_symlink(): raise ValueError('requires a regular nonsymlink file: '+str(path))
+    return path.resolve()
+
+def run_boot(a,q,image,code,vars_,disk,run,expected):
+    run.mkdir(); log=run/'serial.log'; stderr=run/'qemu.stderr'; deadline=time.monotonic()+a.timeout
+    with tempfile.TemporaryDirectory(prefix='vora-') as temp:
+        t=pathlib.Path(temp); nv=t/'vars.fd';shutil.copyfile(vars_,nv); sock=t/'qmp.sock'
+        cmd=[q,'-machine','q35','-accel','tcg','-cpu','max','-m',str(a.memory),'-smp','1','-display','none','-monitor','none','-nic','none','-no-reboot','-qmp',f'unix:{sock},server=on,wait=off',
+             '-drive',f'if=pflash,format=raw,readonly=on,file={code}', '-drive',f'if=pflash,format=raw,file={nv}',
+             '-drive',f'if=none,id=system,format=raw,readonly=on,file={image}', '-device','virtio-blk-pci,drive=system,disable-legacy=on,bootindex=1',
+             '-drive',f'if=none,id=state,format=raw,cache=directsync,file={disk}', '-device','virtio-blk-pci,drive=state,disable-modern=on,vectors=0', '-serial',f'file:{log}']
+        (run/'command.json').write_text(json.dumps(cmd,indent=2)); before=digest(disk); result={'before_disk':before,'system_sha256':digest(image),'status':'FAIL'}
+        with stderr.open('wb') as err, subprocess.Popen(cmd,stdout=subprocess.DEVNULL,stderr=err) as vm:
+            m=None
+            try:
+                m=QMP(sock,vm,deadline); s=wait(vm,log,deadline,serial_ok);result['boot_seconds']=round(a.timeout-(deadline-time.monotonic()),3)
+                if last_value(s,'IDLE TICKS AFTER')<=last_value(s,'IDLE TICKS BEFORE'):raise RuntimeError('no observed tick advancement during idle')
+                m.call('screendump',filename=str(run/'before.ppm'));pixels(run/'before.ppm')
+                if expected is None:
+                    # Desktop default icon 0 is (24,56) on every supported viewport.
+                    for i,key in enumerate(['right','down','right']):
+                        m.key(key);s=wait(vm,log,deadline,lambda v:v.count('VORAMNIA: INPUT APPLIED')>=i+1)
+                    xy=(last_value(s,'ICON X'),last_value(s,'ICON Y'))
+                    if xy!=(26,57) or last_value(s,'REDRAW PIXELS')==0:raise RuntimeError('unexpected real input coordinates/redraw')
+                    m.call('screendump',filename=str(run/'after.ppm'));result['changed_pixels']=visual_change(run/'before.ppm',run/'after.ppm')
+                    m.key('f2');s=wait(vm,log,deadline,lambda v:'VORAMNIA: SAVED Y ' in v)
+                    expected=(last_value(s,'SAVED GENERATION'),last_value(s,'SAVED X'),last_value(s,'SAVED Y'))
+                    if expected!=(1,26,57):raise RuntimeError('wrong save receipt')
+                else:
+                    got=tuple(last_value(s,'RESTORED '+k) for k in ('GENERATION','X','Y'))
+                    if got!=expected:raise RuntimeError(f'wrong restored state: {got}')
+                    if pixels(run/'before.ppm')!=pixels(run.parent/'boot-1'/'after.ppm'):raise RuntimeError('restored framebuffer differs from committed layout')
+                time.sleep(.5);s=log.read_text(errors='replace')
+                if any(x in s for x in BAD) or vm.poll() is not None:raise RuntimeError('late guest failure')
+                m.call('quit');vm.wait(timeout=10)
+                if vm.returncode!=0:raise RuntimeError('nonzero controlled QEMU exit')
+                after=digest(disk);result['after_disk']=after
+                if run.name=='boot-1' and before==after:raise RuntimeError('state media never changed')
+                if run.name!='boot-1' and before!=after:raise RuntimeError('unexpected state media change on read-only restoration')
+                result['layout']=expected;result['status']='PASS';return expected
+            except Exception as e:
+                result['error']=repr(e);raise
+            finally:
+                if vm.poll() is None:
+                    vm.terminate()
+                    try:vm.wait(timeout=5)
+                    except subprocess.TimeoutExpired:vm.kill();vm.wait()
+                if m:m.close()
+                result['exit_code']=vm.returncode; (run/'receipt.json').write_text(json.dumps(result,indent=2))
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--image',type=pathlib.Path,default=pathlib.Path('build/voramnia.img'));p.add_argument('--code',type=pathlib.Path,default=pathlib.Path('/usr/share/OVMF/OVMF_CODE_4M.fd'));p.add_argument('--vars',type=pathlib.Path,default=pathlib.Path('/usr/share/OVMF/OVMF_VARS_4M.fd'));p.add_argument('--out',type=pathlib.Path,default=pathlib.Path('build/sovereignty-evidence'));p.add_argument('--memory',type=int,default=512);p.add_argument('--timeout',type=int,default=90);a=p.parse_args()
+    q=shutil.which('qemu-system-x86_64');a.out=a.out.resolve();a.out.mkdir(parents=True,exist_ok=False)
+    if not q or not a.code.is_file() or not a.vars.is_file():
+        (a.out/'gate.json').write_text(json.dumps({'status':'BLOCKED','reason':'QEMU or matching OVMF missing','guest_boots':0},indent=2));raise SystemExit('BLOCKED: missing QEMU/OVMF')
+    image,code,vars_=map(regular,(a.image,a.code,a.vars));
+    if not (128<=a.memory<=4096 and 10<=a.timeout<=240):raise ValueError('invalid bounded VM configuration')
+    disk=a.out/'state.img';state_image(disk);initial=digest(image);expected=None;count=0
+    receipt={'status':'FAIL','image_sha256':initial,'code_sha256':digest(code),'vars_sha256':digest(vars_),'qemu':subprocess.check_output([q,'--version'],text=True).splitlines()[0],'guest_boots':0}
+    try:
+        for i in range(1,4):
+            expected=run_boot(a,q,image,code,vars_,disk,a.out/f'boot-{i}',expected);count+=1
+            if digest(image)!=initial:raise RuntimeError('system image was mutated')
+        receipt['status']='PASS';receipt['layout']=expected
+    except Exception as e:receipt['error']=repr(e);raise
+    finally:receipt['guest_boots']=count;(a.out/'gate.json').write_text(json.dumps(receipt,indent=2))
+if __name__=='__main__':main()
