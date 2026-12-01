@@ -1,0 +1,7 @@
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "memory.h"
+static void put(unsigned char*p,uint64_t n,unsigned len){for(unsigned i=0;i<len;i++)p[i]=(unsigned char)(n>>(8*i));}
+int main(void){unsigned char map[48]={0};put(map,7,4);put(map+8,0x100000,8);put(map+24,4096,8);struct physmem m;assert(phys_init(&m,map,48,48,0,0));struct mem_range active[256];unsigned count=0;uint32_t seed=91;for(unsigned n=0;n<10000;n++){seed=seed*1664525u+1013904223u;if(count&&(count==256||((seed>>16)&1))){unsigned i=(seed>>4)%count;struct mem_range a=active[i];assert(!phys_free(&m,a.base,a.pages+1));assert(phys_free(&m,a.base,a.pages));assert(!phys_free(&m,a.base,a.pages));active[i]=active[--count];}else{uint64_t pages=(seed>>8)%17+1,align=1ull<<((seed>>20)%5),p=phys_alloc(&m,pages,align);if(p){assert(!(p%(align*4096)));for(unsigned i=0;i<count;i++)assert(p+pages*4096<=active[i].base||active[i].base+active[i].pages*4096<=p);active[count++]=(struct mem_range){p,pages};}}uint64_t used=0,free=0;for(unsigned i=0;i<count;i++)used+=active[i].pages;for(size_t i=0;i<m.count;i++){free+=m.free[i].pages;if(i)assert(m.free[i-1].base+m.free[i-1].pages*4096<=m.free[i].base);}assert(used+free==m.total_pages&&free==m.free_pages&&m.owned_count==count);}while(count){struct mem_range a=active[--count];assert(phys_free(&m,a.base,a.pages));}assert(m.count==1&&m.free_pages==4096&&m.free[0].base==0x100000);puts("PASS: 10000 randomized allocation/release operations, ownership, overlap, exact free, double-free rejection and full coalescence.");}

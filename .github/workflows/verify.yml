@@ -1,0 +1,91 @@
+name: Voramnia verification
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch exact public review source with matching Git object format
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          REVIEW_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+        run: |
+          case "${#EXPECTED_SHA}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git check-ref-format "refs/heads/$REVIEW_REF"
+          git init -q --object-format="$format" .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "refs/heads/$REVIEW_REF"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - run: sudo apt-get update && sudo apt-get install -y clang lld gcc make python3
+      - run: |
+          mkdir -p evidence
+          clang --version | tee evidence/toolchain.txt
+          lld-link --version | tee -a evidence/toolchain.txt
+          gcc --version | tee -a evidence/toolchain.txt
+          python3 --version | tee -a evidence/toolchain.txt
+          set -o pipefail
+          make VM_STORAGE=1 test 2>&1 | tee evidence/host-tests.log
+          cp build/voramnia.img evidence/voramnia.img
+          cp build/EFI/BOOT/BOOTX64.EFI evidence/BOOTX64.EFI
+          make clean
+          make VM_STORAGE=1 all
+          cmp evidence/voramnia.img build/voramnia.img
+          cmp evidence/BOOTX64.EFI build/EFI/BOOT/BOOTX64.EFI
+          (cd evidence && sha256sum voramnia.img BOOTX64.EFI > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: candidate-${{ github.event.pull_request.head.sha || github.sha }}
+          path: evidence/
+          retention-days: 7
+  boot:
+    needs: build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Fetch exact public review source with matching Git object format
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          REVIEW_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+        run: |
+          case "${#EXPECTED_SHA}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git check-ref-format "refs/heads/$REVIEW_REF"
+          git init -q --object-format="$format" .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "refs/heads/$REVIEW_REF"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-${{ github.event.pull_request.head.sha || github.sha }}
+          path: evidence
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf python3
+      - run: |
+          (cd evidence && sha256sum -c SHA256SUMS)
+          dpkg-query -W qemu-system-x86 ovmf | tee evidence/firmware-versions.txt
+          python3 tools/sovereignty_gate.py --image evidence/voramnia.img --out guest-evidence
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: guest-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            guest-evidence/
+            evidence/firmware-versions.txt
+          retention-days: 7

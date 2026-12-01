@@ -1,0 +1,9 @@
+#ifndef VORAMNIA_ACPI_H
+#define VORAMNIA_ACPI_H
+#include <stdint.h>
+#include <stddef.h>
+#define MAX_IOAPIC 16
+struct acpi_info {unsigned rsdp_valid,fadt_valid,has_8042,legacy_devices,madt_valid,has_pic,ioapic_count;uint64_t ioapic[MAX_IOAPIC];};
+typedef const unsigned char* (*acpi_resolve)(void*,uint64_t,size_t);
+void acpi_probe(struct acpi_info*,uint64_t,acpi_resolve,void*);
+#endif
