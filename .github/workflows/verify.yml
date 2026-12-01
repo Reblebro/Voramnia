@@ -12,14 +12,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
-          persist-credentials: false
-      - name: Verify source revision
+      - name: Fetch exact public review source with matching Git object format
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          REVIEW_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+        run: |
+          case "${#EXPECTED_SHA}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git check-ref-format "refs/heads/$REVIEW_REF"
+          git init -q --object-format="$format" .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "refs/heads/$REVIEW_REF"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - run: sudo apt-get update && sudo apt-get install -y clang lld gcc make python3
       - run: |
           mkdir -p evidence
@@ -48,14 +56,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
-          persist-credentials: false
-      - name: Verify source revision
+      - name: Fetch exact public review source with matching Git object format
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          REVIEW_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+        run: |
+          case "${#EXPECTED_SHA}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git check-ref-format "refs/heads/$REVIEW_REF"
+          git init -q --object-format="$format" .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "refs/heads/$REVIEW_REF"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - uses: actions/download-artifact@v4
         with:
           name: candidate-${{ github.event.pull_request.head.sha || github.sha }}
