@@ -137,3 +137,20 @@ design a quiescent handoff rather than force a pre-boot takeover.
 A ready clock would permit moving toward controlled DMA and ALIVE.
 Neither scenario is a Wi-Fi connection, and trial images do not scan or
 request a password.
+
+### Integrated initialization test, not included in Trial 9
+
+The next bring-up engine now runs the pinned initialization image through
+the coherent-memory, transfer and receive modules together. A transport
+must prove ownership before mapping, acknowledge the correct ticket
+before each staging buffer reuse, and establish idle DMA before release.
+The engine stops after the initialization ALIVE; it starts no firmware
+runtime or RF activity. An uncertain stop retains the DMA buffers rather
+than risking reuse.
+
+The host test uses the known API-36 image with a mock controller. It
+covers all eleven initialization chunks, delayed ALIVE, stale transfer
+acknowledgments, RF block, short DMA mappings, timeout, and a teardown
+that must quarantine buffers. The production PCI interrupt, power and
+DMA-engine callbacks are still absent from owner builds. Neither Trial 9
+nor this source checkpoint establishes a ThinkPad connection.
