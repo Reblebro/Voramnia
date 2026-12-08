@@ -16,7 +16,33 @@ static const char*names[ICON_COUNT]={"NAROTH","AETHER","NEXIO","PARALLAX","SCALE
 static const uint32_t colors[ICON_COUNT]={0xa78bfa,0x57c5e8,0x70e0b1,0xf1ad69,0xded8f5};
 static void icon_draw(const struct desktop*d,int i){int x=d->icons[i].x,y=d->icons[i].y,sel=i==d->selected;uint32_t c=colors[i];rect(x,y,ICON_W,ICON_H,sel?0x272345:0x151b2e);rect(x,y,ICON_W,2,sel?c:0x394059);rect(x+35,y+10,42,42,0x0e1323);rect(x+39,y+14,34,34,c);rect(x+44,y+19,24,24,0x151b2e);
  rect(x+43,y+18,26,26,0x151b2e);char letter[2]={names[i][0],0};text(x+50,y+23,letter,2,c);text(x+8,y+62,names[i],2,0xe5e8f6);}
-static void scene(const struct desktop*d){int w=d->w,h=d->h;for(int y=cy0;y<cy1;y++){unsigned t=(unsigned)y*20/(unsigned)h;rect(0,y,w,1,((10+t/2)<<16)|((13+t/2)<<8)|(25+t));}for(int i=0;i<72;i++){unsigned x=((unsigned)i*7919+117)%w,y=((unsigned)i*3571+91)%h;rect(x,y,i%11==0?2:1,1,0x38405d);}rect(0,0,w,TOP_H,0x101525);rect(0,TOP_H-1,w,1,0x454065);text(16,12,"VORAMNIA SOVEREIGNTY",2,0xe8e5ff);text(w-204,12,"KERNEL MODE",2,0x80d9c0);for(int i=0;i<ICON_COUNT;i++)if(i!=d->selected)icon_draw(d,i);icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);if(d->mouse_visible){for(int j=0;j<15;j++){int n=j<10?j/2+2:2;rect(d->mx,d->my+j,n,1,0x101525);if(n>2)rect(d->mx+1,d->my+j,n-2,1,0xffffff);}}}
+/* Deterministic, clipped procedural wallpaper; no assets or animation required. */
+static uint32_t star_hash(uint32_t n){n^=n>>16;n*=0x7feb352du;n^=n>>15;n*=0x846ca68bu;return n^(n>>16);}
+static void wallpaper(int w,int h){
+ for(int y=cy0;y<cy1;y++){unsigned t=(unsigned)y*12/(unsigned)h;rect(0,y,w,1,((3+t/3)<<16)|((5+t/3)<<8)|(12+t));}
+ for(unsigned i=0;i<840;i++){
+  uint32_t a=star_hash(i+31),b=star_hash(i+1901);
+  int x=(int)(a%(unsigned)w),y=(int)(b%(unsigned)h);
+  if(i<520){int spread=h/3;int offset=(int)(b%(unsigned)spread)-spread/2;y=h/3+x*h/(3*w)+offset;rect(x,y,1,1,(i%5==0)?0x34314e:0x181d36);}
+  else {uint32_t c=i%17==0?0xa4b5d6:i%4==0?0x52658b:0x303b58;rect(x,y,1,1,c);if(i%53==0){rect(x-1,y,3,1,0x52658b);rect(x,y-1,1,3,0x52658b);rect(x,y,1,1,0xc0cbe0);}}
+ }
+}
+static void settings_draw(const struct desktop*d){
+ int x=(d->w-SETTINGS_W)/2,y=(d->h-SETTINGS_H)/2;
+ rect(x,y,SETTINGS_W,SETTINGS_H,0x111827);rect(x,y,SETTINGS_W,1,0x52658b);
+ rect(x,y,SETTINGS_W,32,0x1b2438);text(x+12,y+9,"SETTINGS / SYSTEM / UPDATES",2,0xe5e8f6);
+ rect(x+SETTINGS_W-32,y,32,32,0x303b58);text(x+SETTINGS_W-21,y+9,"X",2,0xffffff);
+ text(x+20,y+48,"UPDATE POLICY",2,0xbfc4d9);
+ text(x+20,y+68,"MANUAL ONLY",2,0x80d9c0);
+ text(x+20,y+96,"INSTALLED BUILD: SOVEREIGNTY",1,0xe5e8f6);
+ text(x+20,y+112,"AUTOMATIC CHECKS / DOWNLOADS / INSTALLS: OFF",1,0xbfc4d9);
+ text(x+20,y+128,"NETWORK UPDATER NOT AVAILABLE IN THIS BUILD",1,0xbfc4d9);
+ text(x+20,y+144,"DOWNLOAD / INSTALL / ROLLBACK: NOT AVAILABLE",1,0xbfc4d9);
+ rect(x+20,y+SETTINGS_CHECK_Y,SETTINGS_CHECK_W,SETTINGS_CHECK_H,0x303b58);
+ text(x+28,y+SETTINGS_CHECK_Y+7,"CHECK UPDATES",2,0xe5e8f6);
+ text(x+20,y+216,d->update_check_requested?"CHECK UNAVAILABLE: NO NETWORK SERVICE":"F4 CHECK / ESC CLOSE",1,0xbfc4d9);
+}
+static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(0,0,w,TOP_H,0x101525);rect(0,TOP_H-1,w,1,0x454065);text(16,12,"VORAMNIA SOVEREIGNTY",2,0xe8e5ff);rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);for(int i=0;i<ICON_COUNT;i++)if(i!=d->selected)icon_draw(d,i);icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);if(d->settings_open)settings_draw(d);if(d->mouse_visible){for(int j=0;j<15;j++){int n=j<10?j/2+2:2;rect(d->mx,d->my+j,n,1,0x101525);if(n>2)rect(d->mx+1,d->my+j,n-2,1,0xffffff);}}}
 static void region(const struct desktop*d,int x,int y,int w,int h){cx0=x<0?0:x;cy0=y<0?0:y;cx1=x+w>d->w?d->w:x+w;cy1=y+h>d->h?d->h:y+h;if(cx0<cx1&&cy0<cy1)scene(d);}
 void draw_desktop(const struct boot_info*b,const struct desktop*d){fb=b;writes=0;region(d,0,0,d->w,d->h);}
-void redraw_desktop(const struct boot_info*b,const struct desktop*old,const struct desktop*d){if(old->w!=d->w||old->h!=d->h){draw_desktop(b,d);return;}fb=b;writes=0;for(int i=0;i<ICON_COUNT;i++){int moved=old->icons[i].x!=d->icons[i].x||old->icons[i].y!=d->icons[i].y;int sel=(i==old->selected)!=(i==d->selected);if(moved||sel){region(d,old->icons[i].x,old->icons[i].y,ICON_W,ICON_H);if(moved)region(d,d->icons[i].x,d->icons[i].y,ICON_W,ICON_H);}}if(old->selected!=d->selected||old->step!=d->step||old->icons[old->selected].x!=d->icons[d->selected].x||old->icons[old->selected].y!=d->icons[d->selected].y)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);if(old->mouse_visible!=d->mouse_visible||old->mx!=d->mx||old->my!=d->my){if(old->mouse_visible)region(d,old->mx,old->my,8,15);if(d->mouse_visible)region(d,d->mx,d->my,8,15);}}
+void redraw_desktop(const struct boot_info*b,const struct desktop*old,const struct desktop*d){if(old->w!=d->w||old->h!=d->h){draw_desktop(b,d);return;}fb=b;writes=0;if(old->settings_open!=d->settings_open||old->update_check_requested!=d->update_check_requested)region(d,(d->w-SETTINGS_W)/2,(d->h-SETTINGS_H)/2,SETTINGS_W,SETTINGS_H);for(int i=0;i<ICON_COUNT;i++){int moved=old->icons[i].x!=d->icons[i].x||old->icons[i].y!=d->icons[i].y;int sel=(i==old->selected)!=(i==d->selected);if(moved||sel){region(d,old->icons[i].x,old->icons[i].y,ICON_W,ICON_H);if(moved)region(d,d->icons[i].x,d->icons[i].y,ICON_W,ICON_H);}}if(old->selected!=d->selected||old->step!=d->step||old->icons[old->selected].x!=d->icons[d->selected].x||old->icons[old->selected].y!=d->icons[d->selected].y)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);if(old->mouse_visible!=d->mouse_visible||old->mx!=d->mx||old->my!=d->my){if(old->mouse_visible)region(d,old->mx,old->my,8,15);if(d->mouse_visible)region(d,d->mx,d->my,8,15);}}

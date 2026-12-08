@@ -3,8 +3,22 @@ static int clamp(int x,int lo,int hi){ if(hi<lo)hi=lo; return x<lo?lo:x>hi?hi:x;
 static void project(struct desktop*d,int i){d->icons[i].x=clamp(d->preferred[i].x,0,d->w-ICON_W);d->icons[i].y=clamp(d->preferred[i].y,TOP_H,d->h-BOTTOM_H-ICON_H);}
 void desktop_place(struct desktop*d,int i,int x,int y){if(i<0||i>=ICON_COUNT)return;d->preferred[i].x=clamp(x,0,d->w-ICON_W);d->preferred[i].y=clamp(y,TOP_H,d->h-BOTTOM_H-ICON_H);project(d,i);}
 void desktop_resize(struct desktop*d,int w,int h){if(w<640||h<480||w>16384||h>16384)return;d->w=w;d->h=h;for(int i=0;i<ICON_COUNT;i++)project(d,i);d->mx=clamp(d->mx,0,w-1);d->my=clamp(d->my,0,h-1);d->drag=-1;}
-void desktop_init(struct desktop*d,int w,int h){d->w=w;d->h=h;d->selected=0;d->step=1;d->mx=w/2;d->my=h/2;d->drag=-1;d->grab_x=d->grab_y=0;d->buttons=d->mouse_visible=0;int rows=(h-TOP_H-BOTTOM_H-16)/(ICON_H+12);if(rows<1)rows=1;for(int i=0;i<ICON_COUNT;i++)desktop_place(d,i,24+(i/rows)*(ICON_W+12),TOP_H+16+(i%rows)*(ICON_H+12));}
-void desktop_action(struct desktop*d,enum action a){int i=d->selected,x=d->icons[i].x,y=d->icons[i].y;switch(a){case LEFT:x-=d->step;break;case RIGHT:x+=d->step;break;case UP:y-=d->step;break;case DOWN:y+=d->step;break;case NEXT:d->selected=(i+1)%ICON_COUNT;return;case PREVIOUS:d->selected=(i+ICON_COUNT-1)%ICON_COUNT;return;case SAVE:return;case STEP:d->step=d->step==1?16:1;return;case RESET:{int mx=d->mx,my=d->my;unsigned visible=d->mouse_visible,buttons=d->buttons;desktop_init(d,d->w,d->h);d->mx=mx;d->my=my;d->mouse_visible=visible;d->buttons=buttons;return;}}desktop_place(d,i,x,y);}
+void desktop_init(struct desktop*d,int w,int h){d->w=w;d->h=h;d->selected=0;d->step=1;d->mx=w/2;d->my=h/2;d->drag=-1;d->grab_x=d->grab_y=0;d->buttons=d->mouse_visible=d->settings_open=d->update_check_requested=0;int rows=(h-TOP_H-BOTTOM_H-16)/(ICON_H+12);if(rows<1)rows=1;for(int i=0;i<ICON_COUNT;i++)desktop_place(d,i,24+(i/rows)*(ICON_W+12),TOP_H+16+(i%rows)*(ICON_H+12));}
+void desktop_action(struct desktop*d,enum action a){
+ if(a==SETTINGS){d->settings_open=!d->settings_open;d->update_check_requested=0;d->drag=-1;return;}
+ if(a==CLOSE_SETTINGS){d->settings_open=0;d->update_check_requested=0;return;}
+ if(a==CHECK_UPDATES){if(d->settings_open)d->update_check_requested=1;return;}
+ if(d->settings_open)return;
+ int i=d->selected,x=d->icons[i].x,y=d->icons[i].y;switch(a){case LEFT:x-=d->step;break;case RIGHT:x+=d->step;break;case UP:y-=d->step;break;case DOWN:y+=d->step;break;case NEXT:d->selected=(i+1)%ICON_COUNT;return;case PREVIOUS:d->selected=(i+ICON_COUNT-1)%ICON_COUNT;return;case SAVE:case SETTINGS:case CLOSE_SETTINGS:case CHECK_UPDATES:return;case STEP:d->step=d->step==1?16:1;return;case RESET:{int mx=d->mx,my=d->my;unsigned visible=d->mouse_visible,buttons=d->buttons;desktop_init(d,d->w,d->h);d->mx=mx;d->my=my;d->mouse_visible=visible;d->buttons=buttons;return;}}desktop_place(d,i,x,y);}
 
 static int hit(const struct desktop*d,int i){return d->mx>=d->icons[i].x&&d->mx<d->icons[i].x+ICON_W&&d->my>=d->icons[i].y&&d->my<d->icons[i].y+ICON_H;}
-void desktop_mouse(struct desktop*d,int dx,int dy,unsigned buttons){d->mouse_visible=1;d->mx=clamp(d->mx+clamp(dx,-32768,32768),0,d->w-1);d->my=clamp(d->my+clamp(dy,-32768,32768),0,d->h-1);if((buttons&1)&&!(d->buttons&1)){int i=d->selected;if(!hit(d,i)){for(i=ICON_COUNT-1;i>=0;i--)if(hit(d,i))break;}d->drag=i;if(i>=0){d->selected=i;d->grab_x=d->mx-d->icons[i].x;d->grab_y=d->my-d->icons[i].y;}}if((buttons&1)&&d->drag>=0)desktop_place(d,d->drag,d->mx-d->grab_x,d->my-d->grab_y);if(!(buttons&1))d->drag=-1;d->buttons=buttons;}
+void desktop_mouse(struct desktop*d,int dx,int dy,unsigned buttons){d->mouse_visible=1;d->mx=clamp(d->mx+clamp(dx,-32768,32768),0,d->w-1);d->my=clamp(d->my+clamp(dy,-32768,32768),0,d->h-1);if((buttons&1)&&!(d->buttons&1)&&d->mx>=d->w-SETTINGS_BUTTON_W&&d->my<TOP_H){desktop_action(d,SETTINGS);d->buttons=buttons;return;}
+ if(d->settings_open){
+  int x=(d->w-SETTINGS_W)/2,y=(d->h-SETTINGS_H)/2;
+  if((buttons&1)&&!(d->buttons&1)){
+   if(d->mx>=x+SETTINGS_W-32&&d->mx<x+SETTINGS_W&&d->my>=y&&d->my<y+32)desktop_action(d,CLOSE_SETTINGS);
+   else if(d->mx>=x+20&&d->mx<x+20+SETTINGS_CHECK_W&&d->my>=y+SETTINGS_CHECK_Y&&d->my<y+SETTINGS_CHECK_Y+SETTINGS_CHECK_H)desktop_action(d,CHECK_UPDATES);
+  }
+  d->drag=-1;d->buttons=buttons;return;
+ }
+ if((buttons&1)&&!(d->buttons&1)){int i=d->selected;if(!hit(d,i)){for(i=ICON_COUNT-1;i>=0;i--)if(hit(d,i))break;}d->drag=i;if(i>=0){d->selected=i;d->grab_x=d->mx-d->icons[i].x;d->grab_y=d->my-d->icons[i].y;}}if((buttons&1)&&d->drag>=0)desktop_place(d,d->drag,d->mx-d->grab_x,d->my-d->grab_y);if(!(buttons&1))d->drag=-1;d->buttons=buttons;}
