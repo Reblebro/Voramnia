@@ -10,5 +10,8 @@ struct state_layout {uint64_t generation; struct icon icons[ICON_COUNT]; unsigne
 int state_load(const struct state_io*,struct state_layout*);
 int state_save(const struct state_io*,const struct desktop*,uint64_t*);
 void state_apply(struct desktop*,const struct state_layout*);
+/* Independent note journal at sectors 3/4; layout sectors remain unchanged. */
+int state_note_load(const struct state_io*,struct note*,uint64_t*);
+int state_note_save(const struct state_io*,const struct note*,uint64_t*);
 void state_format_header(unsigned char [STATE_SECTOR]);
 #endif

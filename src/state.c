@@ -12,3 +12,54 @@ static int scan(const struct state_io*io,struct state_layout*l,int*slot){unsigne
 int state_load(const struct state_io*io,struct state_layout*l){int slot;return scan(io,l,&slot);}
 int state_save(const struct state_io*io,const struct desktop*d,uint64_t*generation){struct state_layout prior;int slot;int r=scan(io,&prior,&slot);if(r<0||!io->write||!io->flush||!d||d->selected<0||d->selected>=ICON_COUNT||(d->step!=1&&d->step!=16))return -1;uint64_t g=r?prior.generation:0;if(g==UINT64_MAX)return -1;unsigned char p[STATE_SECTOR];init(p,record);put(p+8,g+1,8);put(p+16,(unsigned)d->selected,4);put(p+20,(unsigned)d->step,4);for(unsigned i=0;i<ICON_COUNT;i++){int x=d->preferred[i].x,y=d->preferred[i].y;if(x<0||x>16384||y<0||y>16384)return -1;put(p+24+8*i,(unsigned)x,4);put(p+28+8*i,(unsigned)y,4);}put(p+508,crc(p,508),4);unsigned target=slot==1?2:1;if(!io->write(io->ctx,target,p)||!io->flush(io->ctx))return -1;unsigned char check[STATE_SECTOR];if(!io->read(io->ctx,target,check))return -1;for(unsigned i=0;i<STATE_SECTOR;i++)if(check[i]!=p[i])return -1;if(generation)*generation=g+1;return 1;}
 void state_apply(struct desktop*d,const struct state_layout*l){for(unsigned i=0;i<ICON_COUNT;i++)d->preferred[i]=l->icons[i];d->selected=(int)l->selected;d->step=(int)l->step;desktop_resize(d,d->w,d->h);}
+
+static const unsigned char note_magic[8]={'V','O','R','A','N','T','0','1'};
+static int note_valid_text(const struct note*n){
+ if(!n||n->length>NOTE_CAPACITY)return 0;
+ for(unsigned i=0;i<n->length;i++){unsigned char c=(unsigned char)n->text[i];if(c!='\n'&&(c<32||c>126))return 0;}
+ return 1;
+}
+static int note_decode(const unsigned char*p,struct note*n,uint64_t*g){
+ if(!valid(p,note_magic))return 0;
+ uint64_t gen=get(p+8,8),len=get(p+16,4);
+ if(!gen||len>NOTE_CAPACITY)return 0;
+ n->length=(unsigned)len;
+ for(unsigned i=0;i<n->length;i++)n->text[i]=(char)p[20+i];
+ n->text[n->length]=0;
+ if(!note_valid_text(n))return 0;
+ *g=gen;return 1;
+}
+static int note_scan(const struct state_io*io,struct note*n,uint64_t*g,unsigned*slot){
+ unsigned char p[STATE_SECTOR];struct note a,b;uint64_t ga=0,gb=0;
+ if(!io||!io->read||!io->read(io->ctx,0,p)||!valid(p,magic)||get(p+8,8)!=STATE_DISK_SECTORS)return -1;
+ if(!io->read(io->ctx,3,p))return -1;
+ int va=note_decode(p,&a,&ga);
+ if(!io->read(io->ctx,4,p))return -1;
+ int vb=note_decode(p,&b,&gb);
+ if(!va&&!vb){*slot=0;*g=0;n->length=0;n->text[0]=0;return 0;}
+ if(va&&vb&&ga==gb)return -1;
+ *slot=va&&(!vb||ga>gb)?3:4;
+ const struct note*s=*slot==3?&a:&b;
+ *g=*slot==3?ga:gb;n->length=s->length;
+ for(unsigned i=0;i<=s->length;i++)n->text[i]=s->text[i];
+ return 1;
+}
+int state_note_load(const struct state_io*io,struct note*n,uint64_t*g){
+ if(!n||!g)return -1;
+ unsigned slot;return note_scan(io,n,g,&slot);
+}
+int state_note_save(const struct state_io*io,const struct note*n,uint64_t*g){
+ if(!note_valid_text(n))return -1;
+ struct note prior;uint64_t generation;unsigned slot;
+ int r=note_scan(io,&prior,&generation,&slot);
+ if(r<0||generation==UINT64_MAX||!io->write||!io->flush)return -1;
+ unsigned char p[STATE_SECTOR],check[STATE_SECTOR];
+ init(p,note_magic);put(p+8,generation+1,8);put(p+16,n->length,4);
+ for(unsigned i=0;i<n->length;i++)p[20+i]=(unsigned char)n->text[i];
+ put(p+508,crc(p,508),4);
+ unsigned target=slot==3?4:3;
+ if(!io->write(io->ctx,target,p)||!io->flush(io->ctx)||!io->read(io->ctx,target,check))return -1;
+ for(unsigned i=0;i<STATE_SECTOR;i++)if(p[i]!=check[i])return -1;
+ if(g)*g=generation+1;
+ return 1;
+}

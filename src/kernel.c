@@ -51,7 +51,36 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  value("VORAMNIA: ACPI RSDP VALID ",b->acpi.rsdp_valid);value("VORAMNIA: ACPI FADT VALID ",b->acpi.fadt_valid);
  uint32_t original=inl(0xcf8);outl(0xcf8,0x80000000u);if(inl(0xcf8)==0x80000000u){pci_scan(&pci,pci_port,0);value("VORAMNIA: PCI DEVICES ",pci.total);for(unsigned i=0;i<pci.count;i++){struct pci_device*p=&pci.devices[i];log("PCI ");hex(((uint64_t)p->bus<<16)|((uint64_t)p->slot<<8)|p->func);log(" ID ");hex(((uint64_t)p->vendor<<16)|p->device);log(" CLASS ");hex(((uint64_t)p->baseclass<<16)|((uint64_t)p->subclass<<8)|p->prog_if);log("\r\n");}}else log("VORAMNIA: PCI LEGACY CONFIG UNAVAILABLE\r\n");outl(0xcf8,original);
  int mouse_ok=b->acpi.has_8042&&ps2_mouse_init();log(mouse_ok?"VORAMNIA: PS2 MOUSE READY\r\n":"VORAMNIA: PS2 MOUSE UNAVAILABLE\r\n");desktop_init(&d,b->width,b->height);
- struct state_io storage;int disk=own_paging&&virtio_state_init(&pci,pci_port,0,&storage);if(disk){struct state_layout layout;int r=state_load(&storage,&layout);if(r>=0)log("VORAMNIA: STATE DISK READY\r\n");if(r==1){state_apply(&d,&layout);value("VORAMNIA: RESTORED GENERATION ",layout.generation);value("VORAMNIA: RESTORED X ",d.preferred[0].x);value("VORAMNIA: RESTORED Y ",d.preferred[0].y);}if(r<0)disk=0;}draw_desktop(b,&d);log("VORAMNIA: DESKTOP READY\r\n");
+ struct state_io storage;int disk=own_paging&&virtio_state_init(&pci,pci_port,0,&storage);if(disk){struct state_layout layout;int r=state_load(&storage,&layout);if(r>=0)log("VORAMNIA: STATE DISK READY\r\n");if(r==1){state_apply(&d,&layout);value("VORAMNIA: RESTORED GENERATION ",layout.generation);value("VORAMNIA: RESTORED X ",d.preferred[0].x);value("VORAMNIA: RESTORED Y ",d.preferred[0].y);}if(r<0)disk=0;}
+ if(disk){uint64_t generation=0;int r=state_note_load(&storage,&d.note,&generation);if(r>=0){d.notes_storage=1;d.notes_status=r?NOTE_SAVED:NOTE_EMPTY;if(r==1){value("VORAMNIA: NOTE RESTORED GENERATION ",generation);value("VORAMNIA: NOTE RESTORED LENGTH ",d.note.length);}}}
+#ifndef VORAMNIA_VM_STORAGE
+ log("VORAMNIA: HARDWARE PREVIEW STORAGE DISABLED\r\n");
+#endif
+ d.hardware.valid=1;d.hardware.ram_mib=valid_memory?(unsigned)(mem.free_pages/256>UINT32_MAX?UINT32_MAX:mem.free_pages/256):0;
+ d.hardware.paging=own_paging;d.hardware.acpi=b->acpi.rsdp_valid;d.hardware.ps2_advertised=b->acpi.has_8042;d.hardware.mouse_ready=mouse_ok;d.hardware.layout_storage=disk;
+ d.hardware.pci_total=pci.total;d.hardware.pci_count=pci.count;
+ for(unsigned i=0;i<pci.count;i++){const struct pci_device*p=&pci.devices[i];
+  if(p->baseclass==1&&p->subclass==8&&p->prog_if==2)d.hardware.nvme++;
+  if(p->baseclass==1&&p->subclass==6)d.hardware.sata++;
+  if(p->baseclass==0x0c&&p->subclass==3)d.hardware.usb++;
+  if(p->baseclass==2)d.hardware.network++;
+  if(p->baseclass==3)d.hardware.display++;
+ }
+ draw_desktop(b,&d);log("VORAMNIA: DESKTOP READY\r\n");
  int clock=own_paging&&timer_start(&b->acpi);if(clock){__asm__ volatile("sti":::"memory");log("VORAMNIA: TIMER ARMED\r\n");for(unsigned tries=0;tries<16;tries++){__asm__ volatile("cli":::"memory");uint64_t before=timer_ticks();__asm__ volatile("sti; hlt; cli":::"memory");uint64_t after=timer_ticks();__asm__ volatile("sti":::"memory");if(after>before){value("VORAMNIA: IDLE TICKS BEFORE ",before);value("VORAMNIA: IDLE TICKS AFTER ",after);log("VORAMNIA: HALT WAKE VERIFIED\r\n");break;}}}else log("VORAMNIA: TIMER FALLBACK\r\n");
  if(b->acpi.fadt_valid&&!b->acpi.has_8042){log("VORAMNIA: NO 8042; HALTING INPUT LOOP\r\n");if(!clock)halt();while(!timer_ticks())__asm__ volatile("hlt");log("VORAMNIA: TIMER IRQ VERIFIED\r\n");for(;;)__asm__ volatile("hlt");}
- unsigned reported=0;for(;;){if(clock&&!reported&&timer_ticks()){reported=1;log("VORAMNIA: TIMER IRQ VERIFIED\r\n");}unsigned st=inb(0x64);if(st==0xff||!(st&1)){if(clock)__asm__ volatile("hlt":::"memory");else __asm__ volatile("pause");continue;}unsigned sc=inb(0x60);if(st&0xc0){if(st&0x20)mouse.count=0;else kb.extended=kb.skip=0;continue;}if(st&0x20){int dx,dy;unsigned buttons;if(!mouse_ok||!mouse_byte(&mouse,sc,&dx,&dy,&buttons))continue;copy_desktop(&old,&d);desktop_mouse(&d,dx,dy,buttons);}else{enum action a;if(!keyboard_byte(&kb,sc,&a))continue;copy_desktop(&old,&d);if(a==SAVE){uint64_t g;if(disk&&state_save(&storage,&d,&g)==1){value("VORAMNIA: SAVED GENERATION ",g);value("VORAMNIA: SAVED X ",d.preferred[0].x);value("VORAMNIA: SAVED Y ",d.preferred[0].y);}else log("VORAMNIA: SAVE FAILED\r\n");continue;}desktop_action(&d,a);}redraw_desktop(b,&old,&d);value("VORAMNIA: REDRAW PIXELS ",graphics_writes());value("VORAMNIA: ICON X ",d.icons[0].x);value("VORAMNIA: ICON Y ",d.icons[0].y);log("VORAMNIA: INPUT APPLIED\r\n");}}
+ unsigned reported=0;for(;;){if(clock&&!reported&&timer_ticks()){reported=1;log("VORAMNIA: TIMER IRQ VERIFIED\r\n");}unsigned st=inb(0x64);if(st==0xff||!(st&1)){if(clock)__asm__ volatile("hlt":::"memory");else __asm__ volatile("pause");continue;}unsigned sc=inb(0x60);if(st&0xc0){if(st&0x20)mouse.count=0;else kb.extended=kb.skip=0;continue;}if(st&0x20){int dx,dy;unsigned buttons;if(!mouse_ok||!mouse_byte(&mouse,sc,&dx,&dy,&buttons))continue;copy_desktop(&old,&d);desktop_mouse(&d,dx,dy,buttons);}else{enum action a=SAVE;unsigned char ch=0;if(d.notes_open){if(!keyboard_editor_byte(&kb,sc,&a,&ch))continue;}else if(!keyboard_byte(&kb,sc,&a))continue;copy_desktop(&old,&d);
+ if(ch){if(!desktop_note_char(&d,ch))continue;}
+ else if(a==SAVE&&d.notes_open){uint64_t g;if(d.notes_storage&&state_note_save(&storage,&d.note,&g)==1){d.notes_status=NOTE_SAVED;value("VORAMNIA: NOTE SAVED GENERATION ",g);value("VORAMNIA: NOTE SAVED LENGTH ",d.note.length);}else d.notes_status=d.notes_storage?NOTE_SAVE_FAILED:NOTE_VOLATILE;}
+ else if(a==SAVE){uint64_t g;if(disk&&state_save(&storage,&d,&g)==1){value("VORAMNIA: SAVED GENERATION ",g);value("VORAMNIA: SAVED X ",d.preferred[0].x);value("VORAMNIA: SAVED Y ",d.preferred[0].y);}else log("VORAMNIA: SAVE FAILED\r\n");continue;}else desktop_action(&d,a);}
+ if(d.update_check_pending){d.update_check_pending=0;
+  if(disk){offline_inspect(&storage,(struct update_version){0,0,OWNER_PREVIEW_PATCH},&d.offline);
+   if(d.offline.status!=OFFLINE_ABSENT)d.update_check_result=UPDATE_NOT_READY;
+  }else d.offline.status=OFFLINE_ABSENT;
+ }
+ if(d.update_request_pending){
+  unsigned op=d.update_request_pending;d.update_request_pending=0;
+  int ok=disk&&(op==1?offline_request(&storage,(struct update_version){0,0,OWNER_PREVIEW_PATCH},&d.offline):offline_cancel(&storage));
+  d.update_request_result=ok?(op==1?1u:2u):3u;
+ }
+ redraw_desktop(b,&old,&d);value("VORAMNIA: REDRAW PIXELS ",graphics_writes());value("VORAMNIA: ICON X ",d.icons[0].x);value("VORAMNIA: ICON Y ",d.icons[0].y);value("VORAMNIA: SETTINGS OPEN ",d.settings_open);value("VORAMNIA: SETTINGS PAGE ",d.settings_page);value("VORAMNIA: UPDATE DECISION ",d.update_check_result);value("VORAMNIA: OFFLINE STATUS ",d.offline.status);value("VORAMNIA: UPDATE REQUEST ",d.update_request_result);value("VORAMNIA: NOTES OPEN ",d.notes_open);value("VORAMNIA: NOTES LENGTH ",d.note.length);log("VORAMNIA: INPUT APPLIED\r\n");}}

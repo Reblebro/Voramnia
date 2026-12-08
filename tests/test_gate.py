@@ -26,4 +26,20 @@ with tempfile.TemporaryDirectory() as tmp:
     except RuntimeError:pass
     else:raise AssertionError('accepted truncated screenshot')
     g.state_image(t/'state.img');assert (t/'state.img').stat().st_size==2048*512
+with tempfile.TemporaryDirectory() as tmp:
+    import struct,zlib
+    disk=pathlib.Path(tmp)/'state.img';g.state_image(disk)
+    try:g.note_record(disk)
+    except RuntimeError:pass
+    else:raise AssertionError('blank journal accepted')
+    raw=bytearray(512);raw[:8]=b'VORANT01'
+    struct.pack_into('<QI',raw,8,1,len(g.NOTE_FIXTURE));raw[20:20+len(g.NOTE_FIXTURE)]=g.NOTE_FIXTURE
+    struct.pack_into('<I',raw,508,zlib.crc32(raw[:508]))
+    with disk.open('r+b') as f:f.seek(3*512);f.write(raw)
+    assert g.note_record(disk)==(1,g.NOTE_FIXTURE)
+    raw[20]^=1
+    with disk.open('r+b') as f:f.seek(3*512);f.write(raw)
+    try:g.note_record(disk)
+    except RuntimeError:pass
+    else:raise AssertionError('corrupted journal accepted')
 print('PASS: 11 missing markers, reversed order, 5 fatal/fallback markers, missing value, unchanged/blank/truncated screenshot rejection, changed pixel witness and state image size.')

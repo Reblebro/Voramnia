@@ -4,6 +4,8 @@
 struct keyboard {unsigned extended,skip;};
 struct mouse {unsigned count;unsigned char packet[3];};
 int keyboard_byte(struct keyboard*,unsigned char,enum action*);
+/* Editor input supports a deliberate uppercase US-keyboard subset. */
+int keyboard_editor_byte(struct keyboard*,unsigned char,enum action*,unsigned char*);
 int mouse_byte(struct mouse*,unsigned char,int*,int*,unsigned*);
 int ps2_mouse_init(void);
 #endif
