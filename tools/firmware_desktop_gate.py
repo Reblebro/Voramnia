@@ -109,6 +109,9 @@ def run(args):
                 qmp.key("k")
                 frame_until(qmp,out,"notes-typed",lambda f:
                     crop(f,nx+19,ny+65,30,24)!=crop(blank,nx+19,ny+65,30,24))
+                qmp.key("apostrophe")
+                frame_until(qmp,out,"notes-apostrophe",lambda f:
+                    sample(f,nx+36,ny+69)==(229,232,246))
                 qmp.key("f8")
                 time.sleep(.20)
                 if b"EXIT_BOOT_SERVICES OK" in serial.read_bytes():
@@ -129,11 +132,11 @@ def run(args):
     if before!=filehash(args.image):
         raise RuntimeError("Boot image unexpectedly changed")
     data={"physical_thinkpad":False,"i8042":False,"boot_services_input":True,
-          "usb_keyboard_selection_and_notes":True,"usb_pointer_motion_and_click":True,
+          "usb_keyboard_selection_and_notes":True,"notes_apostrophe_visible":True,"usb_pointer_motion_and_click":True,
           "native_handoff":True,"boot_media_unchanged":True,
           "entry":"explicit R" if args.explicit else "automatic no-8042 fallback"}
     (out/"receipt.json").write_text(json.dumps(data,indent=2)+"\n")
-    print("PASS: no-PS/2 USB HID keyboard and click, Notes, F8+N native boot, unchanged image.")
+    print("PASS: no-PS/2 USB HID keyboard and click, rendered apostrophe, F8+N native boot, unchanged image.")
 
 
 if __name__=="__main__":

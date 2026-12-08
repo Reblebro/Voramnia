@@ -19,6 +19,8 @@ int main(void){
  assert(efi_desktop_apply_key(&d,15,0)==EFI_DESK_APPLIED&&d.notes_open&&!d.settings_open);
  assert(efi_desktop_apply_key(&d,0,'z')==EFI_DESK_APPLIED&&d.note.text[0]=='Z');
  assert(efi_desktop_apply_key(&d,0,'\r')==EFI_DESK_APPLIED&&d.note.text[1]=='\n');
+ assert(efi_desktop_apply_key(&d,0,39)==EFI_DESK_APPLIED&&d.note.text[2]==39);
+ assert(efi_desktop_apply_key(&d,0,0x2019)==EFI_DESK_APPLIED&&d.note.text[3]==39);
  assert(efi_desktop_apply_key(&d,0,0x2022)==EFI_DESK_IGNORED);
  assert(!d.notes_storage);
  assert(efi_desktop_apply_key(&d,18,0)==EFI_DESK_NATIVE);

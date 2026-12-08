@@ -9,6 +9,11 @@ static const uint8_t letters[36][7]={
 static const struct boot_info* fb;
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
 static unsigned firmware_status;
+static uint32_t*composite;
+static unsigned composite_stride;
+void graphics_firmware_buffer(uint32_t*buffer,unsigned stride){
+ composite=buffer;composite_stride=stride;
+}
 #define TRIAL_TAG "7"
 #else
 #define TRIAL_TAG "5"
@@ -18,8 +23,21 @@ static uint64_t writes;
 uint64_t graphics_writes(void){return writes;}
 static uint32_t chan(uint32_t v,uint32_t m){unsigned s=0;while(!(m&1)){m>>=1;s++;}return (uint32_t)(((uint64_t)v*m+127)/255)<<s;}
 static uint32_t pixel(uint32_t c){uint32_t r=c>>16&255,g=c>>8&255,b=c&255;if(fb->format==0)return r|(g<<8)|(b<<16);if(fb->format==1)return c;return chan(r,fb->red)|chan(g,fb->green)|chan(b,fb->blue);}
-static void rect(int x,int y,int w,int h,uint32_t c){if(x<cx0){w+=x-cx0;x=cx0;}if(y<cy0){h+=y-cy0;y=cy0;}if(x+w>cx1)w=cx1-x;if(y+h>cy1)h=cy1-y;if(w<=0||h<=0)return;writes+=(uint64_t)w*h;uint32_t p=pixel(c);volatile uint32_t*base=(volatile uint32_t*)(uintptr_t)fb->framebuffer;for(int j=0;j<h;j++){volatile uint32_t*q=base+(size_t)(y+j)*fb->stride+x;for(int i=0;i<w;i++)q[i]=p;}}
-static void text(int x,int y,const char*s,int z,uint32_t c){for(;*s;s++,x+=6*z){int k=*s>='A'&&*s<='Z'?*s-'A':*s>='0'&&*s<='9'?*s-'0'+26:-1;if(k>=0){for(int j=0;j<7;j++)for(int i=0;i<5;i++)if(letters[k][j]&(16>>i))rect(x+i*z,y+j*z,z,z,c);}else if(*s=='.')rect(x+2*z,y+6*z,z,z,c);else if(*s==','){rect(x+2*z,y+5*z,z,2*z,c);rect(x+z,y+6*z,z,z,c);}else if(*s=='-')rect(x+z,y+3*z,3*z,z,c);else if(*s==':'){rect(x+2*z,y+2*z,z,z,c);rect(x+2*z,y+5*z,z,z,c);}else if(*s=='/')for(int i=0;i<5;i++)rect(x+(4-i)*z,y+(i+1)*z,z,z,c);}}
+static void rect(int x,int y,int w,int h,uint32_t c){
+ if(x<cx0){w+=x-cx0;x=cx0;}if(y<cy0){h+=y-cy0;y=cy0;}
+ if(x+w>cx1)w=cx1-x;
+ if(y+h>cy1)h=cy1-y;
+ if(w<=0||h<=0)return;
+ writes+=(uint64_t)w*h;
+ uint32_t p=pixel(c);
+ volatile uint32_t*base=(volatile uint32_t*)(uintptr_t)fb->framebuffer;
+ unsigned stride=fb->stride;
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+ if(composite){base=composite;stride=composite_stride;}
+#endif
+ for(int j=0;j<h;j++){volatile uint32_t*q=base+(size_t)(y+j)*stride+x;for(int i=0;i<w;i++)q[i]=p;}
+}
+static void text(int x,int y,const char*s,int z,uint32_t c){for(;*s;s++,x+=6*z){int k=*s>='A'&&*s<='Z'?*s-'A':*s>='0'&&*s<='9'?*s-'0'+26:-1;if(k>=0){for(int j=0;j<7;j++)for(int i=0;i<5;i++)if(letters[k][j]&(16>>i))rect(x+i*z,y+j*z,z,z,c);}else if(*s=='.')rect(x+2*z,y+6*z,z,z,c);else if(*s==','){rect(x+2*z,y+5*z,z,2*z,c);rect(x+z,y+6*z,z,z,c);}else if(*s=='-')rect(x+z,y+3*z,3*z,z,c);else if((unsigned char)*s==39){rect(x+2*z,y,z,2*z,c);rect(x+z,y+2*z,z,z,c);}else if(*s=='"'){rect(x+z,y,z,2*z,c);rect(x+3*z,y,z,2*z,c);}else if(*s==':'){rect(x+2*z,y+2*z,z,z,c);rect(x+2*z,y+5*z,z,z,c);}else if(*s=='/')for(int i=0;i<5;i++)rect(x+(4-i)*z,y+(i+1)*z,z,z,c);}}
 static void number(int x,int y,unsigned n,uint32_t c){char s[12];int i=0;do{s[i++]=(char)('0'+n%10);n/=10;}while(n);for(int j=0;j<i/2;j++){char t=s[j];s[j]=s[i-j-1];s[i-j-1]=t;}s[i]=0;text(x,y,s,2,c);}
 static const char*names[ICON_COUNT]={"NAROTH","AETHER","NEXIO","PARALLAX","SCALE"};
 static const uint32_t colors[ICON_COUNT]={0xa78bfa,0x57c5e8,0x70e0b1,0xf1ad69,0xded8f5};
@@ -239,7 +257,23 @@ static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(
  if(d->settings_open)settings_draw(d);
  if(d->notes_open)notes_draw(d);
  if(d->mouse_visible){for(int j=0;j<15;j++){int n=j<10?j/2+2:2;rect(d->mx,d->my+j,n,1,0x101525);if(n>2)rect(d->mx+1,d->my+j,n-2,1,0xffffff);}}}
-static void region(const struct desktop*d,int x,int y,int w,int h){cx0=x<0?0:x;cy0=y<0?0:y;cx1=x+w>d->w?d->w:x+w;cy1=y+h>d->h?d->h:y+h;if(cx0<cx1&&cy0<cy1)scene(d);}
+static void region(const struct desktop*d,int x,int y,int w,int h){
+ cx0=x<0?0:x;cy0=y<0?0:y;cx1=x+w>d->w?d->w:x+w;cy1=y+h>d->h?d->h:y+h;
+ if(cx0>=cx1||cy0>=cy1)return;
+ scene(d);
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+ /* Scanout sees the finished region, never the wallpaper, panels and
+  * text presented in succession. No assumption about vblank timing. */
+ if(composite){
+  volatile uint32_t*screen=(volatile uint32_t*)(uintptr_t)fb->framebuffer;
+  for(int row=cy0;row<cy1;row++){
+   const uint32_t*src=composite+(size_t)row*composite_stride;
+   volatile uint32_t*dst=screen+(size_t)row*fb->stride;
+   for(int col=cx0;col<cx1;col++)dst[col]=src[col];
+  }
+ }
+#endif
+}
 #ifdef VORAMNIA_USB_TRIAL
 void draw_trial_status(const struct boot_info*b,const struct desktop*d,unsigned status){
  if(trial_status==status)return;
@@ -264,6 +298,9 @@ void draw_firmware_status(const struct boot_info*b,const struct desktop*d,unsign
 void draw_desktop(const struct boot_info*b,const struct desktop*d){fb=b;writes=0;region(d,0,0,d->w,d->h);}
 void redraw_desktop(const struct boot_info*b,const struct desktop*old,const struct desktop*d){if(old->w!=d->w||old->h!=d->h){draw_desktop(b,d);return;}fb=b;writes=0;
 #ifdef VORAMNIA_USB_TRIAL
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+ if(!(firmware_status&FW_DESKTOP))
+#endif
  if(old->notes_open!=d->notes_open||old->settings_open!=d->settings_open)
   region(d,report_x(d),report_y(d),REPORT_W,REPORT_H);
 #endif

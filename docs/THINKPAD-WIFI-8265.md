@@ -1,0 +1,57 @@
+# ThinkPad Wi-Fi: 8265 bring-up
+
+## Physical baseline
+
+Trial 7 on the ThinkPad X1 Yoga Gen 3 reports `8265 WI-FI FOUND`.
+That is a matching PCI configuration-space ID and network class, not
+BAR access, device firmware, scan results, or a network connection.
+Voramnia found neither of the UEFI WLAN protocols from its current
+boot path. Build the native path first; do not depend on Ethernet,
+changing firmware settings, or replacing Voramnia with Linux.
+
+## Verified off-device
+
+`iwl8265_upload.c` builds an ordered, testable transfer plan for Intel's
+API-36 firmware. It pins an exact SHA-256 and size, uses the two CPU
+section groups in each image, and keeps paged spans out of the initial
+DMA channel. It limits buffer lengths and addresses to the documented
+service descriptor and splits transfers at changes in SRAM window mode.
+A transfer needs its current completion ticket before the plan advances.
+Errors stop the sequence; a timeout is not permission to reuse DMA memory.
+It also recognizes the two legacy shapes of the initial ALIVE reply,
+without exposing raw pointers or marking the radio online.
+
+Tests run against the exact Intel blob from linux-firmware, not a mock
+blob alone. At 128 KiB per chunk, the initialization phase covers eleven
+chunks with 676,972 resident bytes, and the runtime phase covers ten
+chunks with 636,520 resident bytes. At 4 KiB they cover 169 and 158
+chunks, respectively. A one-byte firmware mutation is rejected. RX
+fixtures cover malformed headers, invalid lengths, truncation, failed
+firmware, and radio blocking. No real PCI configuration, DMA, RF, or
+network traffic is performed by this change, and no Intel blob is
+redistributed here.
+
+## Next end-to-end gates
+
+1. One dedicated controller: validate the BAR and ownership, take it out
+   of its inactive state, and establish bounded register reads. Keep the
+   installed OS and the USB boot path recoverable throughout.
+2. Map DMA correctly with a bounded lifetime, bring up the command and
+   RX rings, stage the initialization image, and require a real ALIVE
+   message on the actual ThinkPad. Stop and unwind on missing ALIVE or
+   if the device is not in a known state. A mock acknowledgement is
+   never sufficient for a hardware gate.
+3. Establish board NVM and regulatory data, load runtime and paging,
+   then prove a scan. Association and WPA authentication are separate.
+   Enter credentials locally in Voramnia, not in chats or logs.
+4. Prove IP and HTTPS on Wi-Fi, then check and apply signed updates only
+   on a local owner action. Keep a known-good boot path and test rollback
+   on the same USB before considering an internal install. Diagnostics
+   remain local unless a private receiver is purposefully configured.
+
+Primary references:
+- [Intel driver firmware release matrix](https://wireless.docs.kernel.org/en/latest/en/users/drivers/iwlwifi/core_release.html)
+- [API-36 firmware in linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/intel/iwlwifi/iwlwifi-8265-36.ucode)
+- [Legacy Flow Handler definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-fh.h)
+- [PCIe firmware service channel sequencing](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c)
+- [Firmware ALIVE wire layouts](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/alive.h)

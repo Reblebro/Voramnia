@@ -98,8 +98,12 @@ test: all
 	./build/test_efi_desktop
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fshort-wchar -DVORAMNIA_FIRMWARE_DESKTOP -Isrc tests/test_firmware_pointer.c src/uefi_desktop.c src/desktop.c -o build/test_firmware_pointer
 	./build/test_firmware_pointer
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_FIRMWARE_DESKTOP -Isrc tests/test_firmware_composite.c src/graphics.c src/desktop.c -o build/test_firmware_composite
+	./build/test_firmware_composite
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_fw.c src/iwl8265_fw.c -o build/test_iwl8265_fw
 	./build/test_iwl8265_fw
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_upload.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_upload
+	./build/test_iwl8265_upload
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_report_qr.c src/report_qr.c -o build/test_report_qr
 	./build/test_report_qr > build/test_report_qr.pgm
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_state.c src/state.c src/desktop.c -o build/test_state

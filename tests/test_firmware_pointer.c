@@ -89,6 +89,7 @@ static status delay(size_t n){
  assert(tick<=37);
  return 0;
 }
+void graphics_firmware_buffer(uint32_t*b,unsigned stride){(void)b;(void)stride;}
 void draw_firmware_status(const struct boot_info*b,const struct desktop*d,unsigned f){(void)b;(void)d;last_flags=f;}
 void draw_desktop(const struct boot_info*b,const struct desktop*d){(void)b;center_x=mx=d->mx;center_y=my=d->my;}
 void redraw_desktop(const struct boot_info*b,const struct desktop*old,const struct desktop*d){

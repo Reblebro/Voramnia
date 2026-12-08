@@ -26,6 +26,7 @@ enum efi_desktop_key efi_desktop_apply_key(struct desktop*d,uint16_t scan,uint16
  if(scan==SCAN_F8)return EFI_DESK_NATIVE;
  if(d->notes_open&&!scan){
   if(ch=='\r')ch='\n';
+  if(ch==0x2018||ch==0x2019)ch=39;
   if(ch>='a'&&ch<='z')ch-='a'-'A';
   if(ch<=127&&desktop_note_char(d,(unsigned char)ch))return EFI_DESK_APPLIED;
   return EFI_DESK_IGNORED;
@@ -84,6 +85,7 @@ typedef status (*efi_delay)(size_t);
 typedef status (*find_handles)(unsigned,const struct guid*,void*,size_t*,handle**);
 typedef status (*get_protocol)(handle,const struct guid*,void**);
 typedef status (*free_pool_fn)(void*);
+typedef status (*allocate_pool_fn)(unsigned,size_t,void**);
 enum { POINTER_MAX=12 };
 struct pointer_entry {void*protocol; unsigned buttons; struct efi_absolute_track track;};
 struct pointer_set {
@@ -217,6 +219,14 @@ void efi_input_desktop(struct system_table*s,const struct boot_info*b){
   if(abs.used||abs.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 7: firmware absolute pointer interface found.\r\n");
   s->conout->output(s->conout,L"Voramnia Trial 7: entering firmware input desktop.\r\n");
  }
+ /* Allocate only ordinary Boot Services memory; do not use GOP's framebuffer
+  * as a scratch surface. Cap this at 64 MiB and leave a no-allocation path. */
+ void*scratch=0;
+ uint64_t bytes=(uint64_t)b->width*b->height*sizeof(uint32_t);
+ if(bytes&&bytes<=64u*1024*1024&&s->boot->fn[5]&&s->boot->fn[6]&&
+    ((allocate_pool_fn)s->boot->fn[5])(4,(size_t)bytes,&scratch)==0&&scratch)
+  graphics_firmware_buffer(scratch,b->width);
+ else scratch=0;
  desktop_init(&view,b->width,b->height);
  draw_firmware_status(b,&view,flags);
  draw_desktop(b,&view);
@@ -257,6 +267,8 @@ void efi_input_desktop(struct system_table*s,const struct boot_info*b){
   if(delay(5000)!=0)break;
  }
  efi_usb_mouse_close(&direct);
+ graphics_firmware_buffer(0,0);
+ if(scratch)((free_pool_fn)s->boot->fn[6])(scratch);
  draw_firmware_status(b,&view,0);
 }
 #endif

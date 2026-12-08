@@ -256,3 +256,23 @@ native handoff. The guided signed update is restricted to Trial 6 on a
 verified USB volume; neither networking nor internal storage changes
 are part of this build. Physical Trial 7 acceptance still requires
 separate touchpad and TrackPoint movement/click checks.
+
+## Physical Trial 7 result and Wi-Fi follow-up
+
+On the ThinkPad X1 Yoga Gen 3, the owner confirmed that the keyboard and
+pointer work in the firmware desktop. The Wi-Fi badge reads
+`8265 WI-FI FOUND` (PCI identity observed, no firmware WLAN protocol
+detected, and no successful read-only CSR proof in this run). Do not
+interpret that badge as an associated radio or an internet connection.
+The OS still boots from the USB and does not have working native input,
+network updates, or persistent workspace state.
+
+The owner also reported layered flashing during interaction and a
+missing apostrophe in Notes. This follow-up draws completed dirty
+regions in an ordinary RAM buffer before copying them to the display.
+It stops redrawing the hidden native boot report when opening firmware
+panels. The Notes glyph renderer now draws apostrophes; the input path
+also normalizes Unicode curly apostrophes to the supported ASCII form.
+The framebuffer-equivalence test checks composition with padded stride,
+and the no-8042 QEMU test types and visually checks the apostrophe.
+No physical flicker re-test has been requested yet.
