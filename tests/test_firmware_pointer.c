@@ -101,6 +101,7 @@ int efi_usb_mouse_poll(struct efi_usb_mouse*m,int*x,int*y,unsigned*b){(void)m;(v
 void efi_usb_mouse_close(struct efi_usb_mouse*m){assert(!m->io);}
 enum iwl8265_probe_state efi_iwl8265_probe(struct system_table*s){(void)s;return 0;}
 enum iwl8265_clock_result efi_iwl8265_clock_test(handle h,struct system_table*s){(void)h;(void)s;return IWL_CLOCK_NOT_FOUND;}
+enum iwl8265_clock_result efi_iwl8265_inspect(struct system_table*s){(void)s;return IWL_CLOCK_NOT_FOUND;}
 int main(void){
  struct boot_services bs={0};
  bs.fn[6]=free_fake;bs.fn[16]=on_handle;bs.fn[28]=delay;bs.fn[36]=locate_handles;

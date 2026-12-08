@@ -101,3 +101,28 @@ still no hardware binding for the common buffer, ring programming, or
 ALIVE verification on the ThinkPad; Trial 8 is unchanged.
 
 Reference: [legacy RX ring programming](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/rx.c).
+
+### Physical Trial 8 result and ownership follow-up
+
+The owner saw `8265 CARD IN USE` after the test on the X1 Yoga 3rd Gen.
+That is a completed diagnostic refusal, not a failed F4 keystroke or a
+Wi-Fi connection. The Trial 8 label combines multiple device matches,
+pre-existing firmware ownership, refusal of the PCI I/O lease, an already
+enabled bus master, and a busy MAC. It does not identify which condition
+occurred on this ThinkPad. Repeating the same Trial 8 check will not
+disambiguate it. Do not disconnect a firmware driver or clear a PCI
+master just because the generic message appeared.
+
+The source now distinguishes these outcomes without weakening the guard.
+On startup it uses read-only config and protocol ownership evidence when
+available. F4 can reopen the saved result; it cannot repeat the write
+operation after a result on that boot. No new owner build is implied.
+Mock UEFI tests check that occupied, ambiguous, and refused cases do not
+write controller registers or enable decode.
+
+Independent of the ownership investigation, the next stage now has a
+tested EFI coherent-memory allocator and mapper. It uses the *device*
+address returned by EFI, refuses short or out-of-range mappings, and
+retains pages if a live device has not been proven idle or Unmap fails.
+This helper is not wired to a radio. It does not provide physical access,
+enable DMA, or change the signed Trial 8 artifact.

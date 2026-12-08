@@ -125,9 +125,17 @@ def run(args):
                 frame_until(qmp,out,"clock-confirm-again",lambda f:
                     crop(f,300,h-14,256,12)!=crop(ready,300,h-14,256,12))
                 qmp.key("w")
-                frame_until(qmp,out,"clock-no-card",lambda f:
+                result=frame_until(qmp,out,"clock-no-card",lambda f:
                     crop(f,278,10,130,7)!=crop(ready,278,10,130,7) and
                     crop(f,300,h-14,256,12)==crop(ready,300,h-14,256,12))
+                qmp.key("f4")
+                frame_until(qmp,out,"clock-reopened",lambda f:
+                    crop(f,300,h-14,256,12)!=crop(ready,300,h-14,256,12) and
+                    crop(f,278,10,130,7)==crop(result,278,10,130,7))
+                qmp.key("esc")
+                frame_until(qmp,out,"clock-result-preserved",lambda f:
+                    crop(f,300,h-14,256,12)==crop(ready,300,h-14,256,12) and
+                    crop(f,278,10,130,7)==crop(result,278,10,130,7))
                 qmp.key("f8")
                 time.sleep(.20)
                 if b"EXIT_BOOT_SERVICES OK" in serial.read_bytes():

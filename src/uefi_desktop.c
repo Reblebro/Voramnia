@@ -213,6 +213,7 @@ void efi_input_desktop(handle image,struct system_table*s,const struct boot_info
  enum iwl8265_probe_state wifi=efi_iwl8265_probe(s);
  if(wifi>=IWL_FOUND)flags|=FW_8265;
  if(wifi==IWL_REGISTERS_READ)flags|=FW_8265_CSR;
+ if(wifi>=IWL_FOUND&&!(flags&FW_WLAN))flags|=(unsigned)efi_iwl8265_inspect(s)<<FW_INSPECT_SHIFT;
  if(s->conout&&s->conout->output){
   if(direct.io)s->conout->output(s->conout,L"Voramnia Trial 8: USB boot mouse interface ready.\r\n");
   if(rel.used||rel.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 8: firmware relative pointer interface found.\r\n");
@@ -243,11 +244,13 @@ void efi_input_desktop(handle image,struct system_table*s,const struct boot_info
      if(((flags&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT)!=IWL_CLOCK_CLEANUP)break;
     }else if(prompt==FW_NET_PROMPT&&!key.scan&&(key.unicode=='w'||key.unicode=='W')){
      if(!((flags&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT)){
-      enum iwl8265_clock_result result=(flags&FW_WLAN)?IWL_CLOCK_IN_USE:efi_iwl8265_clock_test(image,s);
+      enum iwl8265_clock_result result=(flags&FW_WLAN)?IWL_CLOCK_WLAN_BOUND:efi_iwl8265_clock_test(image,s);
       flags|=(unsigned)result<<FW_CLOCK_SHIFT;
      }
     }else if(key.scan==SCAN_F4&&!view.notes_open){
-     if(!(flags&FW_CLOCK_MASK))flags|=FW_NET_PROMPT;
+     /* Reopen the panel to make it clear F4 works. W never repeats a
+      * clock operation once a result was captured on this boot. */
+     flags|=FW_NET_PROMPT;
      flags|=FW_KEY;
     }else if(!prompt||key.scan!=SCAN_ESCAPE){
      enum efi_desktop_key result=efi_desktop_apply_key(&view,key.scan,key.unicode);

@@ -21,7 +21,7 @@ static uint32_t gp;
 static uint16_t cmd;
 static unsigned dev_count,open_count,close_count,held,bound,old_bus_master,gp_writes,mem_reads;
 static unsigned enable_count,disable_count,disable_fails,enable_fails,bar_fails,rev_fails,remain_asleep;
-static unsigned waits,elapsed,force_cleanup;
+static unsigned waits,elapsed,force_cleanup,claim_fails,info_fails;
 static struct protocol_user owner;
 static status get_cfg(struct pci*p,unsigned width,uint32_t off,size_t n,void*v){
  (void)p;assert(n==1);
@@ -74,6 +74,7 @@ static status get(handle h,const struct guid*g,void**v){
 }
 static status info(handle h,const struct guid*g,struct protocol_user**v,size_t*n){
  assert(h==&dev&&g->a==0x4cf5b200);
+ if(info_fails)return 1;
  owner=(struct protocol_user){.attr=bound,.count=1};
  *n=!!bound;*v=bound?&owner:0;
  return 0;
@@ -81,7 +82,8 @@ static status info(handle h,const struct guid*g,struct protocol_user**v,size_t*n
 static status open_by_driver(handle h,const struct guid*g,void**v,handle image,handle controller,uint32_t kind){
  assert(h==&dev&&controller==&dev&&image==&img&&g->a==0x4cf5b200&&kind==0x10);
  assert(!held&&!bound);
- held=1;open_count++;*v=&io;return 0;
+ open_count++;if(claim_fails)return 1;
+ held=1;*v=&io;return 0;
 }
 static status close_by_driver(handle h,const struct guid*g,handle image,handle controller){
  assert(h==&dev&&controller==&dev&&image==&img&&g->a==0x4cf5b200&&held);
@@ -102,7 +104,7 @@ static void reset(void){
  dev_count=1;held=bound=old_bus_master=gp_writes=mem_reads=0;
  open_count=close_count=enable_count=disable_count=0;
  disable_fails=enable_fails=bar_fails=rev_fails=remain_asleep=force_cleanup=0;
- waits=elapsed=cmd=0;gp=0x8000000;
+ claim_fails=info_fails=0;waits=elapsed=cmd=0;gp=0x8000000;
  memset(descriptor,0,sizeof descriptor);
  descriptor[0]=0x8a;descriptor[1]=43;
  descriptor[17]=0x80;descriptor[39]=0x10; /* 0x80000000, 4096 bytes */
@@ -120,21 +122,29 @@ int main(void){
  assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_READY);
  assert(cmd==2&&!enable_count&&!disable_count&&!gp_writes);
  reset();cmd=2;gp|=8;
- assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_IN_USE&&!gp_writes);
+ assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_MAC_BUSY&&!gp_writes);
  reset();gp|=4;
  assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_READY&&!gp_writes&&(gp&4));
  reset();dev_count=2;
- assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_IN_USE&&!open_count);
+ assert(efi_iwl8265_inspect(&sys)==IWL_CLOCK_MULTIPLE);
+ assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_MULTIPLE&&!open_count);
  reset();dev_count=0;
  assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_NOT_FOUND&&!open_count);
  reset();bound=0x10;
- assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_IN_USE&&!open_count);
+ assert(efi_iwl8265_inspect(&sys)==IWL_CLOCK_DRIVER_BOUND&&!open_count&&!gp_writes);
+ assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_DRIVER_BOUND&&!open_count);
  reset();bound=0x08;
- assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_IN_USE&&!open_count);
+ assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_DRIVER_BOUND&&!open_count);
  reset();cmd=4;
- assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_IN_USE&&!enable_count&&!mem_reads&&cmd==4&&!held);
+ assert(efi_iwl8265_inspect(&sys)==IWL_CLOCK_MASTER_ENABLED&&!mem_reads&&!open_count);
+ assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_MASTER_ENABLED&&!enable_count&&!mem_reads&&cmd==4&&!held);
  reset();old_bus_master=1;
- assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_IN_USE&&!enable_count&&!mem_reads);
+ assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_MASTER_ENABLED&&!enable_count&&!mem_reads);
+ reset();claim_fails=1;
+ assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_CLAIM_FAILED&&open_count==1&&!enable_count&&!mem_reads);
+ reset();info_fails=1;
+ assert(efi_iwl8265_inspect(&sys)==IWL_CLOCK_OWNER_UNKNOWN);
+ assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_OWNER_UNKNOWN&&!open_count&&!enable_count);
  reset();bar_fails=1;
  assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_NO_BAR&&!enable_count&&!mem_reads);
  reset();descriptor[39]=1;

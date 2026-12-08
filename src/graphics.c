@@ -226,11 +226,19 @@ static void trial_badge(void){
 #endif
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
 static const char*wifi_label(void){
- switch((firmware_status&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT){
+ unsigned clock=(firmware_status&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT;
+ unsigned inspect=(firmware_status&FW_INSPECT_MASK)>>FW_INSPECT_SHIFT;
+ switch(clock?clock:inspect){
  case IWL_CLOCK_READY:return "8265 CLOCK READY";
  case IWL_CLOCK_TIMEOUT:return "8265 CLOCK TIMEOUT";
  case IWL_CLOCK_NOT_FOUND:return "8265 CARD NOT FOUND";
- case IWL_CLOCK_IN_USE:return "8265 CARD IN USE";
+ case IWL_CLOCK_MULTIPLE:return "8265 MATCH AMBIGUOUS";
+ case IWL_CLOCK_DRIVER_BOUND:return "8265 FIRMWARE OWNER";
+ case IWL_CLOCK_MASTER_ENABLED:return "8265 DMA ENABLED";
+ case IWL_CLOCK_MAC_BUSY:return "8265 MAC BUSY";
+ case IWL_CLOCK_CLAIM_FAILED:return "8265 CLAIM REFUSED";
+ case IWL_CLOCK_WLAN_BOUND:return "8265 EFI WLAN ACTIVE";
+ case IWL_CLOCK_OWNER_UNKNOWN:return "8265 OWNER UNKNOWN";
  case IWL_CLOCK_NO_BAR:return "8265 BAR UNAVAILABLE";
  case IWL_CLOCK_NO_MMIO:return "8265 ACCESS FAILED";
  case IWL_CLOCK_CLEANUP:return "8265 RESTART NEEDED";
@@ -261,7 +269,8 @@ static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
  if(firmware_status&FW_DESKTOP)
   text(300,h-13,firmware_status&FW_NATIVE_PROMPT?"INPUT MAY STOP / N TO CONTINUE / ESC CANCEL":
-   firmware_status&FW_NET_PROMPT?"START 8265 CLOCK CHECK / W RUN / ESC CANCEL":
+   firmware_status&FW_NET_PROMPT?
+    (firmware_status&FW_CLOCK_MASK?"RESULT ABOVE / ESC CLOSE":"START 8265 CLOCK CHECK / W RUN / ESC CANCEL"):
    "F3 SETTINGS / F4 WI-FI TEST / F5 NOTES / F8",1,0xbfc4d9);
  else
 #endif
