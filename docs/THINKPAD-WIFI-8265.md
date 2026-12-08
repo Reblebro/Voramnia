@@ -218,3 +218,36 @@ The fixture is not an owner update and is not linked into the usual
 USB image. No physical firmware stop or Wi-Fi connection is claimed.
 
 Reference: [UEFI driver Stop and controller disconnect](https://uefi.org/specs/UEFI/2.11/11_Protocols_UEFI_Driver_Model.html).
+
+### Trial 11: optional 8265 release and bounded clock check
+
+The offline, signed USB chooser embeds the exact tested Trial 10 EFI and
+a separately built clock-test application. Trial 10 is the default on
+every boot. Selecting the test requires T, then Y at the second prompt.
+Nothing records that choice. After the experimental application starts,
+the chooser never starts Trial 10 in the same session, even if the
+application returns. Power off and let the USB default to Trial 10 again,
+or unplug the USB to boot the untouched host system.
+
+The optional app checks the specific firmware binding, verifies it
+released the card, then tries to claim only the same PCI I/O interface.
+Before any clock write, it verifies that only its own claim is present,
+that PCI bus mastering is off, and that a usable memory BAR is assigned.
+The clock test temporarily requests memory decoding if needed and
+restores the changed PCI and clock state. It does not reset the card,
+start DMA, upload firmware, scan radio channels, join Wi-Fi, or write a
+disk. The physical Lenovo firmware may refuse Stop or fail to respond;
+the opt-in and recovery path are intentional.
+
+The report `VORA-WIFI2 T=11 H=00 R=03` is the expected no-card VM case.
+`H=00` means no release was verified, `H=01` means release was verified,
+and `H=02` means power off before another attempt. `R` remains the clock
+result code. This QR contains only those small state codes and is not
+automatically transmitted.
+
+QEMU/OVMF verified that a separately built non-returning test did not
+survive a reset, that cancellation and no input boot the exact Trial 10
+payload, and that the real test rejects a VM without an 8265 and renders
+a decodable QR. Host tests with a simulated 8265 verify successful
+release/claim/clock/cleanup and the unsafe failure paths. None of those
+is a physical 8265 startup or a Wi-Fi connection.

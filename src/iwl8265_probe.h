@@ -53,6 +53,8 @@ enum iwl8265_stop_result {
 int efi_iwl8265_stop_plan(handle,struct system_table*,struct iwl8265_stop_plan*);
 enum iwl8265_stop_result efi_iwl8265_stop_confirm(
  handle,struct system_table*,struct iwl8265_stop_plan*,int);
+enum iwl8265_clock_result efi_iwl8265_boot_clock_once(
+ handle,struct system_table*,enum iwl8265_stop_result*);
 #endif
 #endif
 #endif

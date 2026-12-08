@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Boot the real Trial 10 or a synthetic hanging test through the offline chooser."""
+import argparse
+from pathlib import Path
+import shutil
+import subprocess
+
+from firmware_desktop_gate import screenshot, serial_contains
+from thinkpad_usb_gate import Qmp, filehash
+
+MENU = b"VORAMNIA USB RECOVERY MENU"
+CONFIRM = b"WIFI TEST CONFIRMATION"
+STABLE = b"Voramnia USB Trial 10 - no disk writes"
+DESKTOP = b"entering firmware input desktop"
+FIXTURE = b"RECOVERY FIXTURE: TEST ENTERED"
+
+
+def run(qemu, code, vars_, image, out, clock=False):
+    out = out.resolve()
+    out.mkdir()
+    variables, serial = out/"vars.fd", out/"serial.log"
+    before = filehash(image)
+    shutil.copyfile(vars_, variables)
+    command = [str(qemu), "-machine", "q35,i8042=off", "-accel", "tcg",
+               "-cpu", "max", "-m", "512", "-display", "none", "-monitor", "none", "-nic", "none",
+               "-drive", f"if=pflash,format=raw,readonly=on,file={code.resolve()}",
+               "-drive", f"if=pflash,format=raw,file={variables}",
+               "-device", "qemu-xhci,id=usb", "-device", "usb-kbd,bus=usb.0",
+               "-device", "usb-mouse,bus=usb.0",
+               "-drive", f"if=none,id=usap,format=raw,readonly=on,file={image.resolve()}",
+               "-device", "usb-storage,bus=usb.0,drive=usap,removable=true,bootindex=1",
+               "-serial", f"file:{serial}", "-qmp", "stdio"]
+    with (out/"qemu.stderr").open("wb") as err:
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err) as proc:
+            qmp = Qmp(proc)
+
+            def step(marker, start=0):
+                # Existing serial_contains assumes a fresh log. Wait for a
+                # new occurrence within this boot, not an earlier match.
+                from time import monotonic, sleep
+                end = monotonic() + 30
+                while monotonic() < end and proc.poll() is None:
+                    state = serial.read_bytes()[start:] if serial.exists() else b""
+                    if marker in state:
+                        return state
+                    sleep(.06)
+                raise RuntimeError(f"Missing marker from current boot: {marker!r}")
+
+            def reset():
+                off = serial.stat().st_size
+                qmp.call("system_reset")
+                step(MENU, off)
+                return off
+
+            try:
+                serial_contains(proc, serial, MENU)
+                qmp.key("y")  # A stray confirmation on the first screen cannot start anything.
+                step(STABLE)
+                assert FIXTURE not in step(DESKTOP)
+                print("PASS: an unconfirmed boot reached the exact Trial 10 desktop")
+
+                off = reset()
+                qmp.key("t")
+                step(CONFIRM, off)
+                qmp.key("esc")
+                step(STABLE, off)
+                assert FIXTURE not in step(DESKTOP, off)
+                print("PASS: escape at the second prompt returned to Trial 10")
+
+                off = reset()
+                qmp.key("t")
+                step(CONFIRM, off)
+                qmp.key("y")
+                marker = FIXTURE
+                if clock:
+                    marker = b"VORA-WIFI2 T=11 H=00 R=03"
+                state = step(marker, off)
+                assert STABLE not in state and DESKTOP not in state
+                if clock:
+                    from time import sleep
+                    from verify_wifi_report import decode
+                    sleep(0.5)
+                    screenshot(qmp, out, "wifi-clock-qr")
+                    assert decode(out/"wifi-clock-qr.ppm")["raw_report"].encode() == marker
+                    print("PASS: real clock candidate refused a VM without an 8265; decoded its QR")
+                else:
+                    print("PASS: two separate keystrokes started the simulated hanging test")
+
+                off = reset()
+                step(STABLE, off)
+                assert FIXTURE not in step(DESKTOP, off)
+                print("PASS: reset from the candidate booted Trial 10 with no keys pressed")
+            finally:
+                proc.terminate()
+                proc.wait(timeout=8)
+    if filehash(image) != before:
+        raise RuntimeError("The isolated USB image changed")
+    print("PASS: the USB image was byte-identical after four boot paths")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--qemu", required=True, type=Path)
+    p.add_argument("--code", required=True, type=Path)
+    p.add_argument("--vars", required=True, type=Path)
+    p.add_argument("--image", required=True, type=Path)
+    p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--clock", action="store_true",
+                   help="Use the real clock test candidate, not the hanging fixture")
+    a = p.parse_args()
+    run(a.qemu, a.code, a.vars, a.image, a.out, a.clock)
+
+
+if __name__ == "__main__":
+    main()

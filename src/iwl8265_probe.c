@@ -74,6 +74,9 @@ enum { BS_FREE=6,BS_HANDLE=16,BS_STALL=28,BS_OPEN=32,BS_CLOSE=33,BS_OPEN_INFO=34
        ATTR_SUPPORTED=4,ATTR_MEM=0x200,ATTR_BME=0x400 };
 static const struct guid pci_guid={0x4cf5b200,0x68b8,0x4ca5,{0x9e,0xec,0xb2,0x3e,0x3f,0x50,0x02,0x9a}};
 _Static_assert(sizeof(struct iwl_efi_open_info)==24,"UEFI protocol ownership ABI");
+#ifdef VORAMNIA_TEST_IWL8265_HANDOFF
+enum { OPEN_GET_UNTRACKED=2 };
+#endif
 struct clock_link {struct pci_io*p;stall_fn delay;};
 static int read_csr(void*ctx,uint32_t off,uint32_t*v){
  struct pci_io*p=((struct clock_link*)ctx)->p;
@@ -96,7 +99,13 @@ static unsigned find_card(struct boot_services*b,struct pci_io**match,handle*dev
  unsigned matches=0;
  if(count<=384)for(size_t i=0;i<count;i++){
   struct pci_io*p=0;
-  if(((get_protocol)b->fn[BS_HANDLE])(handles[i],&pci_guid,(void**)&p)==0&&is_card(p)){
+#ifdef VORAMNIA_TEST_IWL8265_HANDOFF
+  status r=b->fn[BS_OPEN]?
+   ((open_protocol)b->fn[BS_OPEN])(handles[i],&pci_guid,(void**)&p,0,0,OPEN_GET_UNTRACKED):1;
+#else
+  status r=((get_protocol)b->fn[BS_HANDLE])(handles[i],&pci_guid,(void**)&p);
+#endif
+  if(r==0&&is_card(p)){
    *match=p;*device=handles[i];matches++;
   }
  }
@@ -189,7 +198,22 @@ static int memory_bar(struct pci_io*p,free_pool_fn release){
  release(resource);
  return base!=0&&length>=4096&&base<=UINT64_MAX-length;
 }
-enum iwl8265_clock_result efi_iwl8265_clock_test(handle image,struct system_table*s){
+#ifdef VORAMNIA_TEST_IWL8265_HANDOFF
+static int exact_clock_lease(struct boot_services*b,handle device,handle image){
+ struct iwl_efi_open_info*owners=0;size_t n=0;
+ if(((get_open_info)b->fn[BS_OPEN_INFO])(device,&pci_guid,&owners,&n)!=0)return 0;
+ const int mine=n==1&&owners&&owners[0].agent==image&&owners[0].controller==device&&
+                owners[0].attributes==OPEN_BY_DRIVER&&owners[0].count==1;
+ if(owners&&((free_pool_fn)b->fn[BS_FREE])(owners)!=0)return 0;
+ return mine;
+}
+#endif
+static enum iwl8265_clock_result clock_test(
+ handle image,struct system_table*s
+#ifdef VORAMNIA_TEST_IWL8265_HANDOFF
+ ,handle expected_device,void*expected_pci
+#endif
+){
  struct boot_services*b=s->boot;
  if(!image||!b->fn[BS_OPEN]||!b->fn[BS_CLOSE]||!b->fn[BS_OPEN_INFO]||!b->fn[BS_STALL])
   return IWL_CLOCK_UNAVAILABLE;
@@ -197,6 +221,9 @@ enum iwl8265_clock_result efi_iwl8265_clock_test(handle image,struct system_tabl
  unsigned matches=find_card(b,&p,&device);
  if(!matches)return IWL_CLOCK_NOT_FOUND;
  if(matches!=1)return IWL_CLOCK_MULTIPLE;
+#ifdef VORAMNIA_TEST_IWL8265_HANDOFF
+ if(expected_device&&(device!=expected_device||p!=expected_pci))return IWL_CLOCK_CLAIM_FAILED;
+#endif
  enum iwl8265_clock_result owner=check_owner(b,device);
  if(owner)return owner;
  void*iface=0;
@@ -208,6 +235,11 @@ enum iwl8265_clock_result efi_iwl8265_clock_test(handle image,struct system_tabl
  uint16_t command=0,before=0;
  uint64_t current=0,supported=0;
  p=iface;
+#ifdef VORAMNIA_TEST_IWL8265_HANDOFF
+ if(expected_device&&(p!=expected_pci||!exact_clock_lease(b,device,image))){
+  result=IWL_CLOCK_CLAIM_FAILED;goto out;
+ }
+#endif
  if(!is_card(p)||!p->attributes||!p->mem_read||!p->mem_write)goto out;
  if(p->cfg_read(p,1,4,1,&before)!=0||before==UINT16_MAX)goto out;
  if(p->attributes(p,ATTR_GET,0,&current)!=0)goto out;
@@ -236,12 +268,19 @@ out:
  if(((close_protocol)b->fn[BS_CLOSE])(device,&pci_guid,image,device)!=0)result=IWL_CLOCK_CLEANUP;
  return result;
 }
+enum iwl8265_clock_result efi_iwl8265_clock_test(handle image,struct system_table*s){
+ return clock_test(image,s
+#ifdef VORAMNIA_TEST_IWL8265_HANDOFF
+  ,0,0
+#endif
+ );
+}
 
 #ifdef VORAMNIA_TEST_IWL8265_HANDOFF
 /* This stop-only prototype is not a device claim or a proof of DMA engine idle.
  * Keep it out of bootable artifacts until a recovery and owner-confirmed
  * handoff flow exists. Never use a wildcard driver or EXCLUSIVE open. */
-enum { BS_DISCONNECT=31, BS_PROTOCOLS_ON_HANDLE=35, OPEN_LEGACY_HANDLE=1, OPEN_GET_UNTRACKED=2 };
+enum { BS_DISCONNECT=31, BS_PROTOCOLS_ON_HANDLE=35, OPEN_LEGACY_HANDLE=1 };
 typedef status (*protocols_on_handle)(handle,struct guid***,size_t*);
 typedef status (*disconnect_driver)(handle,handle,handle);
 static const struct guid path_guid={0x09576e91,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
@@ -345,6 +384,27 @@ enum iwl8265_stop_result efi_iwl8265_stop_confirm(
  if(!stop_snapshot(image,s,&now,0)||now.device!=wanted.device||now.pci!=wanted.pci)
   return IWL_STOP_RESTART_REQUIRED;
  return IWL_STOP_RELEASED;
+}
+
+enum iwl8265_clock_result efi_iwl8265_boot_clock_once(
+ handle image,struct system_table*s,enum iwl8265_stop_result*stop){
+ if(!stop)return IWL_CLOCK_UNAVAILABLE;
+ *stop=IWL_STOP_DECLINED;
+ /* The dedicated caller already obtained the two-key boot confirmation.
+  * Never hand off when a required clock/cleanup service is missing. */
+ if(!image||!s||!s->boot||!s->boot->fn[BS_HANDLE]||!s->boot->fn[BS_CLOSE]||
+    !s->boot->fn[BS_STALL])return IWL_CLOCK_UNAVAILABLE;
+ struct iwl8265_stop_plan plan;
+ if(!efi_iwl8265_stop_plan(image,s,&plan)){
+  struct pci_io*p=0;handle device=0;
+  unsigned matches=find_card(s->boot,&p,&device);
+  return !matches?IWL_CLOCK_NOT_FOUND:matches!=1?IWL_CLOCK_MULTIPLE:IWL_CLOCK_DRIVER_BOUND;
+ }
+ struct iwl8265_stop_plan target=plan;
+ *stop=efi_iwl8265_stop_confirm(image,s,&plan,1);
+ if(*stop==IWL_STOP_RESTART_REQUIRED)return IWL_CLOCK_CLEANUP;
+ if(*stop!=IWL_STOP_RELEASED)return IWL_CLOCK_DRIVER_BOUND;
+ return clock_test(image,s,target.device,target.pci);
 }
 #endif
 #endif

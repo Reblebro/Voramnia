@@ -75,6 +75,24 @@ endif
 OBJECTS := $(LAB_OBJECTS) $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
 all: build/voramnia.img
+# Offline one-boot wrapper. External payloads must be specified and pinned.
+# The normal EFI and signed USB update paths never select this build target.
+build/trial-once-menu.efi: FORCE src/uefi_trial_once.c tools/embed_trial_once.py $(wildcard src/*.h)
+	mkdir -p build/trial-once
+	python3 tools/embed_trial_once.py --stable "$(TRIAL_STABLE)" --test "$(TRIAL_CANDIDATE)" --test-sha256 "$(TRIAL_CANDIDATE_SHA)" --out build/trial-once/trial_once_images.h
+	$(CC) $(CFLAGS) -Ibuild/trial-once -c src/uefi_trial_once.c -o build/trial-once/chooser.obj
+	$(CC) $(CFLAGS) -c src/update_manifest.c -o build/trial-once/hash.obj
+	$(LINK) /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:x64 /dynamicbase /timestamp:0 /out:$@ build/trial-once/chooser.obj build/trial-once/hash.obj
+build/trial-once-fixture.efi: tests/uefi_trial_once_fixture.c $(wildcard src/*.h)
+	mkdir -p build/trial-once
+	$(CC) $(CFLAGS) -Isrc -c $< -o build/trial-once/fixture.obj
+	$(LINK) /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:x64 /dynamicbase /timestamp:0 /out:$@ build/trial-once/fixture.obj
+build/trial-8265-clock.efi: src/uefi_8265_clock_trial.c src/iwl8265_probe.c src/report_qr.c $(wildcard src/*.h)
+	mkdir -p build/trial-8265
+	$(CC) $(CFLAGS) -DVORAMNIA_FIRMWARE_DESKTOP -DVORAMNIA_TEST_IWL8265_HANDOFF -c src/uefi_8265_clock_trial.c -o build/trial-8265/clock.obj
+	$(CC) $(CFLAGS) -DVORAMNIA_FIRMWARE_DESKTOP -DVORAMNIA_TEST_IWL8265_HANDOFF -c src/iwl8265_probe.c -o build/trial-8265/probe.obj
+	$(CC) $(CFLAGS) -c src/report_qr.c -o build/trial-8265/qr.obj
+	$(LINK) /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:x64 /dynamicbase /timestamp:0 /out:$@ build/trial-8265/clock.obj build/trial-8265/probe.obj build/trial-8265/qr.obj
 # Standalone emulator fixture. Never included in all, the USB image, or a release.
 HANDOFF_FLAGS := $(CFLAGS) -DVORAMNIA_FIRMWARE_DESKTOP -DVORAMNIA_TEST_IWL8265_HANDOFF -Isrc
 build/handoff-fixture.img: tests/iwl8265_handoff_ovmf.c src/iwl8265_probe.c $(wildcard src/*.h) tools/mkimage.py

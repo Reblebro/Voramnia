@@ -316,3 +316,15 @@ Esc returns to the result. The report explains which ownership and
 network services were observed and retains the no-takeover guard.
 No clipboard, wireless connection, public log, or Pop!_OS reboot is
 needed to share the result after this USB update is installed.
+## Trial 11 recovery chooser
+
+This manual package expects the signed Trial 10 on an existing managed
+USB. It replaces only that USB's boot file, with a chooser whose default
+is the exact original Trial 10. It does not change the internal drive,
+partitions, or firmware boot order. Follow the package's START-HERE for
+the opt-in clock test. If the test hangs, power off, then start the USB
+again without selecting the test. If the chooser itself fails on a
+particular firmware, boot Pop!_OS without the USB, reconnect it,
+and run `python3 thinkpad_restore10.py` from the extracted package.
+That restores only the authenticated known-good boot file, after you
+type the exact confirmation; it is not a general disk-recovery tool.
