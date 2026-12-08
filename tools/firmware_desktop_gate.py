@@ -112,6 +112,22 @@ def run(args):
                 qmp.key("apostrophe")
                 frame_until(qmp,out,"notes-apostrophe",lambda f:
                     sample(f,nx+36,ny+69)==(229,232,246))
+                qmp.key("esc")
+                ready=frame_until(qmp,out,"notes-closed",lambda f: sample(f,nx+2,ny+5)!=(27,36,56))
+                qmp.key("f4")
+                frame_until(qmp,out,"clock-warning",lambda f:
+                    crop(f,300,h-14,256,12)!=crop(ready,300,h-14,256,12) and
+                    crop(f,278,10,130,7)==crop(ready,278,10,130,7))
+                qmp.key("esc")
+                frame_until(qmp,out,"clock-canceled",lambda f:
+                    crop(f,300,h-14,256,12)==crop(ready,300,h-14,256,12))
+                qmp.key("f4")
+                frame_until(qmp,out,"clock-confirm-again",lambda f:
+                    crop(f,300,h-14,256,12)!=crop(ready,300,h-14,256,12))
+                qmp.key("w")
+                frame_until(qmp,out,"clock-no-card",lambda f:
+                    crop(f,278,10,130,7)!=crop(ready,278,10,130,7) and
+                    crop(f,300,h-14,256,12)==crop(ready,300,h-14,256,12))
                 qmp.key("f8")
                 time.sleep(.20)
                 if b"EXIT_BOOT_SERVICES OK" in serial.read_bytes():
@@ -133,10 +149,10 @@ def run(args):
         raise RuntimeError("Boot image unexpectedly changed")
     data={"physical_thinkpad":False,"i8042":False,"boot_services_input":True,
           "usb_keyboard_selection_and_notes":True,"notes_apostrophe_visible":True,"usb_pointer_motion_and_click":True,
-          "native_handoff":True,"boot_media_unchanged":True,
+          "wifi_clock_confirm_cancel_and_no_card":True,"native_handoff":True,"boot_media_unchanged":True,
           "entry":"explicit R" if args.explicit else "automatic no-8042 fallback"}
     (out/"receipt.json").write_text(json.dumps(data,indent=2)+"\n")
-    print("PASS: no-PS/2 USB HID keyboard and click, rendered apostrophe, F8+N native boot, unchanged image.")
+    print("PASS: no-PS/2 USB HID keyboard and click, rendered apostrophe, opt-in clock test without a card, F8+N native boot, unchanged image.")
 
 
 if __name__=="__main__":

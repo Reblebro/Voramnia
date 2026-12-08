@@ -44,7 +44,7 @@ status efi_main(handle image,struct system_table*s){
   if(choice==TRIAL_BOOT_FIRMWARE||
      (choice==TRIAL_BOOT_AUTO&&info.acpi.fadt_valid&&!info.acpi.has_8042&&info.firmware_keyboard)){
    choice=TRIAL_BOOT_NATIVE;
-   efi_input_desktop(s,&info);
+   efi_input_desktop(image,s,&info);
    /* Firmware UI activity may change the memory map. Read it again. */
    continue;
   }

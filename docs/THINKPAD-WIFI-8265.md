@@ -55,3 +55,36 @@ Primary references:
 - [Legacy Flow Handler definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-fh.h)
 - [PCIe firmware service channel sequencing](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c)
 - [Firmware ALIVE wire layouts](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/alive.h)
+
+## Trial 8: verify physical register access and the chip clock
+
+In the firmware desktop, F4 opens a prompt. W explicitly runs a
+single diagnostic; Esc does nothing to the controller. The ordinary
+boot-time badge remains read-only and the diagnostic never runs
+automatically. The code requires exactly one matching PCI function,
+declines an already bound driver or bus mastering, temporarily claims
+PCI I/O without an exclusive open, checks the assigned memory BAR, and
+enables only memory decoding when necessary. It checks CSR access.
+On a sleeping legacy NIC it sets INIT_DONE and waits up to 25 ms for
+the MAC clock, then clears only its own request and restores PCI state.
+It does not set bus mastering, reset the PCI function, load radio
+firmware, read any passwords, or send or receive network traffic. The
+display distinguishes an unbound BAR, a register failure, a timeout, a
+ready clock, and a cleanup failure. A cleanup failure requires reboot
+before attempting another diagnostic or switching to the native test.
+
+A signed Trial 7-to-8 update was verified on a replica USB with
+cancellation, digest readback, and factory rollback; QEMU with no
+Wi-Fi card exercised both the F4 cancel and confirmed no-card paths,
+in addition to the prior keyboard, pointer and rendered apostrophe
+checks. Mock PCI tests cover active and sleeping clocks, genuine timeout,
+insufficient or missing BAR, ownership conflicts, bus mastering, and
+partial operation cleanup. Positive results from these fixtures are
+not hardware verification. On the ThinkPad, the first acceptance
+criterion is an observed 8265 CLOCK READY. Then move to real DMA and
+ALIVE, followed by scanning and association.
+
+The clock sequence follows the legacy INIT_DONE/MAC_CLOCK_READY behavior
+in [Intel's kernel transport](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-io.c),
+using only [UEFI PCI I/O services](https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html)
+during this diagnostic phase.

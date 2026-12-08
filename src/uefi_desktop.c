@@ -1,6 +1,6 @@
 #include "uefi_desktop.h"
 enum { SCAN_UP=1, SCAN_DOWN=2, SCAN_RIGHT=3, SCAN_LEFT=4, SCAN_HOME=5,
-       SCAN_F3=13, SCAN_F5=15, SCAN_F8=18, SCAN_ESCAPE=23 };
+       SCAN_F3=13, SCAN_F4=14, SCAN_F5=15, SCAN_F8=18, SCAN_ESCAPE=23 };
 
 int efi_pointer_pixel(uint64_t val,uint64_t min,uint64_t max,int pixels,int*out){
  if(!out||max<=min||max-min>UINT32_MAX||pixels<1||pixels>16384)return 0;
@@ -199,7 +199,7 @@ static void apply_pointer(int dx,int dy,unsigned buttons,unsigned*flags){
  desktop_mouse(&view,dx,dy,buttons);
  if(view.mx!=x||view.my!=y)*flags|=FW_POINTER;
 }
-void efi_input_desktop(struct system_table*s,const struct boot_info*b){
+void efi_input_desktop(handle image,struct system_table*s,const struct boot_info*b){
  struct text_in*in=s->conin;
  efi_delay delay=(efi_delay)s->boot->fn[28];
  if(!delay)return;
@@ -214,10 +214,10 @@ void efi_input_desktop(struct system_table*s,const struct boot_info*b){
  if(wifi>=IWL_FOUND)flags|=FW_8265;
  if(wifi==IWL_REGISTERS_READ)flags|=FW_8265_CSR;
  if(s->conout&&s->conout->output){
-  if(direct.io)s->conout->output(s->conout,L"Voramnia Trial 7: USB boot mouse interface ready.\r\n");
-  if(rel.used||rel.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 7: firmware relative pointer interface found.\r\n");
-  if(abs.used||abs.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 7: firmware absolute pointer interface found.\r\n");
-  s->conout->output(s->conout,L"Voramnia Trial 7: entering firmware input desktop.\r\n");
+  if(direct.io)s->conout->output(s->conout,L"Voramnia Trial 8: USB boot mouse interface ready.\r\n");
+  if(rel.used||rel.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 8: firmware relative pointer interface found.\r\n");
+  if(abs.used||abs.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 8: firmware absolute pointer interface found.\r\n");
+  s->conout->output(s->conout,L"Voramnia Trial 8: entering firmware input desktop.\r\n");
  }
  /* Allocate only ordinary Boot Services memory; do not use GOP's framebuffer
   * as a scratch surface. Cap this at 64 MiB and leave a no-allocation path. */
@@ -237,11 +237,19 @@ void efi_input_desktop(struct system_table*s,const struct boot_info*b){
   if(in&&in->read){
    struct key key={0};
    if(in->read(in,&key)==0){
-    if((flags&FW_NATIVE_PROMPT)&&!key.scan&&(key.unicode=='n'||key.unicode=='N'))
-     break;
-    const int canceled=!!(flags&FW_NATIVE_PROMPT);
-    flags&=~FW_NATIVE_PROMPT;
-    if(!canceled||key.scan!=SCAN_ESCAPE){
+    const unsigned prompt=flags&(FW_NATIVE_PROMPT|FW_NET_PROMPT);
+    flags&=~(FW_NATIVE_PROMPT|FW_NET_PROMPT);
+    if(prompt==FW_NATIVE_PROMPT&&!key.scan&&(key.unicode=='n'||key.unicode=='N')){
+     if(((flags&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT)!=IWL_CLOCK_CLEANUP)break;
+    }else if(prompt==FW_NET_PROMPT&&!key.scan&&(key.unicode=='w'||key.unicode=='W')){
+     if(!((flags&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT)){
+      enum iwl8265_clock_result result=(flags&FW_WLAN)?IWL_CLOCK_IN_USE:efi_iwl8265_clock_test(image,s);
+      flags|=(unsigned)result<<FW_CLOCK_SHIFT;
+     }
+    }else if(key.scan==SCAN_F4&&!view.notes_open){
+     if(!(flags&FW_CLOCK_MASK))flags|=FW_NET_PROMPT;
+     flags|=FW_KEY;
+    }else if(!prompt||key.scan!=SCAN_ESCAPE){
      enum efi_desktop_key result=efi_desktop_apply_key(&view,key.scan,key.unicode);
      if(result==EFI_DESK_NATIVE)flags|=FW_NATIVE_PROMPT|FW_KEY;
      if(result==EFI_DESK_APPLIED)flags|=FW_KEY;

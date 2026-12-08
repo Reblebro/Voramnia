@@ -3,7 +3,7 @@
 int iwl8265_registers(uint16_t cmd,iwl8265_read read,void*ctx,uint32_t*rev,uint32_t*gp){
  if(!rev||!gp)return 0;
  *rev=*gp=0;
- if(!(cmd&2)||!read)return 0; /* Do not turn on PCI memory decode ourselves. */
+ if(!(cmd&2)||!read)return 0;
  uint32_t r=0,g=0;
  if(!read(ctx,IWL8265_CSR_REV,&r)||!r||r==UINT32_MAX||
     !read(ctx,IWL8265_CSR_GP,&g)||g==UINT32_MAX)return 0;
@@ -11,42 +11,166 @@ int iwl8265_registers(uint16_t cmd,iwl8265_read read,void*ctx,uint32_t*rev,uint3
  return 1;
 }
 
+enum iwl8265_clock_result iwl8265_clock_try(iwl8265_read read,iwl8265_write write,
+                                             iwl8265_wait wait,void*ctx){
+ /* Intel legacy CSR_GP_CNTRL: INIT_DONE starts D0-active clock
+  * stabilization. Never assert MAC_ACCESS_REQ or reset in this probe. */
+ enum { MAC_READY=1, INIT_DONE=4, ACCESS_REQ=8, SLEEPING=16 };
+ uint32_t rev=0,gp=0;
+ if(!read||!write||!wait)return IWL_CLOCK_UNAVAILABLE;
+ if(!iwl8265_registers(2,read,ctx,&rev,&gp))return IWL_CLOCK_NO_MMIO;
+ if(gp&ACCESS_REQ)return IWL_CLOCK_IN_USE;
+ if((gp&(MAC_READY|SLEEPING))==MAC_READY)return IWL_CLOCK_READY;
+ const int changed=!(gp&INIT_DONE);
+ enum iwl8265_clock_result result=IWL_CLOCK_NO_MMIO;
+ if((!changed||write(ctx,IWL8265_CSR_GP,gp|INIT_DONE))&&wait(ctx,2)){
+  result=IWL_CLOCK_TIMEOUT;
+  for(unsigned i=0;i<=250;i++){
+   if(!read(ctx,IWL8265_CSR_GP,&gp)||gp==UINT32_MAX){result=IWL_CLOCK_NO_MMIO;break;}
+   if((gp&(MAC_READY|SLEEPING))==MAC_READY){result=IWL_CLOCK_READY;break;}
+   if(i<250&&!wait(ctx,100)){result=IWL_CLOCK_NO_MMIO;break;}
+  }
+ }
+ if(changed){
+  if(!read(ctx,IWL8265_CSR_GP,&gp)||gp==UINT32_MAX)return IWL_CLOCK_CLEANUP;
+  if(gp&INIT_DONE){
+   if(!write(ctx,IWL8265_CSR_GP,gp&~(uint32_t)INIT_DONE)||
+      !read(ctx,IWL8265_CSR_GP,&gp)||gp==UINT32_MAX||(gp&INIT_DONE))
+    return IWL_CLOCK_CLEANUP;
+  }
+ }
+ return result;
+}
+
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
 struct pci_io {
  void*poll_mem,*poll_io;
  status (*mem_read)(struct pci_io*,unsigned,uint8_t,uint64_t,size_t,void*);
- void*mem_write,*io_read,*io_write;
+ status (*mem_write)(struct pci_io*,unsigned,uint8_t,uint64_t,size_t,void*);
+ void*io_read,*io_write;
  status (*cfg_read)(struct pci_io*,unsigned,uint32_t,size_t,void*);
+ void*cfg_write,*copy_mem,*map,*unmap,*alloc_buffer,*free_buffer,*flush,*location;
+ status (*attributes)(struct pci_io*,unsigned,uint64_t,uint64_t*);
+ status (*bar_attributes)(struct pci_io*,uint8_t,uint64_t*,void**);
 };
 typedef status (*find_handles)(unsigned,const struct guid*,void*,size_t*,handle**);
 typedef status (*get_protocol)(handle,const struct guid*,void**);
+typedef status (*open_protocol)(handle,const struct guid*,void**,handle,handle,uint32_t);
+typedef status (*close_protocol)(handle,const struct guid*,handle,handle);
 typedef status (*free_pool_fn)(void*);
+typedef status (*stall_fn)(size_t);
+struct open_info {handle agent,controller;uint32_t attributes,count;};
+typedef status (*get_open_info)(handle,const struct guid*,struct open_info**,size_t*);
+enum { BS_FREE=6,BS_HANDLE=16,BS_STALL=28,BS_OPEN=32,BS_CLOSE=33,BS_OPEN_INFO=34,BS_LOCATE=36,
+       OPEN_BY_CHILD=8,OPEN_BY_DRIVER=0x10,OPEN_EXCLUSIVE=0x20,ATTR_GET=0,ATTR_ENABLE=2,ATTR_DISABLE=3,
+       ATTR_SUPPORTED=4,ATTR_MEM=0x200,ATTR_BME=0x400 };
 static const struct guid pci_guid={0x4cf5b200,0x68b8,0x4ca5,{0x9e,0xec,0xb2,0x3e,0x3f,0x50,0x02,0x9a}};
 _Static_assert(offsetof(struct pci_io,cfg_read)==48,"UEFI PCI I/O ABI");
-static int read_csr(void*ctx,uint32_t off,uint32_t*value){
- struct pci_io*p=ctx;
- return p->mem_read&&p->mem_read(p,2,0,off,1,value)==0;
+_Static_assert(offsetof(struct pci_io,attributes)==120,"UEFI PCI I/O Attributes ABI");
+_Static_assert(offsetof(struct pci_io,bar_attributes)==128,"UEFI PCI I/O BAR ABI");
+_Static_assert(sizeof(struct open_info)==24,"UEFI protocol ownership ABI");
+struct clock_link {struct pci_io*p;stall_fn delay;};
+static int read_csr(void*ctx,uint32_t off,uint32_t*v){
+ struct pci_io*p=((struct clock_link*)ctx)->p;
+ return p->mem_read&&p->mem_read(p,2,0,off,1,v)==0;
 }
-enum iwl8265_probe_state efi_iwl8265_probe(struct system_table*s){
- struct boot_services*b=s->boot;
- if(!b->fn[36]||!b->fn[16]||!b->fn[6])return IWL_NOT_FOUND;
+static int write_csr(void*ctx,uint32_t off,uint32_t v){
+ struct pci_io*p=((struct clock_link*)ctx)->p;
+ return p->mem_write&&p->mem_write(p,2,0,off,1,&v)==0;
+}
+static int wait_csr(void*ctx,unsigned us){return ((struct clock_link*)ctx)->delay(us)==0;}
+static int is_card(struct pci_io*p){
+ uint32_t id=0,cls=0;
+ return p&&p->cfg_read&&p->cfg_read(p,2,0,1,&id)==0&&id==IWL8265_PCI_ID&&
+        p->cfg_read(p,2,8,1,&cls)==0&&(cls>>8)==IWL8265_PCI_NETWORK_OTHER;
+}
+static unsigned find_card(struct boot_services*b,struct pci_io**match,handle*device){
+ if(!b->fn[BS_LOCATE]||!b->fn[BS_HANDLE]||!b->fn[BS_FREE])return 0;
  size_t count=0;handle*handles=0;
- if(((find_handles)b->fn[36])(2,&pci_guid,0,&count,&handles)!=0||!handles)return IWL_NOT_FOUND;
- struct pci_io*match=0;unsigned matches=0;
+ if(((find_handles)b->fn[BS_LOCATE])(2,&pci_guid,0,&count,&handles)!=0||!handles)return 0;
+ unsigned matches=0;
  if(count<=384)for(size_t i=0;i<count;i++){
   struct pci_io*p=0;
-  if(((get_protocol)b->fn[16])(handles[i],&pci_guid,(void**)&p)!=0||!p||!p->cfg_read)continue;
-  uint32_t id=0,cls=0;
-  if(p->cfg_read(p,2,0,1,&id)==0&&id==IWL8265_PCI_ID&&
-     p->cfg_read(p,2,8,1,&cls)==0&&(cls>>8)==IWL8265_PCI_NETWORK_OTHER){
-   match=p;matches++;
+  if(((get_protocol)b->fn[BS_HANDLE])(handles[i],&pci_guid,(void**)&p)==0&&is_card(p)){
+   *match=p;*device=handles[i];matches++;
   }
  }
- ((free_pool_fn)b->fn[6])(handles);
+ ((free_pool_fn)b->fn[BS_FREE])(handles);
+ return matches;
+}
+enum iwl8265_probe_state efi_iwl8265_probe(struct system_table*s){
+ struct pci_io*p=0;handle device=0;
+ unsigned matches=find_card(s->boot,&p,&device);
  if(!matches)return IWL_NOT_FOUND;
+ struct clock_link link={.p=p};
  uint16_t cmd=0;uint32_t rev=0,gp=0;
- if(matches==1&&match->cfg_read(match,1,4,1,&cmd)==0&&
-    iwl8265_registers(cmd,read_csr,match,&rev,&gp))return IWL_REGISTERS_READ;
+ if(matches==1&&p->cfg_read(p,1,4,1,&cmd)==0&&
+    iwl8265_registers(cmd,read_csr,&link,&rev,&gp))return IWL_REGISTERS_READ;
  return IWL_FOUND;
+}
+static int unbound(struct boot_services*b,handle device){
+ struct open_info*info=0;size_t count=0;
+ if(((get_open_info)b->fn[BS_OPEN_INFO])(device,&pci_guid,&info,&count)!=0)return 0;
+ int ok=count<=128&&(!count||info);
+ for(size_t i=0;ok&&i<count;i++)if(info[i].attributes&(OPEN_BY_CHILD|OPEN_BY_DRIVER|OPEN_EXCLUSIVE))ok=0;
+ if(info)((free_pool_fn)b->fn[BS_FREE])(info);
+ return ok;
+}
+static int memory_bar(struct pci_io*p,free_pool_fn release){
+ uint8_t*resource=0;uint64_t length=0,base=0;
+ if(!p->bar_attributes||p->bar_attributes(p,0,0,(void**)&resource)!=0||!resource)return 0;
+ /* QWORD ACPI memory descriptor (UEFI GetBarAttributes). Require the
+  * assigned BAR rather than sizing it by destructively writing all ones. */
+ if(resource[0]==0x8a&&resource[1]==43&&resource[2]==0&&resource[3]==0){
+  for(unsigned i=0;i<8;i++){
+   base|=(uint64_t)resource[14+i]<<(i*8);length|=(uint64_t)resource[38+i]<<(i*8);
+  }
+ }
+ release(resource);
+ return base!=0&&length>=4096&&base<=UINT64_MAX-length;
+}
+enum iwl8265_clock_result efi_iwl8265_clock_test(handle image,struct system_table*s){
+ struct boot_services*b=s->boot;
+ if(!image||!b->fn[BS_OPEN]||!b->fn[BS_CLOSE]||!b->fn[BS_OPEN_INFO]||!b->fn[BS_STALL])
+  return IWL_CLOCK_UNAVAILABLE;
+ struct pci_io*p=0;handle device=0;
+ unsigned matches=find_card(b,&p,&device);
+ if(!matches)return IWL_CLOCK_NOT_FOUND;
+ if(matches!=1||!unbound(b,device))return IWL_CLOCK_IN_USE;
+ void*iface=0;
+ /* Do not use EXCLUSIVE: it could disconnect an existing firmware driver. */
+ if(((open_protocol)b->fn[BS_OPEN])(device,&pci_guid,&iface,image,device,OPEN_BY_DRIVER)!=0)
+  return IWL_CLOCK_IN_USE;
+ enum iwl8265_clock_result result=IWL_CLOCK_UNAVAILABLE;
+ unsigned enabled=0;
+ uint16_t command=0,before=0;
+ uint64_t current=0,supported=0;
+ p=iface;
+ if(!is_card(p)||!p->attributes||!p->mem_read||!p->mem_write)goto out;
+ if(p->cfg_read(p,1,4,1,&before)!=0||before==UINT16_MAX)goto out;
+ if(p->attributes(p,ATTR_GET,0,&current)!=0)goto out;
+ if((before&4)||(current&ATTR_BME)){result=IWL_CLOCK_IN_USE;goto out;}
+ if(!memory_bar(p,(free_pool_fn)b->fn[BS_FREE])){result=IWL_CLOCK_NO_BAR;goto out;}
+ if(!!(before&2)!=!!(current&ATTR_MEM)){result=IWL_CLOCK_NO_MMIO;goto out;}
+ if(!(before&2)){
+  result=IWL_CLOCK_NO_MMIO;
+  if(p->attributes(p,ATTR_SUPPORTED,0,&supported)!=0||!(supported&ATTR_MEM))goto out;
+  enabled=1; /* Recheck and restore even if firmware reports an error. */
+  if(p->attributes(p,ATTR_ENABLE,ATTR_MEM,0)!=0)goto out;
+ }
+ result=IWL_CLOCK_NO_MMIO;
+ if(p->cfg_read(p,1,4,1,&command)!=0||command==UINT16_MAX||!(command&2)||(command&4))goto out;
+ struct clock_link link={p,(stall_fn)b->fn[BS_STALL]};
+ result=iwl8265_clock_try(read_csr,write_csr,wait_csr,&link);
+out:
+ if(enabled){
+  const int disabled=p->attributes(p,ATTR_DISABLE,ATTR_MEM,0)==0;
+  if(p->cfg_read(p,1,4,1,&command)!=0||command==UINT16_MAX||
+     (command&6)!=(before&6)||!disabled||
+     p->attributes(p,ATTR_GET,0,&supported)!=0||((supported^current)&(ATTR_MEM|ATTR_BME)))
+   result=IWL_CLOCK_CLEANUP;
+ }
+ if(((close_protocol)b->fn[BS_CLOSE])(device,&pci_guid,image,device)!=0)result=IWL_CLOCK_CLEANUP;
+ return result;
 }
 #endif

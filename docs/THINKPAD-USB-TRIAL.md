@@ -276,3 +276,12 @@ also normalizes Unicode curly apostrophes to the supported ASCII form.
 The framebuffer-equivalence test checks composition with padded stride,
 and the no-8042 QEMU test types and visually checks the apostrophe.
 No physical flicker re-test has been requested yet.
+
+## Trial 8: on-device Wi-Fi chip startup check
+
+Trial 8 is the same in-place signed USB flow, from active Trial 7 only.
+It includes the composition and Notes apostrophe changes. In the
+firmware desktop, press F4 then W, and report the exact top-bar 8265
+message. The new test verifies register access and clock readiness,
+not Wi-Fi or internet. Details and test bounds are in
+[ThinkPad Wi-Fi bring-up](THINKPAD-WIFI-8265.md).

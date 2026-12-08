@@ -12,6 +12,6 @@ enum { EFI_ABS_MOVE=1, EFI_ABS_PRESS=2, EFI_ABS_RELEASE=4 };
 unsigned efi_absolute_sample(struct efi_absolute_track*,int,int,unsigned);
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
 /* Returns to native boot upon F8 followed by N. No disk or network I/O in this mode. */
-void efi_input_desktop(struct system_table*,const struct boot_info*);
+void efi_input_desktop(handle,struct system_table*,const struct boot_info*);
 #endif
 #endif

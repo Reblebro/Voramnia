@@ -100,13 +100,14 @@ void efi_usb_mouse_open(struct system_table*s,struct efi_usb_mouse*m){(void)s;m-
 int efi_usb_mouse_poll(struct efi_usb_mouse*m,int*x,int*y,unsigned*b){(void)m;(void)x;(void)y;(void)b;return 0;}
 void efi_usb_mouse_close(struct efi_usb_mouse*m){assert(!m->io);}
 enum iwl8265_probe_state efi_iwl8265_probe(struct system_table*s){(void)s;return 0;}
+enum iwl8265_clock_result efi_iwl8265_clock_test(handle h,struct system_table*s){(void)h;(void)s;return IWL_CLOCK_NOT_FOUND;}
 int main(void){
  struct boot_services bs={0};
  bs.fn[6]=free_fake;bs.fn[16]=on_handle;bs.fn[28]=delay;bs.fn[36]=locate_handles;
  struct text_in in={.read=read_key};
  struct system_table sys={.cin=handles,.conin=&in,.boot=&bs};
  struct boot_info b={.width=640,.height=480};
- efi_input_desktop(&sys,&b);
+ efi_input_desktop(handles,&sys,&b);
  assert(tick==37&&console_reads==0);
  puts("PASS: stale absolute corner and duplicate handles, independent relative movement/click, touch release, and confirmed native handoff");
 }

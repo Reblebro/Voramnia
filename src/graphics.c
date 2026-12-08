@@ -8,13 +8,14 @@ static const uint8_t letters[36][7]={
 {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,2,4,8,31},{30,1,1,14,1,1,30},{2,6,10,18,31,2,2},{31,16,16,30,1,1,30},{14,16,16,30,17,17,14},{31,1,2,4,8,8,8},{14,17,17,14,17,17,14},{14,17,17,15,1,1,14}};
 static const struct boot_info* fb;
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
+#include "iwl8265_probe.h"
 static unsigned firmware_status;
 static uint32_t*composite;
 static unsigned composite_stride;
 void graphics_firmware_buffer(uint32_t*buffer,unsigned stride){
  composite=buffer;composite_stride=stride;
 }
-#define TRIAL_TAG "7"
+#define TRIAL_TAG "8"
 #else
 #define TRIAL_TAG "5"
 #endif
@@ -223,12 +224,28 @@ static void trial_badge(void){
 #else
 #define WORKSPACE_TITLE "VORAMNIA SOVEREIGNTY"
 #endif
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+static const char*wifi_label(void){
+ switch((firmware_status&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT){
+ case IWL_CLOCK_READY:return "8265 CLOCK READY";
+ case IWL_CLOCK_TIMEOUT:return "8265 CLOCK TIMEOUT";
+ case IWL_CLOCK_NOT_FOUND:return "8265 CARD NOT FOUND";
+ case IWL_CLOCK_IN_USE:return "8265 CARD IN USE";
+ case IWL_CLOCK_NO_BAR:return "8265 BAR UNAVAILABLE";
+ case IWL_CLOCK_NO_MMIO:return "8265 ACCESS FAILED";
+ case IWL_CLOCK_CLEANUP:return "8265 RESTART NEEDED";
+ case IWL_CLOCK_UNAVAILABLE:return "8265 TEST UNAVAILABLE";
+ default:return firmware_status&FW_WLAN?"EFI WI-FI FOUND":
+  firmware_status&FW_8265_CSR?"8265 REGISTERS READ":firmware_status&FW_8265?"8265 WI-FI FOUND":"NO EFI WI-FI";
+ }
+}
+#endif
 static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(0,0,w,TOP_H,0x101525);rect(0,TOP_H-1,w,1,0x454065);
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
  if(firmware_status&FW_DESKTOP){
   text(16,12,"VORA FIRMWARE DESKTOP",2,0xe8e5ff);
   rect(272,7,138,26,0x1b2438);
-  text(278,10,firmware_status&FW_WLAN?"EFI WI-FI FOUND":firmware_status&FW_8265_CSR?"8265 REGISTERS READ":firmware_status&FW_8265?"8265 WI-FI FOUND":"NO EFI WI-FI",1,0xbfc4d9);
+  text(278,10,wifi_label(),1,0xbfc4d9);
   text(278,22,firmware_status&FW_KEY?"KEY OK":"KEY WAIT",1,firmware_status&FW_KEY?0x70e0b1:0xbfc4d9);
   text(340,22,firmware_status&FW_POINTER?"MOTION OK":"MOTION WAIT",1,firmware_status&FW_POINTER?0x70e0b1:0xbfc4d9);
   if(d->w>=800)text(414,22,firmware_status&FW_CLICK?"CLICK OK":"CLICK WAIT",1,firmware_status&FW_CLICK?0x70e0b1:0xbfc4d9);
@@ -243,8 +260,9 @@ static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(
  rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W,4,NOTES_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W+8,12,"NOTES",2,0xe5e8f6);for(int i=0;i<ICON_COUNT;i++)if(i!=d->selected)icon_draw(d,i);icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
  if(firmware_status&FW_DESKTOP)
-  text(300,h-13,firmware_status&FW_NATIVE_PROMPT?
-   "INPUT MAY STOP / N TO CONTINUE / ESC CANCEL":"F3 SETTINGS / F5 NOTES / F8 NATIVE TEST",1,0xbfc4d9);
+  text(300,h-13,firmware_status&FW_NATIVE_PROMPT?"INPUT MAY STOP / N TO CONTINUE / ESC CANCEL":
+   firmware_status&FW_NET_PROMPT?"START 8265 CLOCK CHECK / W RUN / ESC CANCEL":
+   "F3 SETTINGS / F4 WI-FI TEST / F5 NOTES / F8",1,0xbfc4d9);
  else
 #endif
  text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);
@@ -289,7 +307,7 @@ void draw_trial_status(const struct boot_info*b,const struct desktop*d,unsigned 
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
 void draw_firmware_status(const struct boot_info*b,const struct desktop*d,unsigned flags){
  if(flags==firmware_status)return;
- const unsigned prompt=(flags^firmware_status)&FW_NATIVE_PROMPT;
+ const unsigned prompt=(flags^firmware_status)&(FW_NATIVE_PROMPT|FW_NET_PROMPT);
  firmware_status=flags;fb=b;
  region(d,0,0,d->w,TOP_H);
  if(prompt)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);
