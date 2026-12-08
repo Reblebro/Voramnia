@@ -52,7 +52,11 @@ jobs:
           make -C baseline-src VM_STORAGE=1 all
           cp baseline-src/build/voramnia.img evidence/previous.img
           printf '%s\n' "$BASELINE" > evidence/previous-commit.txt
-          (cd evidence && sha256sum voramnia.img BOOTX64.EFI previous.img previous-commit.txt > SHA256SUMS)
+          make clean
+          make VM_STORAGE=0 all
+          cp build/voramnia.img evidence/hardware-preview.img
+          cp build/EFI/BOOT/BOOTX64.EFI evidence/HARDWARE-BOOTX64.EFI
+          (cd evidence && sha256sum voramnia.img BOOTX64.EFI previous.img previous-commit.txt hardware-preview.img HARDWARE-BOOTX64.EFI > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -91,6 +95,7 @@ jobs:
           dpkg-query -W qemu-system-x86 ovmf | tee evidence/firmware-versions.txt
           python3 tools/sovereignty_gate.py --image evidence/voramnia.img --out guest-evidence
           python3 tools/owner_update_gate.py --previous evidence/previous.img --candidate evidence/voramnia.img --out update-evidence
+          python3 tools/boot_smoke.py --image evidence/hardware-preview.img --log evidence/hardware-preview-boot.log --require-storage-disabled
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -99,4 +104,5 @@ jobs:
             guest-evidence/
             update-evidence/
             evidence/firmware-versions.txt
+            evidence/hardware-preview-boot.log
           retention-days: 7
