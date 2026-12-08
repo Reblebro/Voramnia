@@ -20,17 +20,32 @@ static void compress(uint32_t s[8],const unsigned char*p){
  }
  s[0]+=a;s[1]+=b;s[2]+=c;s[3]+=d;s[4]+=e;s[5]+=f;s[6]+=g;s[7]+=h;
 }
+void update_hash_init(struct update_hash*h){
+ static const uint32_t initial[8]={0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u};
+ for(unsigned i=0;i<8;i++)h->state[i]=initial[i];
+ h->bytes=0;h->used=0;
+}
+void update_hash_feed(struct update_hash*h,const unsigned char*p,size_t n){
+ h->bytes+=(uint64_t)n;
+ while(n){
+  if(!h->used&&n>=64){compress(h->state,p);p+=64;n-=64;continue;}
+  unsigned room=64-h->used;size_t take=n<room?n:room;
+  for(size_t i=0;i<take;i++)h->tail[h->used+i]=p[i];
+  h->used+=(unsigned)take;p+=take;n-=take;
+  if(h->used==64){compress(h->state,h->tail);h->used=0;}
+ }
+}
+void update_hash_finish(struct update_hash*h,unsigned char out[32]){
+ uint64_t bits=h->bytes*8;unsigned n=h->used;
+ h->tail[n++]=0x80;
+ if(n>56){while(n<64)h->tail[n++]=0;compress(h->state,h->tail);n=0;}
+ while(n<56)h->tail[n++]=0;
+ for(unsigned i=0;i<8;i++)h->tail[63-i]=(unsigned char)(bits>>(8*i));
+ compress(h->state,h->tail);
+ for(unsigned i=0;i<32;i++)out[i]=(unsigned char)(h->state[i/4]>>(24-8*(i%4)));
+}
 void update_sha256(const unsigned char*p,size_t n,unsigned char out[32]){
- uint32_t s[8]={0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u};
- uint64_t bits=(uint64_t)n*8;
- while(n>=64){compress(s,p);p+=64;n-=64;}
- unsigned char tail[64];for(unsigned i=0;i<64;i++)tail[i]=0;
- for(size_t i=0;i<n;i++)tail[i]=p[i];
- tail[n]=0x80;
- if(n>=56){compress(s,tail);for(unsigned i=0;i<64;i++)tail[i]=0;}
- for(unsigned i=0;i<8;i++)tail[63-i]=(unsigned char)(bits>>(8*i));
- compress(s,tail);
- for(unsigned i=0;i<32;i++)out[i]=(unsigned char)(s[i/4]>>(24-8*(i%4)));
+ struct update_hash h;update_hash_init(&h);update_hash_feed(&h,p,n);update_hash_finish(&h,out);
 }
 static uint32_t le32(const unsigned char*p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 int update_manifest_parse(const unsigned char*p,size_t n,struct update_manifest*out){

@@ -12,7 +12,7 @@ build/.mode: FORCE
 	@printf "%s\n" "$(VM_STORAGE)" > build/.mode.new
 	@cmp -s build/.mode.new $@ || cp build/.mode.new $@
 	@rm -f build/.mode.new
-SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest
+SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
 OBJECTS := $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
 all: build/voramnia.img
@@ -51,6 +51,9 @@ test: all
 	./build/test_update_policy
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_update_manifest.c src/update_manifest.c -o build/test_update_manifest
 	./build/test_update_manifest
+	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_offline_update.c src/offline_update.c src/update_manifest.c -o build/test_offline_update
+	./build/test_offline_update
+	python3 tests/test_offline_mailbox.py
 	python3 tests/test_image.py build/voramnia.img build/EFI/BOOT/BOOTX64.EFI
 clean:
 	rm -rf build
