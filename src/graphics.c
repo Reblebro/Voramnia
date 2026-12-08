@@ -49,7 +49,7 @@ static void settings_draw(const struct desktop*d){
  }else if(d->settings_page==SETTINGS_APPS){
   text(x+20,y+80,"APPLICATION COMPATIBILITY",2,0xe5e8f6);
   text(x+20,y+116,"LINUX ELF64: STATIC LOAD PLAN PREFLIGHT",1,0xbfc4d9);
-  text(x+20,y+138,"WINDOWS PE64: HEADER INSPECTION ONLY",1,0xbfc4d9);
+  text(x+20,y+138,"WINDOWS PE64: STATIC LOAD PLAN PREFLIGHT",1,0xbfc4d9);
   text(x+20,y+158,"ANDROID APK / IOS IPA: PACKAGE MARKERS ONLY",1,0xbfc4d9);
   text(x+20,y+178,"XAPK / SPLIT PACKAGES: NOT IMPLEMENTED",1,0xbfc4d9);
   text(x+20,y+200,"EXTERNAL APPLICATION EXECUTION: NOT AVAILABLE",1,0xe5e8f6);

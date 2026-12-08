@@ -13,7 +13,31 @@ static void fixture(unsigned char*p){
  put(p+32,64,8);put(p+52,64,2);put(p+54,56,2);put(p+56,2,2);
  segment(p+64,256,0x400100,5);segment(p+120,4096,0x401000,6);
 }
-int main(void){
+static void pe_fixture(unsigned char*p){
+ memset(p,0,2048);p[0]='M';p[1]='Z';put(p+60,64,4);
+ unsigned char*c=p+64;c[0]='P';c[1]='E';put(c+4,0x8664,2);put(c+6,2,2);put(c+20,240,2);put(c+22,2,2);
+ unsigned char*h=c+24;put(h,0x20b,2);put(h+16,0x1000,4);put(h+24,0x140000000ULL,8);
+ put(h+32,4096,4);put(h+36,512,4);put(h+56,0x3000,4);put(h+60,512,4);put(h+108,16,4);
+ unsigned char*s=h+240;
+ put(s+8,512,4);put(s+12,4096,4);put(s+16,512,4);put(s+20,512,4);put(s+36,0x60000020u,4);
+ s+=40;put(s+8,1024,4);put(s+12,8192,4);put(s+16,512,4);put(s+20,1024,4);put(s+36,0xc0000040u,4);
+}
+static void pe_test(void){
+ unsigned char p[2048];struct app_load_plan plan;pe_fixture(p);
+ assert(app_plan_static_pe(p,sizeof p,&plan)&&plan.count==2&&plan.entry==0x140001000ULL);
+ assert(plan.segments[0].flags==5&&plan.segments[1].flags==6&&plan.segments[1].memory_size==1024);
+ for(size_t n=0;n<1536;n++)assert(!app_plan_static_pe(p,n,&plan)&&!plan.count);
+ pe_fixture(p);put(p+328+36,0xe0000020u,4);assert(!app_plan_static_pe(p,sizeof p,&plan));
+ pe_fixture(p);put(p+88+16,8192,4);assert(!app_plan_static_pe(p,sizeof p,&plan));
+ pe_fixture(p);put(p+88+112+8,4096,4);assert(!app_plan_static_pe(p,sizeof p,&plan));
+ pe_fixture(p);put(p+368+12,4096,4);assert(!app_plan_static_pe(p,sizeof p,&plan));
+ pe_fixture(p);put(p+368+20,512,4);assert(!app_plan_static_pe(p,sizeof p,&plan));
+ pe_fixture(p);put(p+88+24,0xffffffffffff0000ULL,8);assert(!app_plan_static_pe(p,sizeof p,&plan));
+ pe_fixture(p);put(p+88+108,17,4);assert(!app_plan_static_pe(p,sizeof p,&plan));
+ pe_fixture(p);put(p+64+22,0x2002,2);assert(!app_plan_static_pe(p,sizeof p,&plan));
+ puts("PASS: restricted PE32+ layout, permissions, truncated files, imports, overlaps, entry and image bounds.");
+}
+int main(void){pe_test();
  unsigned char p[8192];struct app_load_plan plan;
  fixture(p);assert(app_destination_for(p,sizeof p)==DEST_LINUX);
  assert(app_plan_static_elf(p,sizeof p,&plan)&&plan.count==2&&plan.entry==0x400100);

@@ -11,4 +11,6 @@ struct app_load_plan {uint64_t entry;unsigned count;struct app_segment segments[
 /* Restricted static x86-64 ELF preflight. Never maps or executes memory.
    Returns 1 for a supported layout, 0 otherwise; count is zero on failure. */
 int app_plan_static_elf(const unsigned char*,size_t,struct app_load_plan*);
+/* Restricted fixed-base PE32+ preflight; no imports, TLS or relocations. */
+int app_plan_static_pe(const unsigned char*,size_t,struct app_load_plan*);
 #endif
