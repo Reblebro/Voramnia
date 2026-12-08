@@ -7,6 +7,12 @@ static const uint8_t letters[36][7]={
 {14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{14,17,16,16,16,17,14},{30,17,17,17,17,17,30},{31,16,16,30,16,16,31},{31,16,16,30,16,16,16},{14,17,16,23,17,17,15},{17,17,17,31,17,17,17},{14,4,4,4,4,4,14},{7,2,2,2,18,18,12},{17,18,20,24,20,18,17},{16,16,16,16,16,16,31},{17,27,21,21,17,17,17},{17,25,21,19,17,17,17},{14,17,17,17,17,17,14},{30,17,17,30,16,16,16},{14,17,17,17,21,18,13},{30,17,17,30,20,18,17},{15,16,16,14,1,1,30},{31,4,4,4,4,4,4},{17,17,17,17,17,17,14},{17,17,17,17,17,10,4},{17,17,17,21,21,21,10},{17,17,10,4,10,17,17},{17,17,10,4,4,4,4},{31,1,2,4,8,16,31},
 {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,2,4,8,31},{30,1,1,14,1,1,30},{2,6,10,18,31,2,2},{31,16,16,30,1,1,30},{14,16,16,30,17,17,14},{31,1,2,4,8,8,8},{14,17,17,14,17,17,14},{14,17,17,15,1,1,14}};
 static const struct boot_info* fb;
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+static unsigned firmware_status;
+#define TRIAL_TAG "6"
+#else
+#define TRIAL_TAG "5"
+#endif
 static int cx0,cy0,cx1,cy1;
 static uint64_t writes;
 uint64_t graphics_writes(void){return writes;}
@@ -81,7 +87,7 @@ static void settings_draw(const struct desktop*d){
   text(x+20,y+80,"UPDATE POLICY",2,0xbfc4d9);
   text(x+20,y+100,"MANUAL ONLY",2,0x80d9c0);
 #ifdef VORAMNIA_USB_TRIAL
-  text(x+20,y+128,"INSTALLED BUILD: THINKPAD USB TRIAL 5",1,0xe5e8f6);
+  text(x+20,y+128,"INSTALLED BUILD: THINKPAD USB TRIAL " TRIAL_TAG,1,0xe5e8f6);
   text(x+20,y+148,"THIS TRIAL DOES NOT WRITE TO DISKS",1,0xbfc4d9);
   text(x+20,y+167,"APPLY SIGNED USB PACKAGES FROM POP OS",1,0xbfc4d9);
   text(x+20,y+186,"NO NETWORK OR IN-OS INSTALLER",1,0xbfc4d9);
@@ -143,7 +149,7 @@ static void notes_draw(const struct desktop*d){
  text(x+12,y+272,status,2,0xbfc4d9);
 }
 #ifdef VORAMNIA_USB_TRIAL
-#define WORKSPACE_TITLE "VORAMNIA USB TRIAL 5"
+#define WORKSPACE_TITLE "VORAMNIA USB TRIAL " TRIAL_TAG
 static unsigned trial_status;
 static struct report_qr trial_qr;
 static unsigned trial_qr_ready;
@@ -151,7 +157,7 @@ enum { REPORT_W=422, REPORT_H=350, REPORT_SCALE=5, REPORT_BOX=(REPORT_QR_SIDE+8)
 static int report_x(const struct desktop*d){return (d->w-REPORT_W+140)/2;}
 static int report_y(const struct desktop*d){return (d->h-REPORT_H)/2;}
 static void report_update(const struct desktop*d){
- char report[]="VORA5 RSDP=0 FADT=0 PS2=0 EFIKEY=0 EFIPTR=0 KEY=0 MOUSE=0 USB=0 NET=0";
+ char report[]="VORA" TRIAL_TAG " RSDP=0 FADT=0 PS2=0 EFIKEY=0 EFIPTR=0 KEY=0 MOUSE=0 USB=0 NET=0";
  unsigned fields[]={fb->acpi.rsdp_valid,fb->acpi.fadt_valid,!!(trial_status&TRIAL_8042),
   fb->firmware_keyboard,fb->firmware_pointer,!!(trial_status&TRIAL_KEY),!!(trial_status&TRIAL_MOUSE),
   !!d->hardware.usb,!!d->hardware.network};
@@ -167,7 +173,7 @@ static void report_draw(const struct desktop*d){
     x>=cx1||y>=cy1||x+REPORT_W<=cx0||y+REPORT_H<=cy0)return;
  rect(x,y,REPORT_W,REPORT_H,0x12182a);
  rect(x,y,REPORT_W,2,0x6476b7);
- text(x+18,y+16,"TRIAL 5 BOOT REPORT",2,0xe8e5ff);
+ text(x+18,y+16,"TRIAL " TRIAL_TAG " BOOT REPORT",2,0xe8e5ff);
  text(x+18,y+43,"SCAN THE QR OR SEND A PHOTO OF THIS PANEL",1,0xbfc4d9);
  int qx=x+18,qy=y+66;
  rect(qx,qy,REPORT_BOX,REPORT_BOX,0xffffff);
@@ -199,12 +205,33 @@ static void trial_badge(void){
 #else
 #define WORKSPACE_TITLE "VORAMNIA SOVEREIGNTY"
 #endif
-static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(0,0,w,TOP_H,0x101525);rect(0,TOP_H-1,w,1,0x454065);text(16,12,WORKSPACE_TITLE,2,0xe8e5ff);
-#ifdef VORAMNIA_USB_TRIAL
- trial_badge();
+static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(0,0,w,TOP_H,0x101525);rect(0,TOP_H-1,w,1,0x454065);
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+ if(firmware_status&FW_DESKTOP){
+  text(16,12,"VORA FIRMWARE DESKTOP",2,0xe8e5ff);
+  rect(272,7,138,26,0x1b2438);
+  text(278,10,firmware_status&FW_WLAN?"EFI WI-FI FOUND":firmware_status&FW_8265_CSR?"8265 REGISTERS READ":firmware_status&FW_8265?"8265 WI-FI FOUND":"NO EFI WI-FI",1,0xbfc4d9);
+  text(278,22,firmware_status&FW_KEY?"KEY OK":"KEY WAIT",1,firmware_status&FW_KEY?0x70e0b1:0xbfc4d9);
+  text(340,22,firmware_status&FW_POINTER?"MOUSE OK":"MOUSE WAIT",1,firmware_status&FW_POINTER?0x70e0b1:0xbfc4d9);
+ }else
 #endif
- rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W,4,NOTES_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W+8,12,"NOTES",2,0xe5e8f6);for(int i=0;i<ICON_COUNT;i++)if(i!=d->selected)icon_draw(d,i);icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);
+ {
+  text(16,12,WORKSPACE_TITLE,2,0xe8e5ff);
 #ifdef VORAMNIA_USB_TRIAL
+  trial_badge();
+#endif
+ }
+ rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W,4,NOTES_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W+8,12,"NOTES",2,0xe5e8f6);for(int i=0;i<ICON_COUNT;i++)if(i!=d->selected)icon_draw(d,i);icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+ if(firmware_status&FW_DESKTOP)
+  text(300,h-13,"F3 SETTINGS / F5 NOTES / F8 NATIVE BOOT",1,0xbfc4d9);
+ else
+#endif
+ text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);
+#ifdef VORAMNIA_USB_TRIAL
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+ if(!(firmware_status&FW_DESKTOP))
+#endif
  report_draw(d);
 #endif
  if(d->settings_open)settings_draw(d);
@@ -221,6 +248,13 @@ void draw_trial_status(const struct boot_info*b,const struct desktop*d,unsigned 
   report_update(d);
   region(d,report_x(d),report_y(d),REPORT_W,REPORT_H);
  }
+}
+#endif
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+void draw_firmware_status(const struct boot_info*b,const struct desktop*d,unsigned flags){
+ if(flags==firmware_status)return;
+ firmware_status=flags;fb=b;
+ region(d,0,0,d->w,TOP_H);
 }
 #endif
 void draw_desktop(const struct boot_info*b,const struct desktop*d){fb=b;writes=0;region(d,0,0,d->w,d->h);}

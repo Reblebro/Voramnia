@@ -187,3 +187,42 @@ Native logging to a paired phone is a later step after identifying and
 supporting a network path. Do not remove Pop!_OS or move to installation
 on another computer before hardware input, persistent data, and
 verified owner-approved update/recovery all work on the ThinkPad.
+
+## Trial 6 input bridge: usable workspace before native drivers
+
+Trial 5's physical report indicated no advertised 8042, input protocols
+exposed by EFI, and no usable desktop input. Trial 6 can open the
+Voramnia workspace while it can still read firmware input. This is the
+Voramnia desktop, not Linux and not a replacement for post-boot drivers.
+
+`make USB_TRIAL=1 FIRMWARE_DESKTOP=1` adds the USB-only option. When a
+valid FADT lacks 8042 and firmware exposes the console keyboard, the
+firmware desktop is the default on Trial 6. R selects it explicitly;
+N at startup or F8 in the firmware desktop takes the native boot path.
+The workspace accepts Tab and arrows, clicks, F3 for Settings, F5 for
+session-only Notes, and Esc to close a panel.
+
+The bridge uses UEFI relative and absolute pointer protocols when
+usable; unclaimed HID boot mice can also be polled through EFI USB I/O.
+It will not detach a firmware driver, reset devices, or enable a
+guess-based PS/2 port probe. The USB fallback checks ownership and the
+boot mouse interface and endpoint descriptors. If it changes the mouse
+protocol, it attempts to restore it on exit. Input is used for the
+current session, not logged or uploaded. No firmware boot variables,
+disk partitions, internal storage, or persistent desktop files are
+written by the test.
+
+The top bar shows KEY OK / MOUSE OK only after observed actions, and
+whether a firmware Wi-Fi interface or an Intel 8265 PCI function was
+found. The separate 8265 register-read signal requires PCI memory
+decoding to already be enabled; it never changes that setting or starts
+the adapter. These signals do not mean connected. There is still no
+on-device Wi-Fi association, upload, signed install, or runtime stream
+in Trial 6.
+
+With emulated 8042 disabled, QEMU passed real USB keyboard icon
+selection, USB pointer movement and click, typing in Notes, and F8
+handoff to the untouched native desktop path. The signed in-place
+upgrade and factory rollback use the same virtual USB. The real
+ThinkPad firmware keyboard and touchpad behavior still need a hardware
+check. The current Pop!_OS installation remains the fallback.

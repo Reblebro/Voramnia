@@ -62,7 +62,11 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
 #ifndef VORAMNIA_VM_STORAGE
  log("VORAMNIA: HARDWARE PREVIEW STORAGE DISABLED\r\n");
 #ifdef VORAMNIA_USB_TRIAL
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+ log("VORAMNIA: THINKPAD USB TRIAL 6\r\n");
+#else
  log("VORAMNIA: THINKPAD USB TRIAL 5\r\n");
+#endif
 #ifdef VORAMNIA_LAB_CANDIDATE
  log("VORAMNIA: SIGNED HANDOFF CANDIDATE ACTIVE\r\n");
 #endif

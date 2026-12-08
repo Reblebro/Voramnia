@@ -23,6 +23,7 @@ TRIAL_2 = b"VORAMNIA: THINKPAD USB TRIAL 2"
 TRIAL_3 = b"VORAMNIA: THINKPAD USB TRIAL 3"
 TRIAL_4 = b"VORAMNIA: THINKPAD USB TRIAL 4"
 TRIAL_5 = b"VORAMNIA: THINKPAD USB TRIAL 5"
+TRIAL_6 = b"VORAMNIA: THINKPAD USB TRIAL 6"
 TIMER = b"VORAMNIA: TIMER IRQ VERIFIED"
 PULSE = b"VORAMNIA: INPUT LOOP HEARTBEAT"
 KERNEL_KEY = b"VORAMNIA: DESKTOP KEY ACCEPTED"
@@ -89,6 +90,8 @@ def boot(qemu, image, code, var_template, out, trial, interaction=None):
            "-drive", f"if=none,id=trial,format=raw,readonly=on,file={image}",
            "-device", "usb-storage,bus=usb.0,drive=trial,removable=true,bootindex=1",
            "-serial", f"file:{serial}"]
+    if interaction == "no-8042" and trial == 6:
+        cmd.extend(["-device", "usb-kbd,bus=usb.0"])
     if interaction:
         cmd.extend(["-qmp", "stdio"])
     (out / "command.json").write_text(json.dumps([v.replace(str(out.parent), "<evidence>") for v in cmd],
@@ -106,6 +109,9 @@ def boot(qemu, image, code, var_template, out, trial, interaction=None):
                 log = serial.read_bytes() if serial.exists() else b""
                 if any(m in log for m in BAD):
                     break
+                if interaction == "no-8042" and trial == 6 and progress == 0 and MENU in log:
+                    qmp.key("n")  # Bypass the firmware desktop only to test native fallback.
+                    progress += 1
                 if interaction in ("diagnostic", "escape") and progress == 0 and MENU in log:
                     qmp.key("d" if interaction == "diagnostic" else "esc")
                     progress += 1
@@ -120,7 +126,7 @@ def boot(qemu, image, code, var_template, out, trial, interaction=None):
                     time.sleep(.6)
                     ready = not any(m in serial.read_bytes() for m in COMMON)
                     break
-                if all(m in log for m in COMMON) and (PULSE if trial in (4, 5) else TIMER) in log:
+                if all(m in log for m in COMMON) and (PULSE if trial in (4, 5, 6) else TIMER) in log:
                     if interaction == "desktop-input":
                         if progress == 0:
                             qmp.call("screendump", filename=str(out / "before-input.ppm"))
@@ -140,7 +146,8 @@ def boot(qemu, image, code, var_template, out, trial, interaction=None):
                              (TRIAL_3 in log) == (trial == 3) and
                              (TRIAL_4 in log) == (trial == 4) and
                              (TRIAL_5 in log) == (trial == 5) and
-                             (trial not in (4, 5) or TIMER not in log))
+                             (TRIAL_6 in log) == (trial == 6) and
+                             (trial not in (4, 5, 6) or TIMER not in log))
                     if interaction == "no-8042":
                         ready = ready and b"INPUT LOOP READY WITHOUT 8042" in log
                         ready = ready and KERNEL_KEY not in log and KERNEL_POINTER not in log
@@ -197,8 +204,8 @@ def gate(out, base, update, public, qemu, code, vars, update_key=None, payload_s
             subprocess.run(["mcopy", "-s", "-i", fat, "::/EFI", mount], check=True)
             keep.write_bytes(subprocess.check_output(["mtype", "-i", fat, "::/KEEP.TXT"]))
             prior = usb.manage(mount, "status")
-            if prior not in (3, 4) or filehash(image) != before:
-                raise RuntimeError("Expected an unmodified and authenticated Trial 3 or 4 image")
+            if prior not in (3, 4, 5) or filehash(image) != before:
+                raise RuntimeError("Expected an unmodified and authenticated Trial 3, 4, or 5 image")
         else:
             subprocess.run(["mcopy", "-i", fat, keep, "::/KEEP.TXT"], check=True)
             subprocess.run(["mcopy", "-s", "-i", fat, mount / usb.DATA, "::/"], check=True)
@@ -229,16 +236,16 @@ def gate(out, base, update, public, qemu, code, vars, update_key=None, payload_s
             sha = boot(qemu, image, code, vars, out / step, version)
             receipts.append({"phase": step, "trial_version": version, "usb_image_sha256": sha,
                              "active_efi_sha256": usb.digest((mount / usb.BOOT).read_bytes())})
-            if step == "update" and version in (3, 4, 5):
+            if step == "update" and version in (3, 4, 5, 6):
                 if version == 3:
                     shutil.copyfile(image, out / "thinkpad-trial-3-ready.img")
                 boot(qemu, image, code, vars, out / "firmware-diagnostic", version, "diagnostic")
                 boot(qemu, image, code, vars, out / "firmware-escape", version, "escape")
-                if version in (4, 5):
+                if version in (4, 5, 6):
                     boot(qemu, image, code, vars, out / "desktop-input", version, "desktop-input")
                     boot(qemu, image, code, vars, out / "no-8042", version, "no-8042")
         expected = usb.HEADER.unpack(usb.read(update / "manifest.bin", usb.HEADER.size))[1]
-        if expected not in (2, 3, 4, 5):
+        if expected not in (2, 3, 4, 5, 6):
             raise RuntimeError("The gate has no behavioral contract for this package")
         base_sha = usb.digest(usb.bundle(base, public_bytes)[2])
         prior_version = prior if prior_image else first
@@ -248,9 +255,9 @@ def gate(out, base, update, public, qemu, code, vars, update_key=None, payload_s
         (out / "receipt.json").write_text(json.dumps({
             "status": "PASS", "phases": receipts, "removable_usb": True, "physical_thinkpad": False,
             "unrelated_fat_file_preserved": True, "guest_usb_writes_disabled": True,
-            "firmware_input_and_exit_verified": expected in (3, 4, 5),
-            "desktop_keyboard_pointer_and_heartbeat_verified": expected in (4, 5),
-            "desktop_without_8042_heartbeat_verified": expected in (4, 5),
+            "firmware_input_and_exit_verified": expected in (3, 4, 5, 6),
+            "desktop_keyboard_pointer_and_heartbeat_verified": expected in (4, 5, 6),
+            "desktop_without_8042_heartbeat_verified": expected in (4, 5, 6),
         }, indent=2) + "\n")
 
 

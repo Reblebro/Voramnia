@@ -2,6 +2,9 @@
 #ifdef VORAMNIA_USB_TRIAL
 #include "usb_trial_menu.h"
 #endif
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+#include "uefi_desktop.h"
+#endif
 #ifdef VORAMNIA_RELAY_LAB
 #include "uefi_relay_lab.h"
 #endif
@@ -16,7 +19,8 @@ static const unsigned char* resolve(void*ctx,uint64_t a,size_t n){const struct b
 static int mask_ok(uint32_t m){if(!m)return 0;while(!(m&1))m>>=1;while(m&1)m>>=1;return m==0;}
 status efi_main(handle image,struct system_table*s){
 #ifdef VORAMNIA_USB_TRIAL
- if (!usb_trial_menu(s,&info.firmware_keyboard,&info.firmware_pointer)) return 0x8000000000000015ULL; /* EFI_ABORTED */
+ int choice=usb_trial_menu(s,&info.firmware_keyboard,&info.firmware_pointer);
+ if (!choice) return 0x8000000000000015ULL; /* EFI_ABORTED */
 #endif
  struct boot_services*b=s->boot; struct gop*g=0; status r=((locate_fn)b->fn[37])(&gop_id,0,(void**)&g);
  if(EFI_ERROR(r)||!g||!g->mode||!g->mode->info){message(s,L"Voramnia: GOP unavailable.\r\n");return EFI_ERROR(r)?r:EFI_INVALID_PARAMETER;}
@@ -36,6 +40,15 @@ status efi_main(handle image,struct system_table*s){
   if(len>sizeof(memory_map)||ds<40||!len||len%ds||ver!=1)return EFI_INVALID_PARAMETER;
   info.memory_map=memory_map;info.map_size=len;info.descriptor_size=ds;info.descriptor_version=ver;
   acpi_probe(&info.acpi,acpi_addr,resolve,&info);
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+  if(choice==TRIAL_BOOT_FIRMWARE||
+     (choice==TRIAL_BOOT_AUTO&&info.acpi.fadt_valid&&!info.acpi.has_8042&&info.firmware_keyboard)){
+   choice=TRIAL_BOOT_NATIVE;
+   efi_input_desktop(s,&info);
+   /* Firmware UI activity may change the memory map. Read it again. */
+   continue;
+  }
+#endif
 #ifdef VORAMNIA_RELAY_LAB
   if(!lab_done){
    lab_done=1;uefi_relay_lab(image,s,&info);

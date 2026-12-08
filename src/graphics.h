@@ -2,6 +2,10 @@
 #define VORAMNIA_GRAPHICS_H
 #include "uefi.h"
 #include "desktop.h"
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+enum { FW_DESKTOP=1, FW_KEY=2, FW_POINTER=4, FW_WLAN=8, FW_8265=16, FW_8265_CSR=32 };
+void draw_firmware_status(const struct boot_info*,const struct desktop*,unsigned);
+#endif
 void draw_desktop(const struct boot_info*,const struct desktop*);
 void redraw_desktop(const struct boot_info*,const struct desktop*,const struct desktop*);
 uint64_t graphics_writes(void);

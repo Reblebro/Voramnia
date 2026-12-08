@@ -13,7 +13,7 @@ enum { BS_CREATE_EVENT = 7, BS_SET_TIMER = 8, BS_WAIT_FOR_EVENT = 9,
 #define EVT_TIMER 0x80000000u
 enum { TIMER_RELATIVE = 2, SCAN_ESCAPE = 0x17 };
 enum check_mode { BOOT_MENU, INPUT_TEST, RESULT_PAUSE, LAB_CONFIRM };
-enum choice { CONTINUE, ENTER_DIAGNOSTIC, KEY_RECEIVED, CANCEL };
+enum choice { CONTINUE, ENTER_DIAGNOSTIC, KEY_RECEIVED, CANCEL, ENTER_FIRMWARE, ENTER_NATIVE };
 
 typedef status (*event_create)(uint32_t, size_t, void *, void *, handle *);
 typedef status (*event_timer)(handle, uint32_t, uint64_t);
@@ -51,6 +51,14 @@ static enum choice read_choice(struct system_table *s, struct text_in *in,
                 break;
             }
 #endif
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+            if(mode==BOOT_MENU&&(key.unicode=='r'||key.unicode=='R')){
+                result=ENTER_FIRMWARE;break;
+            }
+            if(mode==BOOT_MENU&&(key.unicode=='n'||key.unicode=='N')){
+                result=ENTER_NATIVE;break;
+            }
+#endif
             if (mode == BOOT_MENU && (key.unicode == 'd' || key.unicode == 'D')) {
                 result = ENTER_DIAGNOSTIC;
                 break;
@@ -81,7 +89,12 @@ int usb_trial_menu(struct system_table *s,unsigned *keyboard,unsigned *pointer) 
     struct boot_services *b = s->boot;
     if (!b->fn[BS_CREATE_EVENT] || !b->fn[BS_SET_TIMER] ||
         !b->fn[BS_WAIT_FOR_EVENT] || !b->fn[BS_CLOSE_EVENT]) return 1;
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+    say(s,L"\r\nVoramnia USB Trial 6 - no disk writes\r\n");
+    say(s,L"R: firmware input desktop  N: native desktop\r\n");
+#else
     say(s, L"\r\nVoramnia USB Trial 5 - no disk writes\r\n");
+#endif
     say(s, L"ENTER: boot  D: input diagnostics  ESC: exit to firmware\r\n");
     say(s, L"Starting in 6 seconds if no key is pressed.\r\n");
     enum choice choice = read_choice(s, in, 6, BOOT_MENU);
@@ -106,7 +119,9 @@ int usb_trial_menu(struct system_table *s,unsigned *keyboard,unsigned *pointer) 
         return 0;
     }
     say(s, L"Starting Voramnia desktop...\r\n");
-    return 1;
+    if(choice==ENTER_FIRMWARE)return TRIAL_BOOT_FIRMWARE;
+    if(choice==ENTER_NATIVE)return TRIAL_BOOT_NATIVE;
+    return TRIAL_BOOT_AUTO;
 }
 
 
