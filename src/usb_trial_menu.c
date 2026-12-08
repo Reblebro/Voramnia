@@ -116,7 +116,11 @@ int usb_trial_lab_confirm(struct system_table *s) {
     struct boot_services *b=s->boot;
     if(!s->conout||!s->conout->output||!in||!in->read||!in->wait_for_key||
        !b->fn[BS_CREATE_EVENT]||!b->fn[BS_SET_TIMER]||!b->fn[BS_WAIT_FOR_EVENT]||!b->fn[BS_CLOSE_EVENT])return 0;
+#ifdef VORAMNIA_SIGNED_RELAY_LAB
+    say(s,L"VORA RELAY LAB: PRESS U TO BOOT VERIFIED CANDIDATE ONCE (5 SECONDS)\r\n");
+#else
     say(s,L"VORA RELAY LAB: PRESS U TO DOWNLOAD TEST FILE (5 SECONDS)\r\n");
+#endif
     return read_choice(s,in,5,LAB_CONFIRM)==KEY_RECEIVED;
 }
 #endif

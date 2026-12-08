@@ -38,7 +38,7 @@ status efi_main(handle image,struct system_table*s){
   acpi_probe(&info.acpi,acpi_addr,resolve,&info);
 #ifdef VORAMNIA_RELAY_LAB
   if(!lab_done){
-   lab_done=1;uefi_relay_lab(s,&info);
+   lab_done=1;uefi_relay_lab(image,s,&info);
    /* Network activity invalidates the old memory-map key. */
    continue;
   }

@@ -19,11 +19,29 @@ $(error RELAY_LAB is a virtual USB test only; specify USB_TRIAL=1)
 endif
 CFLAGS += -DVORAMNIA_RELAY_LAB
 endif
+ifeq ($(SIGNED_RELAY_LAB),1)
+ifneq ($(RELAY_LAB),1)
+$(error SIGNED_RELAY_LAB requires RELAY_LAB=1 and USB_TRIAL=1)
+endif
+ifndef MONOCYPHER_DIR
+$(error Set MONOCYPHER_DIR to the extracted Monocypher 4.0.2 source directory)
+endif
+ifndef LAB_KEY_H
+$(error Set LAB_KEY_H to the test public-key header)
+endif
+CFLAGS += -DVORAMNIA_SIGNED_RELAY_LAB -I$(MONOCYPHER_DIR)/src -I$(MONOCYPHER_DIR)/src/optional -DVORA_LAB_KEY_H='"$(LAB_KEY_H)"'
+endif
+ifeq ($(LAB_CANDIDATE),1)
+ifneq ($(USB_TRIAL),1)
+$(error LAB_CANDIDATE is a virtual USB test only)
+endif
+CFLAGS += -DVORAMNIA_LAB_CANDIDATE
+endif
 # Rebuild when storage mode changes, even without make clean.
 .PHONY: FORCE
 build/.mode: FORCE
 	mkdir -p build
-	@printf "%s:%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" "$(RELAY_LAB)" > build/.mode.new
+	@printf "%s:%s:%s:%s:%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" "$(RELAY_LAB)" "$(SIGNED_RELAY_LAB)" "$(LAB_CANDIDATE)" "$(LAB_KEY_H)" > build/.mode.new
 	@cmp -s build/.mode.new $@ || cp build/.mode.new $@
 	@rm -f build/.mode.new
 SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
@@ -33,12 +51,21 @@ endif
 ifeq ($(RELAY_LAB),1)
 SOURCES += uefi_relay_lab
 endif
-OBJECTS := $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
+ifeq ($(SIGNED_RELAY_LAB),1)
+SOURCES += uefi_signed_offer
+LAB_OBJECTS := build/monocypher.obj build/monocypher-ed25519.obj
+build/monocypher.obj: $(MONOCYPHER_DIR)/src/monocypher.c build/.mode
+	$(CC) $(CFLAGS) -c $< -o $@
+build/monocypher-ed25519.obj: $(MONOCYPHER_DIR)/src/optional/monocypher-ed25519.c build/.mode
+	$(CC) $(CFLAGS) -c $< -o $@
+build/uefi_relay_lab.obj: $(LAB_KEY_H)
+endif
+OBJECTS := $(LAB_OBJECTS) $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
 all: build/voramnia.img
 build/%.obj: src/%.c $(wildcard src/*.h) build/.mode
 	mkdir -p build/EFI/BOOT
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -c src/$*.c -o $@
 build/%.obj: src/%.S
 	mkdir -p build/EFI/BOOT
 	$(CC) --target=x86_64-pc-windows-msvc -c $< -o $@
@@ -55,6 +82,8 @@ test: all
 	python3 tests/test_thinkpad_usb.py
 	python3 tests/test_thinkpad_trial4.py
 	python3 tests/test_thinkpad_input_report.py
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_fw.c src/iwl8265_fw.c -o build/test_iwl8265_fw
+	./build/test_iwl8265_fw
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_report_qr.c src/report_qr.c -o build/test_report_qr
 	./build/test_report_qr > build/test_report_qr.pgm
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_state.c src/state.c src/desktop.c -o build/test_state

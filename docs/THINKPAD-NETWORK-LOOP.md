@@ -68,3 +68,55 @@ Reproduce with `make USB_TRIAL=1 RELAY_LAB=1`, then
   a transactional install with an independently usable rollback.
   Test offline boot, retry, wrong signatures, loss of power, and
   recovery on the same USB before any internal-drive installation.
+
+## Signed boot-once milestone
+
+The optional `SIGNED_RELAY_LAB=1` variant now goes beyond the inert
+download. On the isolated virtual network, it authenticates the exact
+signed `VORAUSB1` offer with an embedded one-use lab Ed25519 public key,
+rejects a non-newer version, and requires the owner to press U before
+requesting the EFI. It requires the offer's exact length and SHA-256
+before invoking firmware LoadImage/StartImage. Firmware policy is not
+changed; a firmware rejection does not start the candidate.
+
+QEMU verified six cold-boot cases: no approval, manual one-time
+activation, damaged EFI, invalid manifest signature, a valid signed
+non-newer offer, and unavailable networking. Only manual approval of
+the valid newer image reached the separate candidate kernel marker and
+a live desktop. The original removable image stayed bit-for-bit
+unchanged. It is a boot-once lab only, not persistent installation,
+post-boot networking, or a ThinkPad test. It keeps the virtual-only
+runtime guard, does not contact GitHub, and does not accept a release
+trust key from the network.
+
+Reproduce with `python3 tools/run_signed_relay_lab.py`, specifying
+`--qemu`, `--code`, `--vars`, `--monocypher-dir`, and a new `--out`.
+Use the source release [Monocypher 4.0.2](https://monocypher.org/download/monocypher-4.0.2.tar.gz)
+for Ed25519 verification (archive SHA-256
+`38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c`,
+upstream BSD-2-Clause or CC0 license). It is not vendored and is only
+linked in this optional lab. The script deletes its ephemeral signing
+key; never use a real release key for the fixture. Current hardware
+USB Trial 5 builds to the same previously verified EFI hash.
+
+## Intel 8265 firmware preflight
+
+A read-only library identifies the expected network-class PCIe
+function and validates the bounds and section structure of API 36
+microcode. Tests reject other adapter IDs, ambiguous inventory,
+truncation, broken padding, invalid lengths and the wrong API.
+The official Linux firmware fixture SHA-256
+`1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`
+passed: two firmware cores, 21 supported initial/runtime data spans,
+2,432,528 bytes. See the
+[firmware source](https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/intel/iwlwifi/iwlwifi-8265-36.ucode)
+and the [Intel wire declarations in Linux](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/intel/iwlwifi/fw/file.h).
+No firmware is shipped. This parser has no call to start the adapter
+or activate DMA, does not authenticate a firmware supplier, and is
+not yet linked into the hardware release.
+
+Next acceptance gate: use the ThinkPad's actual Wi-Fi path, verify
+the device initialized and associated, then send an authenticated test
+report and manually verify a signed candidate, still without writing
+the ThinkPad's internal disk. In-OS input and persistent install remain
+separate dependencies. Do not offer the VM lab image for hardware use.

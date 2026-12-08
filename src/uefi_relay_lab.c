@@ -1,6 +1,10 @@
 #include "uefi_relay_lab.h"
 #include "usb_trial_menu.h"
 #include "update_manifest.h"
+#ifdef VORAMNIA_SIGNED_RELAY_LAB
+#include "uefi_signed_offer.h"
+#include VORA_LAB_KEY_H
+#endif
 /* UEFI 2.10 EFI_HTTP_PROTOCOL ABI. Deliberately unreachable in release builds. */
 #ifndef VORAMNIA_RELAY_LAB
 #error Relay laboratory code cannot be linked into a release
@@ -74,8 +78,9 @@ static size_t render(const struct boot_info*b){
   outgoing[i]=(i&&t[i-1]=='='&&t[i]=='0'&&j<sizeof(f)/sizeof(f[0]))?(char)('0'+f[j++]):t[i];
  return i;
 }
-static status wait_for(struct boot_services*b,struct http*h){
- for(unsigned n=0;n<2500&&!notified;n++){
+static status wait_for(struct boot_services*b,struct http*h,unsigned *budget){
+ while(*budget&&!notified){
+  --*budget;
   h->poll(h);
   if(!notified)((stall_fn)b->fn[BS_STALL])(1000);
  }
@@ -92,11 +97,37 @@ static void fault(struct system_table*s,const uint16_t*stage,status code){
  hex[18]='\r';hex[19]='\n';
  say(s,stage);say(s,hex);
 }
-static int exchange(struct system_table*s,uint32_t method,const uint16_t*uri,size_t len,
-                    const char*expected,size_t expected_len){
+static unsigned lower(unsigned c){return c>='A'&&c<='Z'?c+('a'-'A'):c;}
+static int header_is(const char*a,const char*b){
+ if(!a)return 0;
+ for(;*b;a++,b++)if(lower((unsigned char)*a)!=(unsigned char)*b)return 0;
+ return *a==0;
+}
+static int matches_length(const struct http_message*message,size_t needed){
+ unsigned found=0;
+ if(message->count>128||(!message->headers&&message->count))return 0;
+ for(size_t i=0;i<message->count;i++){
+  const struct http_header *h=&message->headers[i];
+  if(header_is(h->name,"transfer-encoding"))return 0;
+  if(!header_is(h->name,"content-length"))continue;
+  if(found++||!h->value||!*h->value)return 0;
+  size_t size=0;
+  const char*p=h->value;
+  for(;*p;p++){
+   if(*p<'0'||*p>'9'||p-h->value>=7)return 0;
+   size=size*10+(unsigned)(*p-'0');
+  }
+  if(size!=needed)return 0;
+ }
+ return found==1;
+}
+static int transfer(struct system_table*s,uint32_t method,const uint16_t*uri,size_t len,
+                    void*dest,size_t expected_len){
  struct boot_services*b=s->boot;
  struct binding*sb=0;struct http*h=0;handle child=0,event=0;
  int pass=0;
+ unsigned budget=4500;
+ if(!expected_len||!dest)return 0;
  status st=((locate_fn)b->fn[BS_LOCATE_PROTOCOL])(&http_binding,0,(void**)&sb);
  if(EFI_ERROR(st)||!sb){fault(s,L"VORA RELAY LAB: NO HTTP BINDING ",st);return 0;}
  st=sb->create(sb,&child);
@@ -115,19 +146,28 @@ static int exchange(struct system_table*s,uint32_t method,const uint16_t*uri,siz
  request_msg.count=len?4:2;request_msg.body=len?outgoing:0;request_msg.size=len;
  work.event=event;work.message=&request_msg;work.result=NOT_READY;notified=0;
  st=h->request(h,&work);
- if(!EFI_ERROR(st))st=wait_for(b,h);
+ if(!EFI_ERROR(st))st=wait_for(b,h,&budget);
  if(EFI_ERROR(st)){fault(s,L"VORA RELAY LAB: REQUEST ",st);goto out;}
  response_data.code=0;
- response_msg.data=&response_data;response_msg.count=0;response_msg.headers=0;
- response_msg.body=incoming;response_msg.size=sizeof(incoming);
- work.message=&response_msg;work.result=NOT_READY;notified=0;
- st=h->response(h,&work);
- if(!EFI_ERROR(st))st=wait_for(b,h);
- if(EFI_ERROR(st))fault(s,L"VORA RELAY LAB: RESPONSE ",st);
- else if(response_data.code!=HTTP_OK||response_msg.size!=expected_len||
-         (expected&&!exact(incoming,response_msg.size,expected,expected_len)))
-  fault(s,L"VORA RELAY LAB: UNEXPECTED STATUS OR BODY ",response_data.code);
- else pass=1;
+ size_t received=0;
+ for(unsigned part=0;part<512&&received<expected_len;part++){
+  response_msg.data=part?0:&response_data;
+  response_msg.count=0;response_msg.headers=0;
+  response_msg.body=(unsigned char*)dest+received;response_msg.size=expected_len-received;
+  work.message=&response_msg;work.result=NOT_READY;notified=0;
+  st=h->response(h,&work);
+  if(!EFI_ERROR(st))st=wait_for(b,h,&budget);
+  if(EFI_ERROR(st)){fault(s,L"VORA RELAY LAB: RESPONSE ",st);goto out;}
+  if(!part&&(response_data.code!=HTTP_OK||!matches_length(&response_msg,expected_len))){
+   fault(s,L"VORA RELAY LAB: UNEXPECTED STATUS OR LENGTH ",response_data.code);goto out;
+  }
+  if(response_msg.headers){
+   ((free_pool)b->fn[BS_FREE_POOL])(response_msg.headers);response_msg.headers=0;
+  }
+  if(response_msg.size>expected_len-received||(part&&!response_msg.size))goto out;
+  received+=response_msg.size;
+ }
+ pass=received==expected_len;
 out:
  if(h){
   if(event){
@@ -142,6 +182,14 @@ out:
   response_msg.headers=0;
  }
  return pass;
+}
+static int exchange(struct system_table*s,uint32_t method,const uint16_t*uri,size_t len,
+                    const char*expected,size_t expected_len){
+ if(expected_len>sizeof incoming||!transfer(s,method,uri,len,incoming,expected_len))return 0;
+ if(expected&&!exact(incoming,expected_len,expected,expected_len)){
+  say(s,L"VORA RELAY LAB: UNEXPECTED BODY\r\n");return 0;
+ }
+ return 1;
 }
 static void connect_lab_nics(struct system_table*s){
  struct boot_services*b=s->boot;size_t count=0;handle*handles=0;
@@ -167,16 +215,59 @@ static int qemu_tcg(void){
  __asm__ volatile("cpuid":"=a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx):"a"(0x40000000u),"c"(0));
  return eax>=0x40000000u&&ebx==0x54474354u&&ecx==0x43544743u&&edx==0x47435447u;
 }
-void uefi_relay_lab(struct system_table*s,const struct boot_info*b){
+#ifdef VORAMNIA_SIGNED_RELAY_LAB
+static unsigned char signed_manifest[SIGNED_OFFER_LENGTH];
+static unsigned char signed_image[SIGNED_OFFER_LIMIT];
+typedef status (*load_image_fn)(uint8_t,handle,void*,void*,size_t,handle*);
+typedef status (*start_image_fn)(handle,size_t*,uint16_t**);
+typedef status (*unload_image_fn)(handle);
+static void signed_handoff(handle parent,struct system_table*s){
+ struct signed_offer offer;
+ if(!transfer(s,HTTP_GET,L"http://10.0.2.100:18080/v1/signed-offer",0,
+              signed_manifest,sizeof signed_manifest))return;
+ if(!signed_offer_open(&offer,signed_manifest,sizeof signed_manifest,vora_lab_public_key,5)){
+  say(s,L"VORA RELAY LAB: SIGNED OFFER REJECTED\r\n");return;
+ }
+ say(s,L"VORA RELAY LAB: SIGNATURE AND UPGRADE VERSION VERIFIED\r\n");
+ if(!usb_trial_lab_confirm(s)){
+  say(s,L"VORA RELAY LAB: NO APPROVAL; DOWNLOAD SKIPPED\r\n");return;
+ }
+ if(!transfer(s,HTTP_GET,L"http://10.0.2.100:18080/v1/signed-image",0,
+              signed_image,offer.length))return;
+ if(!signed_offer_matches(&offer,signed_image,offer.length)){
+  say(s,L"VORA RELAY LAB: SIGNED IMAGE DIGEST REJECTED\r\n");return;
+ }
+ struct boot_services*b=s->boot;
+ handle next=0;
+ status st=((load_image_fn)b->fn[22])(0,parent,0,signed_image,offer.length,&next);
+ if(st||!next){
+  if(next)((unload_image_fn)b->fn[25])(next);
+  fault(s,L"VORA RELAY LAB: FIRMWARE REFUSED CANDIDATE ",st);
+  return;
+ }
+ say(s,L"VORA RELAY LAB: STARTING VERIFIED CANDIDATE FOR ONE BOOT\r\n");
+ size_t message_size=0;uint16_t*message=0;
+ st=((start_image_fn)b->fn[23])(next,&message_size,&message);
+ if(message)((free_pool)b->fn[BS_FREE_POOL])(message);
+ /* Applications normally unload when returning from StartImage. */
+ fault(s,L"VORA RELAY LAB: CANDIDATE RETURNED; CONTINUING ORIGINAL ",st);
+}
+#endif
+void uefi_relay_lab(handle parent,struct system_table*s,const struct boot_info*b){
  if(!qemu_tcg()){
   say(s,L"VORA RELAY LAB: NOT A TCG TEST GUEST; NETWORK SKIPPED\r\n");
   return;
  }
- static const char ack[]="BOOT-REPORT-RECEIVED\n", offer[]="LAB-CANDIDATE-6-NOT-INSTALLABLE\n";
+ static const char ack[]="BOOT-REPORT-RECEIVED\n";
  say(s,L"VORA RELAY LAB: VIRTUAL NETWORK ONLY. NO DISK WRITES.\r\n");
  connect_lab_nics(s);
  if(!exchange(s,HTTP_POST,L"http://10.0.2.100:18080/v1/report",render(b),ack,sizeof(ack)-1))return;
  say(s,L"VORA RELAY LAB: DEVICE REPORT ACKNOWLEDGED\r\n");
+#ifdef VORAMNIA_SIGNED_RELAY_LAB
+ signed_handoff(parent,s);
+#else
+ (void)parent;
+ static const char offer[]="LAB-CANDIDATE-6-NOT-INSTALLABLE\n";
  if(!exchange(s,HTTP_GET,L"http://10.0.2.100:18080/v1/latest",0,offer,sizeof(offer)-1))return;
  say(s,L"VORA RELAY LAB: UPDATE METADATA READ; NOTHING INSTALLED\r\n");
  if(!usb_trial_lab_confirm(s)){
@@ -192,4 +283,5 @@ void uefi_relay_lab(struct system_table*s,const struct boot_info*b){
   return;
  }
  say(s,L"VORA RELAY LAB: TEST DOWNLOAD VERIFIED IN MEMORY; NOTHING INSTALLED\r\n");
+#endif
 }

@@ -16,7 +16,7 @@ def reply(code, payload):
     sys.stdout.buffer.flush()
 
 
-def main(out, flavor):
+def main(out, flavor, signed=None):
     source = sys.stdin.buffer
     target = source.readline(512).rstrip(b"\r\n").split(b" ")
     headers = {}
@@ -46,6 +46,23 @@ def main(out, flavor):
         }, indent=2) + "\n")
         return reply("200 OK", b"UNEXPECTED-LAB-BODY\n" if flavor == "bad-ack"
                      else b"BOOT-REPORT-RECEIVED\n")
+    if signed and target == [b"GET", b"/v1/signed-offer", b"HTTP/1.1"] and out.joinpath("report.json").is_file():
+        ver = 5 if flavor == "signed-rollback" else 6
+        offer = (signed / f"candidate-{ver}.offer").read_bytes()
+        if len(offer) != 112:
+            raise RuntimeError("Malformed generated test offer")
+        if flavor == "signed-bad-signature":
+            offer = offer[:-1] + bytes([offer[-1] ^ 1])
+        out.joinpath("offer.read").write_text("signed capsule manifest requested\n")
+        return reply("200 OK", offer)
+    if signed and target == [b"GET", b"/v1/signed-image", b"HTTP/1.1"] and out.joinpath("offer.read").is_file():
+        data = (signed / "candidate.efi").read_bytes()
+        if not 128 <= len(data) <= 256 * 1024:
+            raise RuntimeError("Malformed generated test candidate")
+        out.joinpath("image.read").write_text("signed capsule payload requested\n")
+        if flavor == "signed-damaged":
+            data = data[:-1] + bytes([data[-1] ^ 1])
+        return reply("200 OK", data)
     if target == [b"GET", b"/v1/latest", b"HTTP/1.1"] and out.joinpath("report.json").is_file():
         out.joinpath("latest.read").write_text("candidate #6, untrusted metadata only\n")
         return reply("200 OK", b"LAB-CANDIDATE-6-NOT-INSTALLABLE\n")
@@ -57,4 +74,4 @@ def main(out, flavor):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), sys.argv[2])
+    main(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]) if len(sys.argv) == 4 else None)
