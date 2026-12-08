@@ -77,7 +77,14 @@ static void settings_draw(const struct desktop*d){
  }else{
   text(x+20,y+80,"UPDATE POLICY",2,0xbfc4d9);
   text(x+20,y+100,"MANUAL ONLY",2,0x80d9c0);
-  #ifdef VORAMNIA_VM_STORAGE
+#ifdef VORAMNIA_USB_TRIAL
+  text(x+20,y+128,"INSTALLED BUILD: THINKPAD USB TRIAL 3",1,0xe5e8f6);
+  text(x+20,y+148,"THIS TRIAL DOES NOT WRITE TO DISKS",1,0xbfc4d9);
+  text(x+20,y+167,"APPLY SIGNED USB PACKAGES FROM POP OS",1,0xbfc4d9);
+  text(x+20,y+186,"NO NETWORK OR IN-OS INSTALLER",1,0xbfc4d9);
+  text(x+20,y+205,"FACTORY ROLLBACK IS AVAILABLE IN THE HOST TOOL",1,0xbfc4d9);
+#else
+#ifdef VORAMNIA_VM_STORAGE
   text(x+20,y+128,"INSTALLED BUILD: OWNER PREVIEW 15 VM",1,0xe5e8f6);
 #else
   text(x+20,y+128,"HARDWARE PREVIEW 15: STORAGE DISABLED",1,0xe5e8f6);
@@ -111,6 +118,7 @@ static void settings_draw(const struct desktop*d){
    }
   }
   text(x+20,y+238,result,1,0xbfc4d9);
+#endif
  }
  text(x+20,y+260,"TAB SWITCH PAGE / ESC CLOSE",1,0xbfc4d9);
 }
@@ -132,7 +140,7 @@ static void notes_draw(const struct desktop*d){
  text(x+12,y+272,status,2,0xbfc4d9);
 }
 #ifdef VORAMNIA_USB_TRIAL
-#define WORKSPACE_TITLE "VORAMNIA USB TRIAL 2"
+#define WORKSPACE_TITLE "VORAMNIA USB TRIAL 3"
 #else
 #define WORKSPACE_TITLE "VORAMNIA SOVEREIGNTY"
 #endif

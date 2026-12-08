@@ -16,7 +16,11 @@ void desktop_action(struct desktop*d,enum action a){
  if(d->notes_open){if(a==CLOSE_SETTINGS)d->notes_open=0;return;}
  if(a==SETTINGS){d->settings_open=!d->settings_open;d->settings_page=SETTINGS_UPDATES;d->update_check_result=UPDATE_IDLE;d->drag=-1;return;}
  if(a==CLOSE_SETTINGS){d->settings_open=0;d->update_check_result=UPDATE_IDLE;return;}
+#ifdef VORAMNIA_USB_TRIAL
+ if(a==CHECK_UPDATES)return; /* The host tool owns USB updates. */
+#else
  if(a==CHECK_UPDATES){if(d->settings_open&&d->settings_page==SETTINGS_UPDATES){d->update_check_pending=1;d->update_check_result=update_gate(UPDATE_CHECK,UPDATE_OWNER_LOCAL,0,0);}return;}
+#endif
  if(d->settings_open){
   if(a==NEXT)d->settings_page=(d->settings_page+1)%SETTINGS_PAGE_COUNT;
   else if(a==PREVIOUS)d->settings_page=(d->settings_page+SETTINGS_PAGE_COUNT-1)%SETTINGS_PAGE_COUNT;

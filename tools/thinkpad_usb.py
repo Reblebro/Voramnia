@@ -211,7 +211,21 @@ def identify(root, sha, trusted):
     return loaded
 
 
-def manage(mount, action, candidate=None, new_key=None, fingerprint=None):
+def identify_active(root, sha, primary, trial_key):
+    # Pins are recorded against a specific payload digest; they never authorize
+    # a different incoming package. The active file's SHA determines the lookup.
+    pin = folder(root / "VERSIONS") / sha / "PIN.DER"
+    for trusted in (primary, trial_key):
+        try:
+            return identify(root, sha, trusted)
+        except ValueError:
+            pass
+    if os.path.lexists(pin):
+        return identify(root, sha, key(pin))
+    raise ValueError("Active EFI does not match an authenticated USB version")
+
+
+def manage(mount, action, candidate=None, new_key=None, fingerprint=None, payload_hash=None):
     root = folder(mount / DATA)
     with lock(root):
         marker = read(root / "FACTORY.TXT", 128).decode("ascii").splitlines()
@@ -236,12 +250,7 @@ def manage(mount, action, candidate=None, new_key=None, fingerprint=None):
         active_sha = digest(read(mount / BOOT, LIMIT))
         owner_key = root / "OWNER.DER"
         issuer = key(owner_key) if os.path.lexists(owner_key) else trusted
-        try:
-            active = identify(root, active_sha, issuer)
-        except ValueError:
-            if issuer == trusted:
-                raise
-            active = identify(root, active_sha, trusted)
+        active = identify_active(root, active_sha, issuer, trusted)
         if action == "status":
             return active[0]
         if action == "enroll":
@@ -252,10 +261,21 @@ def manage(mount, action, candidate=None, new_key=None, fingerprint=None):
                 raise ValueError("Use a distinct key and its exact SHA-256 fingerprint")
             write_atomically(owner_key, future)
             return active[0]
+        pin_once = action == "apply-pinned"
+        if pin_once:
+            if os.path.lexists(owner_key):
+                raise ValueError("An owner signing key is enrolled; use a package signed by that key")
+            issuer = key(new_key)
+            if digest(issuer) != fingerprint or not re.fullmatch(r"[0-9a-f]{64}", payload_hash or ""):
+                raise ValueError("One-time approval requires exact key fingerprint and EFI SHA-256")
         update = bundle(candidate, issuer)
+        if pin_once and update[1] != payload_hash:
+            raise ValueError("EFI SHA-256 does not match the one-time approval")
         if update[0] <= active[0]:
             raise ValueError("Not newer than the active trial; use rollback to go back")
         stage(root, update, issuer)
+        if pin_once:
+            write_atomically(root / "VERSIONS" / update[1] / "PIN.DER", issuer)
         write_atomically(mount / BOOT, update[2])
         return update[0]
 
@@ -263,7 +283,7 @@ def manage(mount, action, candidate=None, new_key=None, fingerprint=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    for name in ("init", "status", "apply", "rollback", "enroll", "manifest"):
+    for name in ("init", "status", "apply", "apply-pinned", "rollback", "enroll", "manifest"):
         p = sub.add_parser(name)
         if name == "manifest":
             p.add_argument("--efi", type=Path, required=True)
@@ -271,11 +291,13 @@ def main():
             p.add_argument("--out", type=Path, required=True)
             continue
         p.add_argument("--usb", type=Path, required=True)
-        if name in ("init", "apply"):
+        if name in ("init", "apply", "apply-pinned"):
             p.add_argument("--bundle", type=Path, required=True)
-        if name in ("init", "enroll"):
+        if name in ("init", "enroll", "apply-pinned"):
             p.add_argument("--public-key", type=Path, required=True)
             p.add_argument("--fingerprint", required=True)
+        if name == "apply-pinned":
+            p.add_argument("--payload-sha256", required=True)
     args = parser.parse_args()
     try:
         if args.action == "manifest":
@@ -290,7 +312,8 @@ def main():
             version = setup(mount, args.bundle, args.public_key, args.fingerprint)
         else:
             version = manage(mount, args.action, getattr(args, "bundle", None),
-                             getattr(args, "public_key", None), getattr(args, "fingerprint", None))
+                             getattr(args, "public_key", None), getattr(args, "fingerprint", None),
+                             getattr(args, "payload_sha256", None))
         if args.action == "enroll":
             print("Ongoing owner key enrolled. The original trial remains available for recovery.")
         print(f"Active Voramnia USB trial: {version}. Safely eject the USB before rebooting.")

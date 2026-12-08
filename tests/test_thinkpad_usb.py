@@ -93,6 +93,31 @@ class ThinkPadUsb(unittest.TestCase):
         self.assertEqual(usb.manage(self.usb, "status"), 1)
         self.assertEqual(usb.manage(self.usb, "apply", self.root / "v4"), 4)
 
+    def test_one_off_approval_is_bound_to_key_and_payload(self):
+        self.setup_trial()
+        old = self.active()
+        key, fingerprint = self.keys[1][1:]
+        candidate = self.package(3, signer=1)
+        sha = usb.digest((candidate / "BOOTX64.EFI").read_bytes())
+        with self.assertRaisesRegex(ValueError, "fingerprint"):
+            usb.manage(self.usb, "apply-pinned", candidate, key, "0" * 64, sha)
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            usb.manage(self.usb, "apply-pinned", candidate, key, fingerprint, "0" * 64)
+        self.assertEqual(self.active(), old)
+        self.assertEqual(usb.manage(self.usb, "apply-pinned", candidate, key, fingerprint, sha), 3)
+        self.assertEqual(usb.manage(self.usb, "status"), 3)
+        with self.assertRaisesRegex(ValueError, "signature rejected"):
+            usb.manage(self.usb, "apply", self.package(4, signer=1))
+        self.assertEqual(usb.manage(self.usb, "rollback"), 1)
+
+    def test_one_off_approval_cannot_override_an_enrolled_owner(self):
+        self.setup_trial()
+        key, fingerprint = self.keys[1][1:]
+        usb.manage(self.usb, "enroll", new_key=key, fingerprint=fingerprint)
+        with self.assertRaisesRegex(ValueError, "owner signing key"):
+            usb.manage(self.usb, "apply-pinned", self.v2, key, fingerprint, "0" * 64)
+        self.assertEqual(usb.manage(self.usb, "status"), 1)
+
     def test_boot_cannot_switch_if_activation_rename_fails(self):
         self.setup_trial()
         old = self.active()

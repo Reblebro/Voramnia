@@ -21,6 +21,9 @@ build/.mode: FORCE
 	@cmp -s build/.mode.new $@ || cp build/.mode.new $@
 	@rm -f build/.mode.new
 SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
+ifeq ($(USB_TRIAL),1)
+SOURCES += usb_trial_menu
+endif
 OBJECTS := $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
 all: build/voramnia.img

@@ -5,7 +5,10 @@ preview. Base: `b768a649d263e590f86bfaabdff867b3fb4e9fa6c960bff87aa725153c45cb73
 It does not change her VM updater, the review branch, or the on-disk state
 schema. Trial 1 boots the hardware profile from that base. Trial 2 adds its
 visible USB trial identity and clearer warning that Notes is session-only.
-The important milestone is switching a real boot payload on the same USB.
+Trial 3 adds a short firmware menu, keyboard diagnostic, and an exit
+before starting the Voramnia kernel. It also tells the owner in Settings
+where to apply or roll back a USB update. The important milestone is
+switching a real boot payload on the same USB.
 
 ## Deployment and recovery boundaries
 
@@ -27,22 +30,33 @@ The important milestone is switching a real boot payload on the same USB.
   Linux helper applies a locally supplied, authenticated release on the
   existing USB without reformatting it. New packages require an ongoing
   signing key chosen by the owner. The starter public key is only for
-  the two trial payloads; it is not a shipping or signing-service key.
+  the starter payloads; it is not a shipping or signing-service key. Trial 3
+  does not require enrolling another permanent key: the new helper has
+  `apply-pinned`, which requires explicitly supplied SHA-256 fingerprints
+  for the one-time signer and the exact EFI. It never grants that signer
+  authority over subsequent updates and it cannot override a permanent
+  owner signing key.
 
 ## Physical gate Lilly should review
 
 1. Boot Pop!_OS normally and choose a dedicated spare UEFI-capable USB.
 2. Use F12 at the ThinkPad logo to pick the USB for a one-time boot.
-3. Trial 1: confirm the desktop appears; open Settings with F3 and press
-   Tab three times for Hardware. Check keyboard, touchpad and display.
-   Send the boot screen or exact error, not personal device serials.
-4. Restart into Pop!_OS, manually apply Trial 2 to the same USB, eject it,
-   and boot with F12. Confirm the title **VORAMNIA USB TRIAL 2**.
-5. Restart back into Pop!_OS, run rollback, eject, and verify Trial 1 boots
-   again. Internal Pop!_OS should still boot with the USB unplugged.
+3. On Trial 3, press **D** at the short firmware menu, then a letter.
+   Note whether firmware receives the key. The pointer line reports only
+   interface presence, not touchpad function. **Enter** continues to
+   the desktop; **Esc** returns control to firmware. If you press
+   nothing, the menu starts Voramnia automatically.
+4. Confirm the desktop title **VORAMNIA USB TRIAL 3**. Test keyboard and
+   touchpad separately after the desktop appears. **F3**, then Tab three
+   times, opens the kernel's Hardware page. Report whether the firmware
+   and desktop tests behaved differently.
+5. Restart into Pop!_OS and verify it still boots with the USB unplugged.
+   If exercising recovery, mount the trial USB and use `rollback` to
+   restore Trial 1. No reinstall or change to the ThinkPad boot order.
 
-EFIs and guest disk-write isolation were checked under a virtual xHCI USB
-controller and OVMF. That does not establish physical ThinkPad boot,
+The firmware timeout, keyboard test, Enter continuation, and Esc path
+were exercised under OVMF. Signed update, cold boot, rollback, and guest
+disk-write isolation were tested against one emulated xHCI USB device. That does not establish physical ThinkPad boot,
 touchpad support, Wi-Fi, sleep, persistent Notes, or general app support.
 
 ## Owner-signed future packages
@@ -69,7 +83,7 @@ manifest format or release numbers; the formats intentionally differ.
 ```sh
 mkdir -p update
 cp build/EFI/BOOT/BOOTX64.EFI update/
-python3 tools/thinkpad_usb.py manifest --version 3 \
+python3 tools/thinkpad_usb.py manifest --version 4 \
   --efi update/BOOTX64.EFI --out update/manifest.bin
 openssl pkeyutl -sign -rawin -inkey owner-private.pem \
   -in update/manifest.bin -out update/manifest.sig
