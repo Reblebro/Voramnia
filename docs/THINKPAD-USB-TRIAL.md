@@ -328,3 +328,12 @@ particular firmware, boot Pop!_OS without the USB, reconnect it,
 and run `python3 thinkpad_restore10.py` from the extracted package.
 That restores only the authenticated known-good boot file, after you
 type the exact confirmation; it is not a general disk-recovery tool.
+
+## Trial 12 native clock candidate
+
+Use `thinkpad_trial12.py` from the extracted kit while the managed USB
+reports Trial 11. The two-key choice and exact Trial 10 fallback are
+unchanged. The test now runs after EFI boot services exit and shows the
+kernel's safety check and clock outcome in its own report screen. It
+needs no keyboard after you choose it. It does not connect to Wi-Fi.
+After collecting the report, power off and boot the USB normally.

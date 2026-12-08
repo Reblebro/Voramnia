@@ -7,6 +7,9 @@
 #include "vm.h"
 #include "timer.h"
 #include "virtio_state.h"
+#ifdef VORAMNIA_NATIVE_8265_TRIAL
+#include "native_wifi_trial.h"
+#endif
 static void serial_init(void){outb(0x3f9,0);outb(0x3fb,0x80);outb(0x3f8,1);outb(0x3fb,3);outb(0x3fa,0xc7);outb(0x3fc,0x0b);}
 static void log(const char*s){for(;*s;s++){unsigned n=10000;while(n--&&!(inb(0x3fd)&0x20)){}if(inb(0x3fd)&0x20)outb(0x3f8,*s);}}
 static void hex(uint64_t x){char s[19]="0x0000000000000000";for(int i=17;i>=2;i--){s[i]="0123456789abcdef"[x&15];x>>=4;}log(s);}
@@ -49,8 +52,20 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  uint64_t apic=local_apic_address();int own_paging=valid_memory&&paging(b,apic);log(own_paging?"VORAMNIA: PAGING OWNED\r\n":"VORAMNIA: PAGING FALLBACK\r\n");if(own_paging)value("VORAMNIA: PAGE TABLES ",vm.used);
  if(valid_memory){value("VORAMNIA: FREE PAGES ",mem.free_pages);uint64_t a=phys_alloc(&mem,1,1);value("VORAMNIA: RESERVED TEST PAGE ",a);if(own_paging&&a&&vm_lookup(&vm,a,0,0)){volatile uint64_t*p=(volatile uint64_t*)(uintptr_t)a;*p=0x564f52414d4e4941ULL;if(*p!=0x564f52414d4e4941ULL)halt();*p=0;log("VORAMNIA: PAGE WRITE VERIFIED\r\n");if(!phys_free(&mem,a,1)||phys_free(&mem,a,1)||mem.free_pages!=mem.total_pages)halt();log("VORAMNIA: PAGE RELEASE VERIFIED\r\n");}}else log("VORAMNIA: MEMORY MAP REJECTED\r\n");
  value("VORAMNIA: ACPI RSDP VALID ",b->acpi.rsdp_valid);value("VORAMNIA: ACPI FADT VALID ",b->acpi.fadt_valid);
- uint32_t original=inl(0xcf8);outl(0xcf8,0x80000000u);if(inl(0xcf8)==0x80000000u){pci_scan(&pci,pci_port,0);value("VORAMNIA: PCI DEVICES ",pci.total);for(unsigned i=0;i<pci.count;i++){struct pci_device*p=&pci.devices[i];log("PCI ");hex(((uint64_t)p->bus<<16)|((uint64_t)p->slot<<8)|p->func);log(" ID ");hex(((uint64_t)p->vendor<<16)|p->device);log(" CLASS ");hex(((uint64_t)p->baseclass<<16)|((uint64_t)p->subclass<<8)|p->prog_if);log("\r\n");}}else log("VORAMNIA: PCI LEGACY CONFIG UNAVAILABLE\r\n");outl(0xcf8,original);
-#ifdef VORAMNIA_NATIVE_8265_LAB
+ uint32_t original=inl(0xcf8);outl(0xcf8,0x80000000u);const int pci_cfg_ok=inl(0xcf8)==0x80000000u;
+ if(pci_cfg_ok){pci_scan(&pci,pci_port,0);value("VORAMNIA: PCI DEVICES ",pci.total);for(unsigned i=0;i<pci.count;i++){struct pci_device*p=&pci.devices[i];log("PCI ");hex(((uint64_t)p->bus<<16)|((uint64_t)p->slot<<8)|p->func);log(" ID ");hex(((uint64_t)p->vendor<<16)|p->device);log(" CLASS ");hex(((uint64_t)p->baseclass<<16)|((uint64_t)p->subclass<<8)|p->prog_if);log("\r\n");}}else log("VORAMNIA: PCI LEGACY CONFIG UNAVAILABLE\r\n");outl(0xcf8,original);
+#ifdef VORAMNIA_NATIVE_8265_TRIAL
+ /* Dedicated opt-in child of the signed USB chooser. Never enter a desktop
+    in this session, even on success; reboot returns to the exact stable EFI. */
+ log("VORAMNIA: NATIVE 8265 ONE-BOOT TEST\r\n");
+ draw_native_wifi(b,0);
+ struct native_wifi_status wifi;
+ native_wifi_run(b,&pci,&vm,pci_cfg_ok,own_paging,&wifi);
+ draw_native_wifi(b,&wifi);
+ char report[31];native_wifi_text(&wifi,report);
+ log(report);log("\r\n");
+ halt();
+#elif defined(VORAMNIA_NATIVE_8265_LAB)
  /* Called only on the optional post-ExitBootServices path. This milestone
     qualifies and maps a control page, but performs no accesses inside it. */
  log("VORAMNIA: NATIVE 8265 POST EXIT BOOT SERVICES\r\n");

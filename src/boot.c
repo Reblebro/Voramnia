@@ -18,9 +18,12 @@ static uint64_t rsdp(struct system_table*s){static const struct guid v2={0x8868e
 static const unsigned char* resolve(void*ctx,uint64_t a,size_t n){const struct boot_info*b=ctx;if(!a||!n||n>UINT64_MAX-a||b->descriptor_size<40||b->map_size%b->descriptor_size)return 0;const unsigned char*p=b->memory_map;for(size_t j=0;j<b->map_size;j+=b->descriptor_size){const unsigned char*d=p+j;uint32_t type=0;uint64_t base=0,pages=0;for(unsigned k=0;k<4;k++)type|=(uint32_t)d[k]<<(8*k);for(unsigned k=0;k<8;k++){base|=(uint64_t)d[8+k]<<(8*k);pages|=(uint64_t)d[24+k]<<(8*k);}if(type!=9&&type!=10&&type!=4&&type!=6&&type!=2)continue;if(pages>(UINT64_MAX-base)/4096)continue;if(a>=base&&a+n<=base+pages*4096)return (const unsigned char*)(uintptr_t)a;}return 0;}
 static int mask_ok(uint32_t m){if(!m)return 0;while(!(m&1))m>>=1;while(m&1)m>>=1;return m==0;}
 status efi_main(handle image,struct system_table*s){
-#ifdef VORAMNIA_USB_TRIAL
+#if defined(VORAMNIA_USB_TRIAL) && !defined(VORAMNIA_NATIVE_8265_TRIAL)
  int choice=usb_trial_menu(s,&info.firmware_keyboard,&info.firmware_pointer);
  if (!choice) return 0x8000000000000015ULL; /* EFI_ABORTED */
+#endif
+#ifdef VORAMNIA_NATIVE_8265_TRIAL
+ message(s,L"Native 8265 test selected. Power off for the normal desktop.\r\n");
 #endif
  struct boot_services*b=s->boot; struct gop*g=0; status r=((locate_fn)b->fn[37])(&gop_id,0,(void**)&g);
  if(EFI_ERROR(r)||!g||!g->mode||!g->mode->info){message(s,L"Voramnia: GOP unavailable.\r\n");return EFI_ERROR(r)?r:EFI_INVALID_PARAMETER;}

@@ -16,7 +16,7 @@ enum iwl_native_result {
  IWL_NATIVE_MISSING=1,IWL_NATIVE_AMBIGUOUS,IWL_NATIVE_NO_SEED,
  IWL_NATIVE_ID_CHANGED,IWL_NATIVE_BAR_CHANGED,IWL_NATIVE_ACTIVE,
  IWL_NATIVE_CAPS_UNKNOWN,IWL_NATIVE_POWERED_DOWN,IWL_NATIVE_BAD_MAPPING,
- IWL_NATIVE_WINDOW_READY
+ IWL_NATIVE_WINDOW_READY,IWL_NATIVE_CONFIG_UNAVAILABLE
 };
 int iwl_native_bar(struct iwl_native_seed*,const uint8_t*,size_t);
 enum iwl_native_result iwl_native_validate(const struct iwl_native_seed*,const struct pci_inventory*,

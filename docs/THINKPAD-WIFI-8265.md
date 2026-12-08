@@ -286,3 +286,33 @@ the owner USB. Firmware upload remains a separate milestone.
 
 References: [UEFI PCI BAR and location interfaces](https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html),
 [UEFI boot services lifetime](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html).
+
+### Trial 12: native clock test with an offline result screen
+
+Trial 12 uses the same signed, two-key boot chooser and leaves exact
+Trial 10 as the default. When selected, the isolated candidate exits EFI
+boot services and uses kernel PCI configuration and uncached MMIO,
+without requesting a firmware-driver release. The initial screen
+identifies the native path before any clock or command writes.
+
+The candidate does not activate the card unless PCI identity, BAR,
+capabilities and power pass the native checks and paging is owned by the
+kernel. It also needs a verified, moving timer: hardware-reported
+invariant TSC frequency or the fixed ACPI PM I/O counter. Both wait paths
+are bounded and do not program a timer. The PCI adapter changes Memory
+Space and INTx masking only, via a 16-bit Command write; it never
+enables bus mastering or writes the adjacent PCI Status word. The
+control path may toggle INIT_DONE and restores it and the Command word
+when verifiable. It does not reset the hardware, upload firmware, start
+radio activity, use the network, or touch internal storage. A reported
+clock-ready result is only a prerequisite for firmware startup.
+
+The offline code is `VORA-WIFI3 T=12 P=xx R=xx D=xx`: P is the native
+check, R the clock outcome (00 means not attempted), and D the timing
+source (00 not used, 01 ACPI PM, 02 CPU reference). For example, the
+no-card OVMF test reports `VORA-WIFI3 T=12 P=01 R=00 D=00`. No addresses
+or private data are encoded. No test result survives a power cycle
+unless the owner photographs it.
+
+References: [ACPI PM timer](https://uefi.org/specs/ACPI/6.5/04_ACPI_Hardware_Specification.html)
+and [CPUID timing calculation in Linux](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/tsc.c).

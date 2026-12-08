@@ -3,7 +3,14 @@
 #include <stdint.h>
 #include <stddef.h>
 #define MAX_IOAPIC 16
-struct acpi_info {unsigned rsdp_valid,fadt_valid,has_8042,legacy_devices,madt_valid,has_pic,ioapic_count;uint64_t ioapic[MAX_IOAPIC];};
+#ifdef VORAMNIA_NATIVE_8265_TRIAL
+#include "native_wifi_time.h"
+#endif
+struct acpi_info {unsigned rsdp_valid,fadt_valid,has_8042,legacy_devices,madt_valid,has_pic,ioapic_count;uint64_t ioapic[MAX_IOAPIC];
+#ifdef VORAMNIA_NATIVE_8265_TRIAL
+ struct wifi_pm wlan_pm;
+#endif
+};
 typedef const unsigned char* (*acpi_resolve)(void*,uint64_t,size_t);
 void acpi_probe(struct acpi_info*,uint64_t,acpi_resolve,void*);
 #endif

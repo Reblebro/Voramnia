@@ -15,7 +15,7 @@ DESKTOP = b"entering firmware input desktop"
 FIXTURE = b"RECOVERY FIXTURE: TEST ENTERED"
 
 
-def run(qemu, code, vars_, image, out, clock=False):
+def run(qemu, code, vars_, image, out, clock=False, native=False):
     out = out.resolve()
     out.mkdir()
     variables, serial = out/"vars.fd", out/"serial.log"
@@ -74,15 +74,19 @@ def run(qemu, code, vars_, image, out, clock=False):
                 marker = FIXTURE
                 if clock:
                     marker = b"VORA-WIFI2 T=11 H=00 R=03"
+                if native:
+                    marker = b"VORA-WIFI3 T=12 P=01 R=00 D=00"
                 state = step(marker, off)
                 assert STABLE not in state and DESKTOP not in state
-                if clock:
+                if native:
+                    assert state.index(b"VORAMNIA: EXIT_BOOT_SERVICES OK") < state.index(marker)
+                if clock or native:
                     from time import sleep
                     from verify_wifi_report import decode
                     sleep(0.5)
                     screenshot(qmp, out, "wifi-clock-qr")
                     assert decode(out/"wifi-clock-qr.ppm")["raw_report"].encode() == marker
-                    print("PASS: real clock candidate refused a VM without an 8265; decoded its QR")
+                    print("PASS: clock candidate refused a VM without an 8265; decoded its QR")
                 else:
                     print("PASS: two separate keystrokes started the simulated hanging test")
 
@@ -107,8 +111,10 @@ def main():
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--clock", action="store_true",
                    help="Use the real clock test candidate, not the hanging fixture")
+    p.add_argument("--native", action="store_true",
+                   help="Use the real Trial 12 native candidate instead of the EFI test")
     a = p.parse_args()
-    run(a.qemu, a.code, a.vars, a.image, a.out, a.clock)
+    run(a.qemu, a.code, a.vars, a.image, a.out, a.clock, a.native)
 
 
 if __name__ == "__main__":

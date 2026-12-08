@@ -1,5 +1,8 @@
 #include "graphics.h"
 #include "notes_font.h"
+#ifdef VORAMNIA_NATIVE_8265_TRIAL
+#include "native_wifi_trial.h"
+#endif
 #if defined(VORAMNIA_USB_TRIAL) || defined(VORAMNIA_FIRMWARE_DESKTOP)
 #include "report_qr.h"
 #endif
@@ -41,6 +44,64 @@ static void rect(int x,int y,int w,int h,uint32_t c){
 }
 static void text(int x,int y,const char*s,int z,uint32_t c){for(;*s;s++,x+=6*z){int k=*s>='A'&&*s<='Z'?*s-'A':*s>='0'&&*s<='9'?*s-'0'+26:-1;if(k>=0){for(int j=0;j<7;j++)for(int i=0;i<5;i++)if(letters[k][j]&(16>>i))rect(x+i*z,y+j*z,z,z,c);}else if(*s=='.')rect(x+2*z,y+6*z,z,z,c);else if(*s==','){rect(x+2*z,y+5*z,z,2*z,c);rect(x+z,y+6*z,z,z,c);}else if(*s=='-')rect(x+z,y+3*z,3*z,z,c);else if((unsigned char)*s==39){rect(x+2*z,y,z,2*z,c);rect(x+z,y+2*z,z,z,c);}else if(*s=='"'){rect(x+z,y,z,2*z,c);rect(x+3*z,y,z,2*z,c);}else if(*s==':'){rect(x+2*z,y+2*z,z,z,c);rect(x+2*z,y+5*z,z,z,c);}else if(*s=='/')for(int i=0;i<5;i++)rect(x+(4-i)*z,y+(i+1)*z,z,z,c);}}
 static void number(int x,int y,unsigned n,uint32_t c){char s[12];int i=0;do{s[i++]=(char)('0'+n%10);n/=10;}while(n);for(int j=0;j<i/2;j++){char t=s[j];s[j]=s[i-j-1];s[i-j-1]=t;}s[i]=0;text(x,y,s,2,c);}
+#ifdef VORAMNIA_NATIVE_8265_TRIAL
+static const char* native_label(const struct native_wifi_status*s){
+ if(!s)return "CHECKING PCI SAFETY AND CARD CLOCK";
+ switch(s->guard){
+ case IWL_NATIVE_MISSING:return "INTEL 8265 NOT FOUND";
+ case IWL_NATIVE_AMBIGUOUS:return "PCI INVENTORY INCOMPLETE OR AMBIGUOUS";
+ case IWL_NATIVE_NO_SEED:return "FIRMWARE BAR EVIDENCE UNAVAILABLE";
+ case IWL_NATIVE_ID_CHANGED:return "PCI IDENTITY CHANGED";
+ case IWL_NATIVE_BAR_CHANGED:return "PCI BAR ASSIGNMENT CHANGED";
+ case IWL_NATIVE_ACTIVE:return "PCI DEVICE OR INTERRUPTS STILL ACTIVE";
+ case IWL_NATIVE_CAPS_UNKNOWN:return "PCI CAPABILITY CHECK DID NOT PASS";
+ case IWL_NATIVE_POWERED_DOWN:return "CARD NOT IN D0 POWER STATE";
+ case IWL_NATIVE_CONFIG_UNAVAILABLE:return "PCI CONFIGURATION UNAVAILABLE";
+ case IWL_NATIVE_BAD_MAPPING:return "SAFE CONTROL PAGE NOT AVAILABLE";
+ default:break;
+ }
+ switch(s->clock){
+ case IWL_CLOCK_READY:return "8265 CLOCK READY";
+ case IWL_CLOCK_TIMEOUT:return "NO CLOCK ACKNOWLEDGMENT";
+ case IWL_CLOCK_CLEANUP:return "CLEANUP UNCERTAIN - POWER OFF";
+ case IWL_CLOCK_MAC_BUSY:return "CARD MAC BUSY - CLOCK UNCHANGED";
+ case IWL_CLOCK_NO_MMIO:return "CONTROL REGISTER ACCESS FAILED";
+ case IWL_CLOCK_CLAIM_FAILED:return "PCI ACCESS CHECK DID NOT PASS";
+ default:return "SAFE CLOCK SOURCE NOT AVAILABLE";
+ }
+}
+void draw_native_wifi(const struct boot_info*b,const struct native_wifi_status*s){
+ fb=b;cx0=cy0=0;cx1=(int)b->width;cy1=(int)b->height;
+ const int x=(cx1-580)/2,y=(cy1-390)/2;
+ rect(0,0,cx1,cy1,0x0c1020);
+ rect(x,y,580,390,0xa593ec);
+ rect(x+1,y+1,578,388,0x161d31);
+ rect(x+1,y+1,578,44,0x35285a);
+ text(x+20,y+15,"VORAMNIA TRIAL 12",2,0xffffff);
+ text(x+20,y+67,"NATIVE WI-FI BRING-UP",2,0xc6b9ff);
+ text(x+20,y+95,"UEFI BOOT SERVICES EXITED",1,0x82dcbc);
+ rect(x+18,y+118,544,33,0x0b1322);
+ text(x+26,y+129,native_label(s),2,s&&s->clock==IWL_CLOCK_READY?0x82dcbc:0xf5f3ff);
+ if(!s){text(x+22,y+171,"IF THIS STALLS, POWER OFF TO RETURN TO TRIAL 10.",1,0xf5f3ff);return;}
+ text(x+246,y+180,"SCAN OR PHOTOGRAPH THE QR",1,0xf5f3ff);
+ text(x+246,y+210,"NO NETWORK CONNECTION",1,0xf5f3ff);
+ text(x+246,y+232,"NO PASSWORDS OR AUTO-UPLOAD",1,0xcac8de);
+ text(x+246,y+262,s->timer==WIFI_TIME_PM?"TIMER: ACPI PM":
+      s->timer==WIFI_TIME_TSC?"TIMER: CPU REFERENCE":"TIMER: NOT USED",1,0xcac8de);
+ text(x+246,y+304,"POWER OFF WHEN FINISHED.",1,0xf5f3ff);
+ text(x+246,y+329,"TRIAL 10 STARTS BY DEFAULT.",1,0xcac8de);
+ char msg[31];native_wifi_text(s,msg);
+ text(x+246,y+353,msg,1,0xcac8de);
+ struct report_qr q;
+ if(report_qr_encode(&q,msg,sizeof msg-1)){
+  enum { M=5,S=(REPORT_QR_SIDE+8)*M };
+  int qx=x+22,qy=y+165;
+  rect(qx,qy,S,S,0xffffff);
+  for(unsigned r=0;r<REPORT_QR_SIDE;r++)for(unsigned c=0;c<REPORT_QR_SIDE;c++)
+   if(q.cells[r][c]&1)rect(qx+(int)(c+4)*M,qy+(int)(r+4)*M,M,M,0);
+ }
+}
+#endif
 static const char*names[ICON_COUNT]={"NAROTH","AETHER","NEXIO","PARALLAX","SCALE"};
 static const uint32_t colors[ICON_COUNT]={0xa78bfa,0x57c5e8,0x70e0b1,0xf1ad69,0xded8f5};
 static void icon_draw(const struct desktop*d,int i){int x=d->icons[i].x,y=d->icons[i].y,sel=i==d->selected;uint32_t c=colors[i];rect(x,y,ICON_W,ICON_H,sel?0x272345:0x151b2e);rect(x,y,ICON_W,2,sel?c:0x394059);rect(x+35,y+10,42,42,0x0e1323);rect(x+39,y+14,34,34,c);rect(x+44,y+19,24,24,0x151b2e);

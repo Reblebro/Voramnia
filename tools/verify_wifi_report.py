@@ -12,6 +12,11 @@ PATTERN = re.compile(r"VORA-WIFI1 T=(\d{2}) R=(\d{2}) N=(\d{2}) O=(\d{2}) "
                      r"D=(\d{2}) C=(\d{2}) X=(\d{2}) P=(\d{2}) S=(\d{2})")
 HANDOFF_PATTERN = re.compile(r"VORA-WIFI2 T=11 H=(0[012]) R=([0-9]{2})")
 HANDOFF = ("NOT RELEASED", "RELEASE VERIFIED", "RESTART REQUIRED")
+NATIVE_PATTERN = re.compile(r"VORA-WIFI3 T=12 P=([0-9]{2}) R=([0-9]{2}) D=(0[012])")
+NATIVE = ("NOT RUN", "CARD NOT FOUND", "AMBIGUOUS PCI", "NO FIRMWARE BAR EVIDENCE",
+          "IDENTITY CHANGED", "BAR CHANGED", "ACTIVE PCI", "UNKNOWN CAPABILITIES",
+          "NOT IN D0", "NO SAFE CONTROL PAGE", "CONFIG CHECK PASSED", "NO PCI CONFIG ACCESS")
+TIMER = ("NOT USED", "ACPI PM", "CPU REFERENCE")
 RESULTS = ("NOT RUN", "CLOCK READY", "CLOCK TIMEOUT", "CARD NOT FOUND",
            "MATCH AMBIGUOUS", "BAR UNAVAILABLE", "ACCESS FAILED", "RESTART NEEDED",
            "TEST UNAVAILABLE", "FIRMWARE OWNER", "DMA ENABLED", "MAC BUSY",
@@ -23,6 +28,16 @@ def decode(path):
         code = zxingcpp.read_barcode(frame, formats=zxingcpp.BarcodeFormat.QRCode)
     if not code:
         raise ValueError("No supported offline Wi-Fi report in the image")
+    if match := NATIVE_PATTERN.fullmatch(code.text):
+        pre, result, timer = map(int, match.groups())
+        if not (0 < pre < len(NATIVE) and 0 <= result < len(RESULTS)):
+            raise ValueError("Unsupported Trial 12 native result")
+        if ((pre not in (9, 10) and (result or timer))
+                or (pre == 9 and (result, bool(timer)) not in ((0, False), (5, True)))
+                or (pre == 10 and (not result or (not timer and result != 8)))):
+            raise ValueError("Inconsistent Trial 12 preflight, clock or timer result")
+        return {"trial":12, "preflight":NATIVE[pre], "clock":RESULTS[result],
+                "timer":TIMER[timer], "raw_report":code.text}
     if match := HANDOFF_PATTERN.fullmatch(code.text):
         handoff, result = map(int, match.groups())
         if (not 0 < result < len(RESULTS) or (handoff == 2 and result != 7)
