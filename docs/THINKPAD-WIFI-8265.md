@@ -88,3 +88,16 @@ The clock sequence follows the legacy INIT_DONE/MAC_CLOCK_READY behavior
 in [Intel's kernel transport](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-io.c),
 using only [UEFI PCI I/O services](https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html)
 during this diagnostic phase.
+
+### Receive preparation for a real ALIVE
+
+While Trial 8 awaits its physical result, an off-device test now encodes
+the legacy 256-entry RX ring in one aligned 36-bit DMA mapping. It
+reserves eight slots, separates status from payload pages, and accepts
+an ALIVE reply only from newly completed buffers, with packet and
+completion bounds. This is a one-shot boot ring, not a data-path driver.
+The layout and receive-parser fixtures require no actual DMA. There is
+still no hardware binding for the common buffer, ring programming, or
+ALIVE verification on the ThinkPad; Trial 8 is unchanged.
+
+Reference: [legacy RX ring programming](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/rx.c).
