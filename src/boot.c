@@ -2,6 +2,9 @@
 #ifdef VORAMNIA_USB_TRIAL
 #include "usb_trial_menu.h"
 #endif
+#ifdef VORAMNIA_RELAY_LAB
+#include "uefi_relay_lab.h"
+#endif
 static struct boot_info info;
 static _Alignas(16) unsigned char memory_map[262144];
 static struct guid gop_id={0x9042a9de,0x23dc,0x4a38,{0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
@@ -23,6 +26,9 @@ status efi_main(handle image,struct system_table*s){
  info.framebuffer=m->base;info.framebuffer_size=m->size;info.width=v->width;info.height=v->height;info.stride=v->stride;info.format=v->format;info.red=v->red;info.green=v->green;info.blue=v->blue;
  uint64_t acpi_addr=rsdp(s);
  ((watchdog_fn)b->fn[29])(0,0,0,0);
+#ifdef VORAMNIA_RELAY_LAB
+ int lab_done=0;
+#endif
  for(int attempt=0;attempt<4;attempt++){
   size_t len=sizeof(memory_map),key=0,ds=0;uint32_t ver=0;
   r=((map_fn)b->fn[4])(&len,memory_map,&key,&ds,&ver);
@@ -30,6 +36,13 @@ status efi_main(handle image,struct system_table*s){
   if(len>sizeof(memory_map)||ds<40||!len||len%ds||ver!=1)return EFI_INVALID_PARAMETER;
   info.memory_map=memory_map;info.map_size=len;info.descriptor_size=ds;info.descriptor_version=ver;
   acpi_probe(&info.acpi,acpi_addr,resolve,&info);
+#ifdef VORAMNIA_RELAY_LAB
+  if(!lab_done){
+   lab_done=1;uefi_relay_lab(s,&info);
+   /* Network activity invalidates the old memory-map key. */
+   continue;
+  }
+#endif
   r=((exit_fn)b->fn[26])(image,key);
   if(!EFI_ERROR(r)){__asm__ volatile("cli" ::: "memory");kernel_enter(&info);}
   if(r!=EFI_INVALID_PARAMETER)return r;

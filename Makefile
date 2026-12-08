@@ -13,16 +13,25 @@ endif
 ifeq ($(VM_STORAGE),1)
 CFLAGS += -DVORAMNIA_VM_STORAGE
 endif
+ifeq ($(RELAY_LAB),1)
+ifneq ($(USB_TRIAL),1)
+$(error RELAY_LAB is a virtual USB test only; specify USB_TRIAL=1)
+endif
+CFLAGS += -DVORAMNIA_RELAY_LAB
+endif
 # Rebuild when storage mode changes, even without make clean.
 .PHONY: FORCE
 build/.mode: FORCE
 	mkdir -p build
-	@printf "%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" > build/.mode.new
+	@printf "%s:%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" "$(RELAY_LAB)" > build/.mode.new
 	@cmp -s build/.mode.new $@ || cp build/.mode.new $@
 	@rm -f build/.mode.new
 SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
 ifeq ($(USB_TRIAL),1)
 SOURCES += usb_trial_menu report_qr
+endif
+ifeq ($(RELAY_LAB),1)
+SOURCES += uefi_relay_lab
 endif
 OBJECTS := $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test

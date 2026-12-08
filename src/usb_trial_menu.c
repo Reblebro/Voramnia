@@ -12,7 +12,7 @@ enum { BS_CREATE_EVENT = 7, BS_SET_TIMER = 8, BS_WAIT_FOR_EVENT = 9,
        BS_CLOSE_EVENT = 11, BS_LOCATE_PROTOCOL = 37 };
 #define EVT_TIMER 0x80000000u
 enum { TIMER_RELATIVE = 2, SCAN_ESCAPE = 0x17 };
-enum check_mode { BOOT_MENU, INPUT_TEST, RESULT_PAUSE };
+enum check_mode { BOOT_MENU, INPUT_TEST, RESULT_PAUSE, LAB_CONFIRM };
 enum choice { CONTINUE, ENTER_DIAGNOSTIC, KEY_RECEIVED, CANCEL };
 
 typedef status (*event_create)(uint32_t, size_t, void *, void *, handle *);
@@ -45,6 +45,12 @@ static enum choice read_choice(struct system_table *s, struct text_in *in,
             if (key.scan == SCAN_ESCAPE) { result = CANCEL; break; }
             if (mode == INPUT_TEST && (key.unicode || key.scan)) { result = KEY_RECEIVED; break; }
             if (key.unicode == '\r') break;
+#ifdef VORAMNIA_RELAY_LAB
+            if (mode == LAB_CONFIRM && (key.unicode == 'u' || key.unicode == 'U')){
+                result = KEY_RECEIVED;
+                break;
+            }
+#endif
             if (mode == BOOT_MENU && (key.unicode == 'd' || key.unicode == 'D')) {
                 result = ENTER_DIAGNOSTIC;
                 break;
@@ -102,3 +108,15 @@ int usb_trial_menu(struct system_table *s,unsigned *keyboard,unsigned *pointer) 
     say(s, L"Starting Voramnia desktop...\r\n");
     return 1;
 }
+
+
+#ifdef VORAMNIA_RELAY_LAB
+int usb_trial_lab_confirm(struct system_table *s) {
+    struct text_in *in=s->conin;
+    struct boot_services *b=s->boot;
+    if(!s->conout||!s->conout->output||!in||!in->read||!in->wait_for_key||
+       !b->fn[BS_CREATE_EVENT]||!b->fn[BS_SET_TIMER]||!b->fn[BS_WAIT_FOR_EVENT]||!b->fn[BS_CLOSE_EVENT])return 0;
+    say(s,L"VORA RELAY LAB: PRESS U TO DOWNLOAD TEST FILE (5 SECONDS)\r\n");
+    return read_choice(s,in,5,LAB_CONFIRM)==KEY_RECEIVED;
+}
+#endif
