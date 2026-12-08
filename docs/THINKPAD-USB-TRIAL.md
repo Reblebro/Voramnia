@@ -337,3 +337,12 @@ unchanged. The test now runs after EFI boot services exit and shows the
 kernel's safety check and clock outcome in its own report screen. It
 needs no keyboard after you choose it. It does not connect to Wi-Fi.
 After collecting the report, power off and boot the USB normally.
+
+## Trial 13 firmware-transfer readiness
+
+Use `thinkpad_trial13.py` with the managed USB at Trial 12. The
+optional T then Y test reads the 8265 PCI and platform DMA protection
+state. It does not upload firmware or start Wi-Fi. Share its QR so
+the upload path can be selected for the actual ThinkPad. Power off
+when it finishes; Trial 10 remains the USB default. No partitions,
+permanent boot settings or firmware security settings change.

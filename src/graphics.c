@@ -3,6 +3,9 @@
 #ifdef VORAMNIA_NATIVE_8265_TRIAL
 #include "native_wifi_trial.h"
 #endif
+#ifdef VORAMNIA_8265_DMA_PREFLIGHT
+#include "dmar_native_preflight.h"
+#endif
 #if defined(VORAMNIA_USB_TRIAL) || defined(VORAMNIA_FIRMWARE_DESKTOP)
 #include "report_qr.h"
 #endif
@@ -44,6 +47,40 @@ static void rect(int x,int y,int w,int h,uint32_t c){
 }
 static void text(int x,int y,const char*s,int z,uint32_t c){for(;*s;s++,x+=6*z){int k=*s>='A'&&*s<='Z'?*s-'A':*s>='0'&&*s<='9'?*s-'0'+26:-1;if(k>=0){for(int j=0;j<7;j++)for(int i=0;i<5;i++)if(letters[k][j]&(16>>i))rect(x+i*z,y+j*z,z,z,c);}else if(*s=='.')rect(x+2*z,y+6*z,z,z,c);else if(*s==','){rect(x+2*z,y+5*z,z,2*z,c);rect(x+z,y+6*z,z,z,c);}else if(*s=='-')rect(x+z,y+3*z,3*z,z,c);else if((unsigned char)*s==39){rect(x+2*z,y,z,2*z,c);rect(x+z,y+2*z,z,z,c);}else if(*s=='"'){rect(x+z,y,z,2*z,c);rect(x+3*z,y,z,2*z,c);}else if(*s==':'){rect(x+2*z,y+2*z,z,z,c);rect(x+2*z,y+5*z,z,z,c);}else if(*s=='/')for(int i=0;i<5;i++)rect(x+(4-i)*z,y+(i+1)*z,z,z,c);}}
 static void number(int x,int y,unsigned n,uint32_t c){char s[12];int i=0;do{s[i++]=(char)('0'+n%10);n/=10;}while(n);for(int j=0;j<i/2;j++){char t=s[j];s[j]=s[i-j-1];s[i-j-1]=t;}s[i]=0;text(x,y,s,2,c);}
+#ifdef VORAMNIA_8265_DMA_PREFLIGHT
+void draw_dmar_preflight(const struct boot_info*b,const struct dmar_preflight_report*s){
+ fb=b;cx0=cy0=0;cx1=(int)b->width;cy1=(int)b->height;
+ const int x=(cx1-580)/2,y=(cy1-390)/2;
+ rect(0,0,cx1,cy1,0x0b1320);
+ rect(x,y,580,390,0x7ca8df);
+ rect(x+1,y+1,578,388,0x151e31);
+ rect(x+1,y+1,578,44,0x254066);
+ text(x+20,y+15,"VORAMNIA TRIAL 13",2,0xffffff);
+ text(x+20,y+65,"FIRMWARE TRANSFER PREFLIGHT",2,0xa9d1fb);
+ text(x+20,y+96,"NATIVE KERNEL / READ-ONLY TEST",1,0x81d2b5);
+ rect(x+18,y+118,544,32,0x0b1424);
+ const char*line=s->dma==DMAR_IDENTITY?"DMA TRANSLATION INACTIVE":
+  s->dma==DMAR_ACTIVE?"DMA PROTECTION ACTIVE":s->dma==DMAR_POLICY?"DMA PROTECTION REQUIRED":
+  s->dma==DMAR_PARTIAL?"DMA COVERAGE NOT VERIFIED":"DMA STATE COULD NOT BE VERIFIED";
+ text(x+26,y+127,line,2,0xe5effb);
+ text(x+243,y+171,s->bar?"8265 FULL BAR SIZE VERIFIED":"8265 BAR SIZE NOT VERIFIED",1,0xe5effb);
+ text(x+243,y+196,"NO FIRMWARE UPLOAD OR RADIO USE",1,0xc3cde0);
+ text(x+243,y+221,"SEND A PHOTO OF THIS REPORT",1,0xe5effb);
+ text(x+243,y+251,"DO NOT CHANGE BIOS SETTINGS",1,0xe5effb);
+ text(x+243,y+301,"POWER OFF WHEN FINISHED.",1,0xe5effb);
+ text(x+243,y+325,"TRIAL 10 STARTS BY DEFAULT.",1,0xc3cde0);
+ char msg[DMAR_REPORT_LEN];dmar_preflight_text(s,msg);
+ text(x+243,y+351,msg,1,0xc3cde0);
+ struct report_qr q;
+ if(report_qr_encode(&q,msg,sizeof msg-1)){
+  enum { M=5,S=(REPORT_QR_SIDE+8)*M };
+  const int px=x+22,py=y+164;
+  rect(px,py,S,S,0xffffff);
+  for(unsigned r=0;r<REPORT_QR_SIDE;r++)for(unsigned c=0;c<REPORT_QR_SIDE;c++)
+   if(q.cells[r][c]&1)rect(px+(int)(c+4)*M,py+(int)(r+4)*M,M,M,0);
+ }
+}
+#endif
 #ifdef VORAMNIA_NATIVE_8265_TRIAL
 static const char* native_label(const struct native_wifi_status*s){
  if(!s)return "CHECKING PCI SAFETY AND CARD CLOCK";

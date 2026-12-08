@@ -41,7 +41,8 @@ int main(void){
  assert(dmar_guard_exclusion(&g,UINT64_MAX-1,4,&next)<0);
  fixture();raw[37]=4;checksum();assert(dmar_guard_parse(&g,raw,sizeof raw));
  assert(dmar_guard_identity(&g,read,0)==DMAR_POLICY&&!reads);
- fixture();raw[52]=0;checksum();assert(!dmar_guard_parse(&g,raw,sizeof raw));
+ fixture();raw[52]=0;checksum();assert(dmar_guard_parse(&g,raw,sizeof raw));
+ assert(dmar_guard_identity(&g,read,0)==DMAR_PARTIAL&&reads==8);
  fixture();put(72,8,0xfed90000);checksum();assert(!dmar_guard_parse(&g,raw,sizeof raw));
  fixture();raw[105]=7;checksum();assert(!dmar_guard_parse(&g,raw,sizeof raw));
  fixture();put(96,8,0x17ff0000);checksum();assert(!dmar_guard_parse(&g,raw,sizeof raw));

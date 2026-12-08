@@ -1,0 +1,79 @@
+#include "iwl8265_fh_transport.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+static struct mock {
+ uint32_t regs[0x2000/4],bank;
+ unsigned held,armed,finished,ticks,stale_stuck,late_summary,no_completion;
+ unsigned no_master,cleared,restored,bar_writes,buffer_publications;
+} m;
+static int enter(void*c){(void)c;assert(!m.held);m.held=1;return 1;}
+static int leave(void*c){(void)c;assert(m.held);m.held=0;return 1;}
+static int read(void*c,uint32_t reg,uint32_t*out){
+ (void)c;assert(m.held&&reg<sizeof m.regs&&!(reg&3));
+ *out=m.regs[reg/4];return 1;
+}
+static int write(void*c,uint32_t reg,uint32_t v){
+ (void)c;assert(m.held&&reg<sizeof m.regs&&!(reg&3));
+ m.bar_writes++;
+ if(reg==8||reg==0x10){if(!m.stale_stuck)m.regs[reg/4]&=~v;return 1;}
+ if(reg==0x1e20&&v){assert(m.buffer_publications>=2);m.armed++;m.ticks=0;}
+ if(reg==0x1c00)m.regs[0x1c44/4]=v?0:1u<<24;
+ if(reg==0x20&&(v&0x200)&&!m.no_master)v|=0x100;
+ m.regs[reg/4]=v;
+ return 1;
+}
+static int tick(void*c,unsigned us){
+ (void)c;assert(m.held&&us==10);
+ if(m.regs[0x1e20/4]&&++m.ticks==2&&!m.no_completion){
+  m.regs[0x10/4]|=1;
+  if(!m.late_summary)m.regs[8/4]|=1u<<27;
+  m.finished++;
+ }
+ return 1;
+}
+static int publish(void*c){(void)c;m.buffer_publications++;return 1;}
+static int p_read(void*c,uint32_t reg,uint32_t*v){
+ (void)c;assert(m.held&&reg==0xa01ff8);*v=m.bank;return 1;
+}
+static int p_write(void*c,uint32_t reg,uint32_t v){
+ (void)c;assert(m.held);
+ if(reg==0x300c){assert(v==1u<<24);return 1;}
+ assert(reg==0xa01ff8);m.bank=v;return 1;
+}
+static int bus_clear(void*c){(void)c;assert(!m.held);m.cleared++;return 1;}
+static int restore(void*c){(void)c;assert(!m.held&&m.cleared&&(m.regs[0x20/4]&0x100));m.restored++;return 1;}
+static const struct iwl8265_fh_io io={{0,0x2000,read,write,tick,publish},enter,leave,p_read,p_write,bus_clear,restore};
+static struct iwl8265_fh t;
+static struct iwl8265_chunk ch={.destination=0x41000,.length=4096,.ticket=1,.cpu=1,.extended=1};
+static struct iwl8265_fh_write writes[IWL8265_FH_WRITES];
+static void fixture(void){
+ memset(&m,0,sizeof m);m.regs[0x1c44/4]=1u<<24;
+ t=(struct iwl8265_fh){.io=&io,.staging_bus=0x18101000};
+ struct iwl8265_rx_layout r={.descriptor_reg=0x180000,.status_reg=0x1800040,.posted=248};
+ assert(iwl8265_fh_start(&t,&r)&&t.cpu==1&&t.booting&&!m.held);
+ assert(iwl8265_upload_fh(&ch,t.staging_bus,writes));
+}
+int main(void){
+ uint32_t ack=0;
+ fixture();assert(iwl8265_fh_transfer(&t,&ch,writes,&ack)&&ack==1);
+ assert(!m.bank&&m.armed==1&&m.finished==1&&!m.regs[2]&&!m.regs[4]);
+ for(unsigned i=1;i<=5;i++)assert(iwl8265_fh_section(&t,1,i));
+ assert(iwl8265_fh_cpu_done(&t,1)&&m.regs[0x1af0/4]==0xffff);
+ for(unsigned i=1;i<=4;i++)assert(iwl8265_fh_section(&t,2,i));
+ assert(iwl8265_fh_cpu_done(&t,2)&&m.regs[0x1af0/4]==UINT32_MAX);
+ assert(iwl8265_fh_stop(&t)&&m.restored&&m.cleared&&t.closed&&!iwl8265_fh_stop(&t));
+ fixture();m.late_summary=1;
+ assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!ack&&m.bank==1&&t.failed);
+ assert(iwl8265_fh_stop(&t)&&!m.bank);
+ fixture();m.no_completion=1;m.no_master=1;
+ assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&m.ticks==1000&&m.bank==1);
+ assert(!iwl8265_fh_stop(&t)&&m.cleared&&!m.restored&&m.bank==1);
+ fixture();m.stale_stuck=1;m.regs[2]=1u<<27;m.regs[4]=1;
+ assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!m.armed&&!m.bank);
+ fixture();m.regs[0x1d00/4]=1u<<31;
+ assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!m.armed);
+ fixture();writes[2].value^=1;
+ assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!m.armed);
+ puts("PASS: fresh service completion, dual-CPU progression, timeout, and guarded master shutdown");
+}

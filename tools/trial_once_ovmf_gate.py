@@ -15,7 +15,7 @@ DESKTOP = b"entering firmware input desktop"
 FIXTURE = b"RECOVERY FIXTURE: TEST ENTERED"
 
 
-def run(qemu, code, vars_, image, out, clock=False, native=False):
+def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False):
     out = out.resolve()
     out.mkdir()
     variables, serial = out/"vars.fd", out/"serial.log"
@@ -30,6 +30,8 @@ def run(qemu, code, vars_, image, out, clock=False, native=False):
                "-drive", f"if=none,id=usap,format=raw,readonly=on,file={image.resolve()}",
                "-device", "usb-storage,bus=usb.0,drive=usap,removable=true,bootindex=1",
                "-serial", f"file:{serial}", "-qmp", "stdio"]
+    if dma:
+        command += ["-device", "intel-iommu,intremap=off,caching-mode=on"]
     with (out/"qemu.stderr").open("wb") as err:
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err) as proc:
             qmp = Qmp(proc)
@@ -76,17 +78,23 @@ def run(qemu, code, vars_, image, out, clock=False, native=False):
                     marker = b"VORA-WIFI2 T=11 H=00 R=03"
                 if native:
                     marker = b"VORA-WIFI3 T=12 P=01 R=00 D=00"
+                if dma:
+                    marker = b"VORA-DMA1 T=13 P=01 D=04 N=01 B=00"
                 state = step(marker, off)
                 assert STABLE not in state and DESKTOP not in state
-                if native:
+                if native or dma:
                     assert state.index(b"VORAMNIA: EXIT_BOOT_SERVICES OK") < state.index(marker)
-                if clock or native:
+                if clock or native or dma:
                     from time import sleep
                     from verify_wifi_report import decode
                     sleep(0.5)
                     screenshot(qmp, out, "wifi-clock-qr")
                     assert decode(out/"wifi-clock-qr.ppm")["raw_report"].encode() == marker
-                    print("PASS: clock candidate refused a VM without an 8265; decoded its QR")
+                    if dma:
+                        step(b"VORAMNIA: NO DMA OR DEVICE WRITES", off)
+                        print("PASS: real emulated VT-d registers checked read-only; decoded Trial 13 QR")
+                    else:
+                        print("PASS: clock candidate refused a VM without an 8265; decoded its QR")
                 else:
                     print("PASS: two separate keystrokes started the simulated hanging test")
 
@@ -113,8 +121,10 @@ def main():
                    help="Use the real clock test candidate, not the hanging fixture")
     p.add_argument("--native", action="store_true",
                    help="Use the real Trial 12 native candidate instead of the EFI test")
+    p.add_argument("--dma", action="store_true",
+                   help="Use the Trial 13 DMA preflight with emulated Intel VT-d")
     a = p.parse_args()
-    run(a.qemu, a.code, a.vars, a.image, a.out, a.clock, a.native)
+    run(a.qemu, a.code, a.vars, a.image, a.out, a.clock, a.native, a.dma)
 
 
 if __name__ == "__main__":

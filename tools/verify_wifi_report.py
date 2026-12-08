@@ -17,6 +17,8 @@ NATIVE = ("NOT RUN", "CARD NOT FOUND", "AMBIGUOUS PCI", "NO FIRMWARE BAR EVIDENC
           "IDENTITY CHANGED", "BAR CHANGED", "ACTIVE PCI", "UNKNOWN CAPABILITIES",
           "NOT IN D0", "NO SAFE CONTROL PAGE", "CONFIG CHECK PASSED", "NO PCI CONFIG ACCESS")
 TIMER = ("NOT USED", "ACPI PM", "CPU REFERENCE")
+DMA_PATTERN = re.compile(r"VORA-DMA1 T=13 P=([0-9]{2}) D=(0[01234]) N=(0[0-8]) B=(0[01])")
+DMA_MODE = ("UNKNOWN", "TRANSLATION INACTIVE", "PROTECTION ACTIVE", "PROTECTION REQUIRED", "SCOPE NOT PROVED")
 RESULTS = ("NOT RUN", "CLOCK READY", "CLOCK TIMEOUT", "CARD NOT FOUND",
            "MATCH AMBIGUOUS", "BAR UNAVAILABLE", "ACCESS FAILED", "RESTART NEEDED",
            "TEST UNAVAILABLE", "FIRMWARE OWNER", "DMA ENABLED", "MAC BUSY",
@@ -28,6 +30,12 @@ def decode(path):
         code = zxingcpp.read_barcode(frame, formats=zxingcpp.BarcodeFormat.QRCode)
     if not code:
         raise ValueError("No supported offline Wi-Fi report in the image")
+    if match := DMA_PATTERN.fullmatch(code.text):
+        pci, dma, units, bar = map(int, match.groups())
+        if not 0 < pci < len(NATIVE) or (bar and pci != 10) or (dma and not units):
+            raise ValueError("Inconsistent Trial 13 DMA preflight")
+        return {"trial":13, "pci":NATIVE[pci], "dma":DMA_MODE[dma],
+                "remapping_units":units, "full_bar_window":bool(bar), "raw_report":code.text}
     if match := NATIVE_PATTERN.fullmatch(code.text):
         pre, result, timer = map(int, match.groups())
         if not (0 < pre < len(NATIVE) and 0 <= result < len(RESULTS)):

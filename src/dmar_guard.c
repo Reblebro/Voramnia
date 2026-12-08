@@ -15,7 +15,7 @@ static int scopes(const uint8_t*p,size_t n){
 }
 int dmar_guard_parse(struct dmar_guard*g,const void*table,size_t size){
  if(!g)return 0;
- g->valid=g->units=g->regions=g->require_translation=0;
+ g->valid=g->units=g->regions=g->require_translation=g->segment0_covered=0;
  const uint8_t*d=table;
  /* Do not infer identity mode from an absent table. Bound all walks. */
  if(!d||size<DMAR_HEADER||size>16384||le(d,4)!=0x52414d44u||le(d+4,4)!=size||
@@ -54,7 +54,8 @@ int dmar_guard_parse(struct dmar_guard*g,const void*table,size_t size){
   }
   i+=n;
  }
- if(!g->units||cover0!=1)return 0;
+ if(!g->units||cover0>1)return 0;
+ g->segment0_covered=cover0;
  g->require_translation=(d[37]&4)!=0; /* DMA_CTRL_PLATFORM_OPT_IN. */
  g->valid=1;return 1;
 }
@@ -77,7 +78,7 @@ enum dmar_identity dmar_guard_identity(const struct dmar_guard*g,dmar_read_regs 
  }
  /* This is a checked identity path, NOT a protection domain or guarantee
     that the device's private DMA engines are stopped. */
- return DMAR_IDENTITY;
+ return g->segment0_covered?DMAR_IDENTITY:DMAR_PARTIAL;
 }
 int dmar_guard_exclusion(const struct dmar_guard*g,uint64_t base,uint64_t bytes,uint64_t*next){
  if(!g||!g->valid||!bytes||!next||g->regions>DMAR_MAX_RESERVED||base>UINT64_MAX-bytes)return -1;

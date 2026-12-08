@@ -111,7 +111,7 @@ static void* view(void*unused,uint64_t addr,size_t size){
 }
 static void test_native(size_t size,unsigned scenario,enum iwl8265_boot_result expected){
  struct dmar_guard guard={.regs={0xfed90000},.reserved={{0x17ff0000,0x18000000}},
-                          .units=1,.regions=1,.valid=1};
+                          .units=1,.regions=1,.valid=1,.segment0_covered=1};
  struct physmem mem={.free={{0x17ff0000,700}},.count=1,.total_pages=700,.free_pages=700};
  struct iwl8265_native_dma m={.mem=&mem,.dmar=&guard,.regs=reg_read,.view=view};
  native=&m;
@@ -122,6 +122,7 @@ static void test_native(size_t size,unsigned scenario,enum iwl8265_boot_result e
  if(scenario==24)guard.require_translation=1;
  if(scenario==25)guard.valid=0;
  if(scenario==26){mem.free[0].base=0xfff00000u;} /* Extent would straddle 4 GiB. */
+ if(scenario==27)guard.segment0_covered=0;
  assert(iwl8265_native_boot_once(&m,&ops,blob,size)==expected);
  assert(preflight_calls==1);
  if(expected==IWL_BOOT_ALIVE)assert(xfer_calls==11&&polls==3&&stop_calls==1);
@@ -173,7 +174,7 @@ int main(int argc,char**argv){
  test_native(n,CASE_TIMEOUT,IWL_BOOT_ALIVE_TIMEOUT);
  test_native(n,CASE_STALE,IWL_BOOT_TRANSFER_FAILED);
  test_native(n,CASE_QUARANTINE,IWL_BOOT_QUARANTINED);
- for(unsigned k=20;k<=26;k++)test_native(n,k,IWL_BOOT_NO_DMA);
+ for(unsigned k=20;k<=27;k++)test_native(n,k,IWL_BOOT_NO_DMA);
  puts("PASS: native allocation with real pinned INIT skipped reserved RAM; fake ALIVE and cleanup verified");
  puts("PASS: pinned 8265 init transfers and ALIVE in a fake transport; reject stale ACKs, unsafe teardown, and missing DMA");
 }

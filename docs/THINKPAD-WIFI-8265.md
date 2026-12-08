@@ -346,3 +346,33 @@ binary is copied into the repository or attached to an owner update.
 
 References: [Intel VT-d architecture](https://cdrdv2-public.intel.com/831418/vt-directed-io-spec.pdf),
 [legacy 8265 RX setup in Linux](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/rx.c).
+
+### Trial 13: read-only hardware check before firmware upload
+
+Trial 12 verified clock access. Firmware transfer also needs the full
+two-page PCI control aperture and a known memory protection policy.
+The optional Trial 13 native boot checks the current 8265 PCI state
+and its assigned BAR size, reads the Intel VT-d units from uncached
+pages marked read-only when the platform permits, and reports its
+findings. It does not read or write the 8265 BAR, configure DMA, upload
+firmware, associate with Wi-Fi, or write to storage. No BIOS setting
+should be changed. When policy or existing protection is active, the
+driver needs a compatible DMA mapping path, not a BIOS workaround.
+
+`VORA-DMA1 T=13 P=xx D=xx N=xx B=xx` reports the PCI preflight, VT-d
+state, number of inspected or enumerated units, and whether the full
+BAR size was verified. D00 is unknown, D01 an inactive translation
+path, D02 active protection, D03 required protection, and D04 no verified
+coverage for this path. D01 is not
+a permission to initiate DMA or proof the firmware engines have stopped.
+The package keeps the exact Trial 10 default and requires T, then Y.
+
+The separate, unlinked Flow Handler transport now verifies fresh
+completion after each service doorbell, progresses both firmware
+processors, and checks the device's master-disabled acknowledgment
+before restoring an uncertain SRAM bank. A timeout or a missing idle
+acknowledgment cannot release DMA memory. These sequences are tested
+with a register model only and remain out of the owner bundle until
+the physical mapping and trusted bus-master binding are complete.
+
+Reference: [Linux legacy 8000-series upload and master stop](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c).
