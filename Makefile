@@ -42,6 +42,8 @@ test: all
 	./build/test_app_format
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_app_plan.c src/app_plan.c src/app_format.c -o build/test_app_plan
 	./build/test_app_plan
+	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_update_policy.c -o build/test_update_policy
+	./build/test_update_policy
 	python3 tests/test_image.py build/voramnia.img build/EFI/BOOT/BOOTX64.EFI
 clean:
 	rm -rf build

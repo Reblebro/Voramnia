@@ -1,6 +1,7 @@
 #ifndef VORAMNIA_DESKTOP_H
 #define VORAMNIA_DESKTOP_H
 #include <stdint.h>
+#include "update_policy.h"
 #define ICON_COUNT 5
 #define ICON_W 112
 #define ICON_H 82
@@ -20,7 +21,7 @@ enum settings_page { SETTINGS_UPDATES, SETTINGS_DESKTOP, SETTINGS_APPS, SETTINGS
 #define SETTINGS_CHECK_W 204
 #define SETTINGS_CHECK_H 28
 struct icon { int x,y; };
-struct desktop { int w,h,selected,step; struct icon icons[ICON_COUNT],preferred[ICON_COUNT]; int mx,my,drag,grab_x,grab_y; unsigned buttons,mouse_visible,settings_open,update_check_requested,settings_page; };
+struct desktop { int w,h,selected,step; struct icon icons[ICON_COUNT],preferred[ICON_COUNT]; int mx,my,drag,grab_x,grab_y; unsigned buttons,mouse_visible,settings_open,settings_page; enum update_decision update_check_result; };
 enum action { LEFT, RIGHT, UP, DOWN, NEXT, PREVIOUS, STEP, RESET, SAVE, SETTINGS, CLOSE_SETTINGS, CHECK_UPDATES };
 void desktop_init(struct desktop*,int,int);
 void desktop_action(struct desktop*,enum action);

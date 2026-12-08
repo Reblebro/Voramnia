@@ -3,11 +3,11 @@ static int clamp(int x,int lo,int hi){ if(hi<lo)hi=lo; return x<lo?lo:x>hi?hi:x;
 static void project(struct desktop*d,int i){d->icons[i].x=clamp(d->preferred[i].x,0,d->w-ICON_W);d->icons[i].y=clamp(d->preferred[i].y,TOP_H,d->h-BOTTOM_H-ICON_H);}
 void desktop_place(struct desktop*d,int i,int x,int y){if(i<0||i>=ICON_COUNT)return;d->preferred[i].x=clamp(x,0,d->w-ICON_W);d->preferred[i].y=clamp(y,TOP_H,d->h-BOTTOM_H-ICON_H);project(d,i);}
 void desktop_resize(struct desktop*d,int w,int h){if(w<640||h<480||w>16384||h>16384)return;d->w=w;d->h=h;for(int i=0;i<ICON_COUNT;i++)project(d,i);d->mx=clamp(d->mx,0,w-1);d->my=clamp(d->my,0,h-1);d->drag=-1;}
-void desktop_init(struct desktop*d,int w,int h){d->w=w;d->h=h;d->selected=0;d->step=1;d->mx=w/2;d->my=h/2;d->drag=-1;d->grab_x=d->grab_y=0;d->buttons=d->mouse_visible=d->settings_open=d->update_check_requested=0;d->settings_page=SETTINGS_UPDATES;int rows=(h-TOP_H-BOTTOM_H-16)/(ICON_H+12);if(rows<1)rows=1;for(int i=0;i<ICON_COUNT;i++)desktop_place(d,i,24+(i/rows)*(ICON_W+12),TOP_H+16+(i%rows)*(ICON_H+12));}
+void desktop_init(struct desktop*d,int w,int h){d->w=w;d->h=h;d->selected=0;d->step=1;d->mx=w/2;d->my=h/2;d->drag=-1;d->grab_x=d->grab_y=0;d->buttons=d->mouse_visible=d->settings_open=0;d->update_check_result=UPDATE_IDLE;d->settings_page=SETTINGS_UPDATES;int rows=(h-TOP_H-BOTTOM_H-16)/(ICON_H+12);if(rows<1)rows=1;for(int i=0;i<ICON_COUNT;i++)desktop_place(d,i,24+(i/rows)*(ICON_W+12),TOP_H+16+(i%rows)*(ICON_H+12));}
 void desktop_action(struct desktop*d,enum action a){
- if(a==SETTINGS){d->settings_open=!d->settings_open;d->settings_page=SETTINGS_UPDATES;d->update_check_requested=0;d->drag=-1;return;}
- if(a==CLOSE_SETTINGS){d->settings_open=0;d->update_check_requested=0;return;}
- if(a==CHECK_UPDATES){if(d->settings_open&&d->settings_page==SETTINGS_UPDATES)d->update_check_requested=1;return;}
+ if(a==SETTINGS){d->settings_open=!d->settings_open;d->settings_page=SETTINGS_UPDATES;d->update_check_result=UPDATE_IDLE;d->drag=-1;return;}
+ if(a==CLOSE_SETTINGS){d->settings_open=0;d->update_check_result=UPDATE_IDLE;return;}
+ if(a==CHECK_UPDATES){if(d->settings_open&&d->settings_page==SETTINGS_UPDATES)d->update_check_result=update_gate(UPDATE_CHECK,UPDATE_OWNER_LOCAL,0,0);return;}
  if(d->settings_open){
   if(a==NEXT)d->settings_page=(d->settings_page+1)%SETTINGS_PAGE_COUNT;
   else if(a==PREVIOUS)d->settings_page=(d->settings_page+SETTINGS_PAGE_COUNT-1)%SETTINGS_PAGE_COUNT;
