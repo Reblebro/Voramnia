@@ -100,7 +100,7 @@ test: all
 	./build/test_firmware_pointer
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_FIRMWARE_DESKTOP -Isrc tests/test_iwl8265_clock.c src/iwl8265_probe.c -o build/test_iwl8265_clock
 	./build/test_iwl8265_clock
-	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_FIRMWARE_DESKTOP -Isrc tests/test_firmware_composite.c src/graphics.c src/desktop.c -o build/test_firmware_composite
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_FIRMWARE_DESKTOP -Isrc tests/test_firmware_composite.c src/graphics.c src/desktop.c src/report_qr.c -o build/test_firmware_composite
 	./build/test_firmware_composite
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_fw.c src/iwl8265_fw.c -o build/test_iwl8265_fw
 	./build/test_iwl8265_fw

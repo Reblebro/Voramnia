@@ -154,3 +154,34 @@ acknowledgments, RF block, short DMA mappings, timeout, and a teardown
 that must quarantine buffers. The production PCI interrupt, power and
 DMA-engine callbacks are still absent from owner builds. Neither Trial 9
 nor this source checkpoint establishes a ThinkPad connection.
+
+### Trial 10 physical firmware binding and offline report
+
+Trial 9 on the ThinkPad displayed **8265 FIRMWARE OWNER** and
+**NO NETWORK CONNECTION**. This is a read-only ownership refusal from
+an actual Boot Services PCI protocol open record. It is not an active
+Wi-Fi link. The build would have reported an EFI WLAN service instead
+if one of the two global Wi-Fi protocols had been found. The owner
+driver's bound descendants and simple-network capability were not
+identified by that screenshot.
+
+Trial 10 keeps the guard and records the exact controller, by count
+only, and whether it or a child directly linked in that controller's
+open records exposes Wi-Fi, Wi-Fi II, or Simple Network. It does not
+claim, detach, reset or probe unrelated adapters. These bits indicate
+protocol presence, not association, leases, HTTP, or internet. Once
+the owner runs the clock test, L or Show Report generates a plain-text
+QR. Scanning it needs only the owner's phone, not a laptop reboot or a
+network connection on Voramnia. Nothing is transmitted by the OS.
+
+The versioned summary is `VORA-WIFI1` with trial and result (T and R),
+match count (N), ownership-known flag (O), driver, child and exclusive
+open-record counts (D, C, X), PCI flags (P: readable, memory decode, bus
+master), and controller-linked service flags (S: Wi-Fi, Wi-Fi II, SNP).
+It does not encode addresses, handles, device paths, serials, network
+names, passwords, or Notes. `tools/verify_wifi_report.py` decodes it
+offline. No safe native takeover or production telemetry receiver is
+included.
+
+References: [UEFI Boot Services](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html)
+and [UEFI network protocols](https://uefi.org/specs/UEFI/2.10/24_Network_Protocols_SNP_PXE_BIS.html).

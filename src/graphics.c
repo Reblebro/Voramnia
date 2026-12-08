@@ -1,6 +1,6 @@
 #include "graphics.h"
 #include "notes_font.h"
-#ifdef VORAMNIA_USB_TRIAL
+#if defined(VORAMNIA_USB_TRIAL) || defined(VORAMNIA_FIRMWARE_DESKTOP)
 #include "report_qr.h"
 #endif
 /* Original 5x7 uppercase glyphs, one 5-bit row per byte. */
@@ -16,7 +16,7 @@ static unsigned composite_stride;
 void graphics_firmware_buffer(uint32_t*buffer,unsigned stride){
  composite=buffer;composite_stride=stride;
 }
-#define TRIAL_TAG "9"
+#define TRIAL_TAG "10"
 #else
 #define TRIAL_TAG "5"
 #endif
@@ -257,6 +257,12 @@ static const char*wifi_label(void){
   firmware_status&FW_8265_CSR?"8265 REGISTERS READ":firmware_status&FW_8265?"8265 WI-FI FOUND":"NO EFI WI-FI";
  }
 }
+static struct report_qr wifi_qr;
+static unsigned wifi_qr_ok;
+int graphics_wifi_report(const char*payload,size_t len){
+ wifi_qr_ok=payload&&len&&report_qr_encode(&wifi_qr,payload,len);
+ return wifi_qr_ok;
+}
 static void wifi_window(const struct desktop*d){
  const int x=(d->w-WIFI_W)/2,y=(d->h-WIFI_H)/2;
  const unsigned clock=(firmware_status&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT;
@@ -268,7 +274,24 @@ static void wifi_window(const struct desktop*d){
  text(x+20,y+15,"WI-FI DIAGNOSTICS",2,0xf2eeff);
  rect(x+WIFI_W-WIFI_CLOSE_W+4,y+7,WIFI_CLOSE_W-11,30,0x493c69);
  text(x+WIFI_W-WIFI_CLOSE_W+13,y+15,"X",2,0xf2eeff);
- text(x+22,y+59,"TRIAL 9    NO NETWORK CONNECTION",1,0xc9c6df);
+ if(firmware_status&FW_NET_REPORT){
+  if(wifi_qr_ok){
+   enum { SIDE=(REPORT_QR_SIDE+8)*4 };
+   const int qx=x+22,qy=y+62;
+   rect(qx,qy,SIDE,SIDE,0xffffff);
+   for(unsigned row=0;row<REPORT_QR_SIDE;row++)
+    for(unsigned col=0;col<REPORT_QR_SIDE;col++)
+     if(wifi_qr.cells[row][col]&1)rect(qx+16+(int)col*4,qy+16+(int)row*4,4,4,0);
+  }
+  text(x+210,y+68,"OFFLINE REPORT",2,0xe5e8f6);
+  text(x+210,y+102,"SCAN WITH YOUR PHONE CAMERA",1,0xc9c6df);
+  text(x+210,y+122,"COPY THE TEXT INTO THE CHAT",1,0xc9c6df);
+  text(x+210,y+158,"NO PASSWORDS OR PERSONAL DATA",1,0xafbdd9);
+  text(x+210,y+177,"NOTHING IS SENT AUTOMATICALLY",1,0xafbdd9);
+  text(x+22,y+237,"ESC BACK TO RESULT",1,0xc9c6df);
+  return;
+ }
+ text(x+22,y+59,"TRIAL 10    NO NETWORK CONNECTION",1,0xc9c6df);
  rect(x+21,y+79,WIFI_W-42,78,0x0c1523);
  text(x+34,y+90,clock?"CLOCK TEST RESULT":"DETECTED HARDWARE",1,0xafbdd9);
  text(x+34,y+112,wifi_label(),2,state==IWL_CLOCK_READY?0x80d9c0:0xe5e8f6);
@@ -286,7 +309,11 @@ static void wifi_window(const struct desktop*d){
  text(x+34,y+139,detail,1,0xafbdd9);
  rect(x+WIFI_RUN_X,y+WIFI_RUN_Y,WIFI_RUN_W,WIFI_RUN_H,clock?0x273347:0x394a78);
  text(x+WIFI_RUN_X+11,y+WIFI_RUN_Y+12,clock?"TEST COMPLETE":"RUN CLOCK TEST",2,clock?0xbfc4d9:0xf3f4ff);
- text(x+22,y+236,"W RUNS THE TEST ONCE / ESC CLOSES THIS WINDOW",1,0xc9c6df);
+ if(clock){
+  rect(x+WIFI_REPORT_X,y+WIFI_RUN_Y,WIFI_REPORT_W,WIFI_RUN_H,0x394a78);
+  text(x+WIFI_REPORT_X+12,y+WIFI_RUN_Y+12,"SHOW REPORT",2,0xf3f4ff);
+ }
+ text(x+22,y+236,clock?"L SHOW REPORT / ESC CLOSE":"W RUNS THE TEST ONCE / ESC CLOSES THIS WINDOW",1,0xc9c6df);
 }
 
 #endif
@@ -365,7 +392,7 @@ void draw_firmware_status(const struct boot_info*b,const struct desktop*d,unsign
  firmware_status=flags;fb=b;
  region(d,0,0,d->w,TOP_H);
  if(prompt)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);
- if((changed&FW_NET_OPEN)||((flags&FW_NET_OPEN)&&(changed&(FW_CLOCK_MASK|FW_INSPECT_MASK))))
+ if((changed&(FW_NET_OPEN|FW_NET_REPORT))||((flags&FW_NET_OPEN)&&(changed&(FW_CLOCK_MASK|FW_INSPECT_MASK))))
   region(d,(d->w-WIFI_W)/2,(d->h-WIFI_H)/2,WIFI_W,WIFI_H);
 }
 #endif

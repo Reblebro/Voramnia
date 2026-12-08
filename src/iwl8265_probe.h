@@ -1,6 +1,7 @@
 #ifndef VORAMNIA_IWL8265_PROBE_H
 #define VORAMNIA_IWL8265_PROBE_H
 #include <stdint.h>
+#include <stddef.h>
 /* Automatic probe does not change PCI or device state. */
 enum iwl8265_probe_state { IWL_NOT_FOUND=0, IWL_FOUND=1, IWL_REGISTERS_READ=2 };
 enum { IWL8265_PCI_ID=0x24fd8086, IWL8265_PCI_NETWORK_OTHER=0x028000,
@@ -19,10 +20,20 @@ enum iwl8265_clock_result {
 /* Ask the legacy NIC to start its clock; restore only the bit we own.
  * Caller must establish register access and exclude any existing driver or DMA. */
 enum iwl8265_clock_result iwl8265_clock_try(iwl8265_read,iwl8265_write,iwl8265_wait,void*);
+/* Whitelist-only owner report. Values are counts and flags: never device
+ * paths, handles, register dumps, MAC addresses, names, or user data. */
+struct iwl8265_report {
+ unsigned matches,owners_known,drivers,children,exclusive,pci_flags,services;
+};
+enum { IWL_REPORT_WIFI=1,IWL_REPORT_WIFI2=2,IWL_REPORT_SNP=4,
+       IWL_REPORT_CFG_KNOWN=1,IWL_REPORT_MEM=2,IWL_REPORT_MASTER=4,
+       IWL_REPORT_TEXT_CAP=76 };
+size_t iwl8265_report_text(char*,size_t,enum iwl8265_clock_result,const struct iwl8265_report*);
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
 #include "uefi.h"
 enum iwl8265_probe_state efi_iwl8265_probe(struct system_table*);
 enum iwl8265_clock_result efi_iwl8265_inspect(struct system_table*);
+void efi_iwl8265_report(struct system_table*,struct iwl8265_report*);
 enum iwl8265_clock_result efi_iwl8265_clock_test(handle,struct system_table*);
 #endif
 #endif

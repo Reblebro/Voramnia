@@ -306,3 +306,13 @@ non-space characters. QEMU checks typed apostrophe and hash, F4 over
 an open note, the preserved result, and the still-confirmed F8 handoff.
 The Trial 8-to-9 signed USB update retains the installed Pop!_OS and
 uses the existing verified USB path, not a new disk image.
+
+## Trial 10: QR for the Wi-Fi clock result
+
+From Trial 9, apply the signed in-place Trial 10 package. Open F4
+Wi-Fi Diagnostics, press W to run the same guarded clock test, then
+press L or click Show Report. The QR is readable offline with a phone;
+Esc returns to the result. The report explains which ownership and
+network services were observed and retains the no-takeover guard.
+No clipboard, wireless connection, public log, or Pop!_OS reboot is
+needed to share the result after this USB update is installed.

@@ -21,7 +21,7 @@ static uint32_t gp;
 static uint16_t cmd;
 static unsigned dev_count,open_count,close_count,held,bound,old_bus_master,gp_writes,mem_reads;
 static unsigned enable_count,disable_count,disable_fails,enable_fails,bar_fails,rev_fails,remain_asleep;
-static unsigned waits,elapsed,force_cleanup,claim_fails,info_fails;
+static unsigned waits,elapsed,force_cleanup,claim_fails,info_fails,child_services;
 static struct protocol_user owner;
 static status get_cfg(struct pci*p,unsigned width,uint32_t off,size_t n,void*v){
  (void)p;assert(n==1);
@@ -69,13 +69,16 @@ static status locate(unsigned kind,const struct guid*g,void*k,size_t*n,handle**h
  *n=dev_count;*h=candidates;return 0;
 }
 static status get(handle h,const struct guid*g,void**v){
- assert((h==&dev||h==&second)&&g->a==0x4cf5b200);
- *v=&io;return 0;
+ assert(h==&dev||h==&second);
+ if(g->a==0x4cf5b200){*v=&io;return 0;}
+ unsigned bit=g->a==0xda55bc9?IWL_REPORT_WIFI:g->a==0x1b0fb9bf?IWL_REPORT_WIFI2:IWL_REPORT_SNP;
+ if(h==&second&&(child_services&bit)){*v=&io;return 0;}
+ return 1;
 }
 static status info(handle h,const struct guid*g,struct protocol_user**v,size_t*n){
  assert(h==&dev&&g->a==0x4cf5b200);
  if(info_fails)return 1;
- owner=(struct protocol_user){.attr=bound,.count=1};
+ owner=(struct protocol_user){.attr=bound,.count=1,.controller=&second};
  *n=!!bound;*v=bound?&owner:0;
  return 0;
 }
@@ -104,12 +107,36 @@ static void reset(void){
  dev_count=1;held=bound=old_bus_master=gp_writes=mem_reads=0;
  open_count=close_count=enable_count=disable_count=0;
  disable_fails=enable_fails=bar_fails=rev_fails=remain_asleep=force_cleanup=0;
- claim_fails=info_fails=0;waits=elapsed=cmd=0;gp=0x8000000;
+ child_services=claim_fails=info_fails=0;waits=elapsed=cmd=0;gp=0x8000000;
  memset(descriptor,0,sizeof descriptor);
  descriptor[0]=0x8a;descriptor[1]=43;
  descriptor[17]=0x80;descriptor[39]=0x10; /* 0x80000000, 4096 bytes */
 }
+static void report_check(void){
+ struct iwl8265_report r;
+ char buf[IWL_REPORT_TEXT_CAP];
+ reset();bound=0x10|8;cmd=6;child_services=IWL_REPORT_WIFI2|IWL_REPORT_SNP;
+ efi_iwl8265_report(&sys,&r);
+ assert(r.matches==1&&r.owners_known&&r.drivers==1&&r.children==1&&!r.exclusive);
+ assert(r.pci_flags==7&&r.services==6&&!open_count&&!enable_count&&!gp_writes&&!mem_reads);
+ const size_t n=iwl8265_report_text(buf,sizeof buf,IWL_CLOCK_DRIVER_BOUND,&r);
+ const char expected[]="VORA-WIFI1 T=10 R=09 N=01 O=01 D=01 C=01 X=00 P=07 S=06";
+ assert(n==sizeof expected-1&&!strcmp(buf,expected));
+ assert(!iwl8265_report_text(buf,1,IWL_CLOCK_DRIVER_BOUND,&r));
+ assert(!iwl8265_report_text(buf,sizeof buf,IWL_CLOCK_NOT_RUN,&r));
+ reset();bound=0x10;child_services=7;
+ efi_iwl8265_report(&sys,&r);
+ assert(!r.children&&!r.services);
+ reset();dev_count=2;
+ efi_iwl8265_report(&sys,&r);
+ assert(r.matches==2&&!r.owners_known&&!r.pci_flags&&!r.services);
+ reset();info_fails=1;
+ efi_iwl8265_report(&sys,&r);
+ assert(r.matches==1&&!r.owners_known);
+ puts("PASS: local Wi-Fi report covers only counts and controller-linked capabilities, no state change");
+}
 int main(void){
+ report_check();
  reset();assert(efi_iwl8265_probe(&sys)==IWL_FOUND&&!mem_reads&&!held);
  assert(efi_iwl8265_clock_test(&img,&sys)==IWL_CLOCK_READY);
  assert(!cmd&&!held&&open_count==1&&close_count==1);

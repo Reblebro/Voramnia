@@ -42,6 +42,24 @@ enum iwl8265_clock_result iwl8265_clock_try(iwl8265_read read,iwl8265_write writ
  return result;
 }
 
+size_t iwl8265_report_text(char*dst,size_t cap,enum iwl8265_clock_result result,
+                          const struct iwl8265_report*r){
+ if(!dst||!r||cap<IWL_REPORT_TEXT_CAP||result<=IWL_CLOCK_NOT_RUN||result>IWL_CLOCK_OWNER_UNKNOWN)
+  return 0;
+ static const char prefix[]="VORA-WIFI1 T=10";
+ static const char fields[]="RNODCXPS";
+ unsigned values[]={(unsigned)result,r->matches,!!r->owners_known,r->drivers,r->children,
+                    r->exclusive,r->pci_flags&7,r->services&7};
+ size_t pos=0;
+ while(prefix[pos]){dst[pos]=prefix[pos];pos++;}
+ for(unsigned i=0;i<sizeof values/sizeof values[0];i++){
+  unsigned value=values[i]>99?99:values[i];
+  dst[pos++]=' ';dst[pos++]=fields[i];dst[pos++]='=';
+  dst[pos++]=(char)('0'+value/10);dst[pos++]=(char)('0'+value%10);
+ }
+ dst[pos]=0;return pos;
+}
+
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
 #include "uefi_pci_io.h"
 typedef status (*find_handles)(unsigned,const struct guid*,void*,size_t*,handle**);
@@ -118,6 +136,46 @@ enum iwl8265_clock_result efi_iwl8265_inspect(struct system_table*s){
  uint16_t command=0;
  if(p->cfg_read(p,1,4,1,&command)!=0||command==UINT16_MAX)return IWL_CLOCK_NO_MMIO;
  return command&4?IWL_CLOCK_MASTER_ENABLED:IWL_CLOCK_NOT_RUN;
+}
+static unsigned services_on(struct boot_services*b,handle dev){
+ static const struct guid protocols[]={
+  {0x0da55bc9,0x45f8,0x4bb4,{0x87,0x19,0x52,0x24,0xf1,0x8a,0x4d,0x45}},
+  {0x1b0fb9bf,0x699d,0x4fdd,{0xa7,0xc3,0x25,0x46,0x68,0x1b,0xf6,0x3b}},
+  {0xa19832b9,0xac25,0x11d3,{0x9a,0x2d,0,0x90,0x27,0x3f,0xc1,0x4d}}
+ };
+ unsigned bits=0;
+ for(unsigned i=0;i<3;i++){
+  void*p=0;
+  if(((get_protocol)b->fn[BS_HANDLE])(dev,&protocols[i],&p)==0&&p)bits|=1u<<i;
+ }
+ return bits;
+}
+void efi_iwl8265_report(struct system_table*s,struct iwl8265_report*r){
+ struct boot_services*b=s->boot;
+ r->matches=r->owners_known=r->drivers=r->children=r->exclusive=r->pci_flags=r->services=0;
+ struct pci_io*p=0;handle device=0;
+ r->matches=find_card(b,&p,&device);
+ if(r->matches!=1)return;
+ uint16_t cmd=0;
+ if(p->cfg_read(p,1,4,1,&cmd)==0&&cmd!=UINT16_MAX)
+  r->pci_flags=IWL_REPORT_CFG_KNOWN|(cmd&6);
+ r->services=services_on(b,device);
+ if(!b->fn[BS_OPEN_INFO])return;
+ struct open_info*info=0;size_t count=0;
+ if(((get_open_info)b->fn[BS_OPEN_INFO])(device,&pci_guid,&info,&count)!=0)return;
+ if(count<=128&&(!count||info)){
+  r->owners_known=1;
+  for(size_t i=0;i<count;i++){
+   uint32_t a=info[i].attributes;
+   if(a&OPEN_BY_DRIVER)r->drivers++;
+   if(a&OPEN_EXCLUSIVE)r->exclusive++;
+   if(a&OPEN_BY_CHILD){
+    r->children++;
+    if(info[i].controller&&info[i].controller!=device)r->services|=services_on(b,info[i].controller);
+   }
+  }
+ }
+ if(info)((free_pool_fn)b->fn[BS_FREE])(info);
 }
 static int memory_bar(struct pci_io*p,free_pool_fn release){
  uint8_t*resource=0;uint64_t length=0,base=0;

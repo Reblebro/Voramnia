@@ -90,7 +90,7 @@ int usb_trial_menu(struct system_table *s,unsigned *keyboard,unsigned *pointer) 
     if (!b->fn[BS_CREATE_EVENT] || !b->fn[BS_SET_TIMER] ||
         !b->fn[BS_WAIT_FOR_EVENT] || !b->fn[BS_CLOSE_EVENT]) return 1;
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
-    say(s,L"\r\nVoramnia USB Trial 9 - no disk writes\r\n");
+    say(s,L"\r\nVoramnia USB Trial 10 - no disk writes\r\n");
     say(s,L"R: firmware input desktop  N: native desktop\r\n");
 #else
     say(s, L"\r\nVoramnia USB Trial 5 - no disk writes\r\n");

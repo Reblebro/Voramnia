@@ -127,6 +127,13 @@ def run(args):
                 frame_until(qmp,out,"wifi-window-repeat",lambda f: panel(f))
                 qmp.key("w")
                 result=frame_until(qmp,out,"clock-no-card",lambda f: panel(f) and badge(f)!=badge(restored))
+                qmp.key("l")
+                frame_until(qmp,out,"wifi-qr",lambda f:
+                    panel(f) and sample(f,wx+22,wy+62)==(255,255,255) and
+                    sample(f,wx+38,wy+78)==(0,0,0))
+                qmp.key("esc")
+                frame_until(qmp,out,"wifi-qr-back-to-result",lambda f: panel(f) and
+                    sample(f,wx+22,wy+62)!=(255,255,255) and badge(f)==badge(result))
                 qmp.key("esc")
                 frame_until(qmp,out,"wifi-result-close",lambda f: not panel(f) and badge(f)==badge(result))
                 qmp.key("f4")
@@ -156,7 +163,7 @@ def run(args):
         raise RuntimeError("Boot image unexpectedly changed")
     data={"physical_thinkpad":False,"i8042":False,"boot_services_input":True,
           "usb_keyboard_selection_and_notes":True,"notes_apostrophe_and_hash_visible":True,"usb_pointer_motion_and_click":True,
-          "wifi_window_open_close_persist_and_no_card":True,"native_handoff":True,"boot_media_unchanged":True,
+          "wifi_window_open_close_persist_and_no_card":True,"offline_wifi_qr":True,"native_handoff":True,"boot_media_unchanged":True,
           "entry":"explicit R" if args.explicit else "automatic no-8042 fallback"}
     (out/"receipt.json").write_text(json.dumps(data,indent=2)+"\n")
     print("PASS: no-PS/2 USB HID keyboard and click, rendered punctuation, Wi-Fi diagnostics window and clock test without a card, F8+N native boot, unchanged image.")

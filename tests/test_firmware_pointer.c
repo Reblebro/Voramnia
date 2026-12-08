@@ -113,6 +113,11 @@ void efi_usb_mouse_close(struct efi_usb_mouse*m){assert(!m->io);}
 enum iwl8265_probe_state efi_iwl8265_probe(struct system_table*s){(void)s;return 0;}
 enum iwl8265_clock_result efi_iwl8265_clock_test(handle h,struct system_table*s){(void)h;(void)s;clock_calls++;return IWL_CLOCK_NOT_FOUND;}
 enum iwl8265_clock_result efi_iwl8265_inspect(struct system_table*s){(void)s;return IWL_CLOCK_NOT_FOUND;}
+void efi_iwl8265_report(struct system_table*s,struct iwl8265_report*r){(void)s;(void)r;}
+size_t iwl8265_report_text(char*p,size_t n,enum iwl8265_clock_result t,const struct iwl8265_report*r){
+ (void)p;(void)n;(void)t;(void)r;return 0;
+}
+int graphics_wifi_report(const char*p,size_t n){(void)p;(void)n;return 0;}
 int main(void){
  struct boot_services bs={0};
  bs.fn[6]=free_fake;bs.fn[16]=on_handle;bs.fn[28]=delay;bs.fn[36]=locate_handles;
