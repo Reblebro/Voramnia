@@ -29,6 +29,7 @@ build/voramnia.img: build/EFI/BOOT/BOOTX64.EFI tools/mkimage.py
 test: all
 	python3 tests/test_gate.py
 	python3 tests/test_try_voramnia.py
+	python3 tests/test_owner_vm.py
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_state.c src/state.c src/desktop.c -o build/test_state
 	./build/test_state
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_reclaim.c src/memory.c -o build/test_reclaim
