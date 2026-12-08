@@ -25,10 +25,10 @@ jobs:
           git check-ref-format "refs/heads/$REVIEW_REF"
           git init -q --object-format="$format" .
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git -c protocol.version=2 fetch --no-tags --depth=1 origin "refs/heads/$REVIEW_REF"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$EXPECTED_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-      - run: sudo apt-get update && sudo apt-get install -y clang lld gcc make python3
+      - run: sudo apt-get update && sudo apt-get install -y clang lld gcc make python3 openssl
       - run: |
           mkdir -p evidence
           clang --version | tee evidence/toolchain.txt
@@ -82,14 +82,14 @@ jobs:
           git check-ref-format "refs/heads/$REVIEW_REF"
           git init -q --object-format="$format" .
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git -c protocol.version=2 fetch --no-tags --depth=1 origin "refs/heads/$REVIEW_REF"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$EXPECTED_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - uses: actions/download-artifact@v4
         with:
           name: candidate-${{ github.event.pull_request.head.sha || github.sha }}
           path: evidence
-      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf python3
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf python3 openssl
       - run: |
           (cd evidence && sha256sum -c SHA256SUMS)
           dpkg-query -W qemu-system-x86 ovmf | tee evidence/firmware-versions.txt

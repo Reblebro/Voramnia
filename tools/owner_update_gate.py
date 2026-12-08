@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from sovereignty_gate import digest,regular,run_boot
 import owner_vm as owner
+import signed_vm_update as signed
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -32,6 +33,14 @@ def main():
             root=pathlib.Path(tmp)/'owner'
             owner.initialize(root,old,ha)
             disk=root/'state.img'
+            # Ephemeral test authority, never a production or owner signing key.
+            authority=pathlib.Path(tmp)/'test-key.pem';public=pathlib.Path(tmp)/'test-key.der'
+            manifest=pathlib.Path(tmp)/'manifest';signature=pathlib.Path(tmp)/'signature'
+            signed.openssl('genpkey','-algorithm','ED25519','-out',authority)
+            signed.openssl('pkey','-in',authority,'-pubout','-outform','DER','-out',public)
+            signed.enroll(root,public,digest(public))
+            manifest.write_bytes(signed.manifest_for(new))
+            signed.openssl('pkeyutl','-sign','-inkey',authority,'-rawin','-in',manifest,'-out',signature)
             def boot(index,selected,expected,compare=True,note_mode=None,note_reference=None):
                 with owner.workspace(root):
                     current,_=owner.load_record(root)
@@ -43,7 +52,7 @@ def main():
                 return result
             layout=boot(1,ha,None)
             saved=digest(disk);receipt['phases'].append({'phase':'initial','layout':layout,'state_sha256':saved})
-            owner.update(root,new,hb)
+            signed.apply(root,new,manifest,signature)
             if owner.load_record(root)!=(hb,ha) or digest(disk)!=saved:raise RuntimeError('update altered owner state')
             if boot(2,hb,layout,False,'write')!=layout:raise RuntimeError('candidate did not preserve layout')
             saved=digest(disk)
@@ -52,7 +61,7 @@ def main():
             if owner.load_record(root)!=(ha,hb) or digest(disk)!=saved:raise RuntimeError('rollback altered owner state')
             if boot(3,ha,layout)!=layout or digest(disk)!=saved:raise RuntimeError('rollback did not preserve state')
             receipt['phases'].append({'phase':'rolled_back','layout':layout,'state_sha256':saved})
-            owner.update(root,new,hb)
+            signed.apply(root,new,manifest,signature)
             if owner.load_record(root)!=(hb,ha) or digest(disk)!=saved:raise RuntimeError('reapply changed state')
             if boot(4,hb,layout,False,'restore',a.out/'boot-2'/'notes-saved.ppm')!=layout or digest(disk)!=saved:
                 raise RuntimeError('note or layout lost after rollback and reapply')
