@@ -1,0 +1,43 @@
+name: VoramniaMobile
+options:
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  VoramniaMobileCore:
+    path: Core
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+targets:
+  VoramniaMobile:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: VoramniaMobileCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.omnivareth.voramnia.mobile.preview
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Voramnia
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        TARGETED_DEVICE_FAMILY: "1"
+  VoramniaMobileUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: VoramniaMobile
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.omnivareth.voramnia.mobile.preview.uitests
+schemes:
+  VoramniaMobile:
+    build:
+      targets:
+        VoramniaMobile: all
+    test:
+      targets: [VoramniaMobileUITests]

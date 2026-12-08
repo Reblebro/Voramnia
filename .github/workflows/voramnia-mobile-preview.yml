@@ -1,0 +1,68 @@
+name: Voramnia Mobile preview
+
+on:
+  push:
+    branches: [john/mobile-iphone]
+    paths:
+      - 'mobile/ios/**'
+      - '.github/workflows/voramnia-mobile-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-preview:
+    runs-on: macos-26
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: mobile/ios
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Test portable workspace core
+        run: swift test --package-path Core
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: Compile for physical iPhone without signing
+        run: |
+          xcodebuild build -project VoramniaMobile.xcodeproj -scheme VoramniaMobile \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+      - name: Run iPhone simulator smoke test
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices booted -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next((d["udid"] for ds in devices.values() for d in ds if d["name"].startswith("iPhone")), ""))
+          ')"
+          if [[ -z "$udid" ]]; then
+            udid="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          runtimes = [key for key in devices if ".iOS-" in key]
+          for key in sorted(runtimes, key=lambda k: tuple(map(int, k.split(".iOS-")[1].split("-"))), reverse=True):
+              phones = [d for d in devices[key] if d["name"].startswith("iPhone")]
+              if phones:
+                  print(phones[0]["udid"])
+                  break
+          else:
+              sys.exit("No iPhone simulator is available.")
+          ')"
+          fi
+          xcodebuild test -project VoramniaMobile.xcodeproj -scheme VoramniaMobile \
+            -destination "platform=iOS Simulator,id=${udid}" -parallel-testing-enabled NO \
+            -resultBundlePath MobilePreview.xcresult CODE_SIGNING_ALLOWED=NO
+      - name: Upload simulator evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: voramnia-mobile-simulator
+          path: mobile/ios/MobilePreview.xcresult
+          if-no-files-found: ignore
