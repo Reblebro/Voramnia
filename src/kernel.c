@@ -50,6 +50,18 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  if(valid_memory){value("VORAMNIA: FREE PAGES ",mem.free_pages);uint64_t a=phys_alloc(&mem,1,1);value("VORAMNIA: RESERVED TEST PAGE ",a);if(own_paging&&a&&vm_lookup(&vm,a,0,0)){volatile uint64_t*p=(volatile uint64_t*)(uintptr_t)a;*p=0x564f52414d4e4941ULL;if(*p!=0x564f52414d4e4941ULL)halt();*p=0;log("VORAMNIA: PAGE WRITE VERIFIED\r\n");if(!phys_free(&mem,a,1)||phys_free(&mem,a,1)||mem.free_pages!=mem.total_pages)halt();log("VORAMNIA: PAGE RELEASE VERIFIED\r\n");}}else log("VORAMNIA: MEMORY MAP REJECTED\r\n");
  value("VORAMNIA: ACPI RSDP VALID ",b->acpi.rsdp_valid);value("VORAMNIA: ACPI FADT VALID ",b->acpi.fadt_valid);
  uint32_t original=inl(0xcf8);outl(0xcf8,0x80000000u);if(inl(0xcf8)==0x80000000u){pci_scan(&pci,pci_port,0);value("VORAMNIA: PCI DEVICES ",pci.total);for(unsigned i=0;i<pci.count;i++){struct pci_device*p=&pci.devices[i];log("PCI ");hex(((uint64_t)p->bus<<16)|((uint64_t)p->slot<<8)|p->func);log(" ID ");hex(((uint64_t)p->vendor<<16)|p->device);log(" CLASS ");hex(((uint64_t)p->baseclass<<16)|((uint64_t)p->subclass<<8)|p->prog_if);log("\r\n");}}else log("VORAMNIA: PCI LEGACY CONFIG UNAVAILABLE\r\n");outl(0xcf8,original);
+#ifdef VORAMNIA_NATIVE_8265_LAB
+ /* Called only on the optional post-ExitBootServices path. This milestone
+    qualifies and maps a control page, but performs no accesses inside it. */
+ log("VORAMNIA: NATIVE 8265 POST EXIT BOOT SERVICES\r\n");
+ enum iwl_native_result wlan=iwl_native_validate(&b->wlan,&pci,pci_port,0);
+ outl(0xcf8,original);
+ if(wlan==IWL_NATIVE_WINDOW_READY&&(!own_paging||
+    !iwl_native_map_clock_page(&b->wlan,&vm,b->memory_map,b->map_size,b->descriptor_size)))
+  wlan=IWL_NATIVE_BAD_MAPPING;
+ value("VORAMNIA: NATIVE 8265 PREFLIGHT ",wlan);
+ log("VORAMNIA: NATIVE 8265 NO DEVICE WRITES\r\n");
+#endif
 #ifdef VORAMNIA_USB_TRIAL
  if(b->acpi.has_8042){
   int enabled=ps2_keyboard_enable();

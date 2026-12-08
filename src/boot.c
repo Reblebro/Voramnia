@@ -30,6 +30,10 @@ status efi_main(handle image,struct system_table*s){
  info.framebuffer=m->base;info.framebuffer_size=m->size;info.width=v->width;info.height=v->height;info.stride=v->stride;info.format=v->format;info.red=v->red;info.green=v->green;info.blue=v->blue;
  uint64_t acpi_addr=rsdp(s);
  ((watchdog_fn)b->fn[29])(0,0,0,0);
+#ifdef VORAMNIA_NATIVE_8265_LAB
+ /* Only immutable PCI values, captured before fetching the final map key. */
+ efi_iwl_native_seed(s,&info.wlan);
+#endif
 #ifdef VORAMNIA_RELAY_LAB
  int lab_done=0;
 #endif

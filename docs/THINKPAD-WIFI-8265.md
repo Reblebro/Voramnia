@@ -251,3 +251,38 @@ payload, and that the real test rejects a VM without an 8265 and renders
 a decodable QR. Host tests with a simulated 8265 verify successful
 release/claim/clock/cleanup and the unsafe failure paths. None of those
 is a physical 8265 startup or a Wi-Fi connection.
+
+### Native PCI initialization checkpoint (lab only)
+
+The firmware test can safely refuse before even attempting its Stop.
+The native path keeps that guard and does not disconnect a firmware
+driver. Before the final EFI memory-map fetch it copies only a candidate
+PCI location, assigned control BAR, command flags and class/revision.
+An EFI PciIo pointer or handle never crosses `ExitBootServices`.
+
+After the kernel exits boot services and sets up its own page tables,
+it re-enumerates PCI and requires exactly one identical Intel 8265.
+Changed identity, BAR assignment, translated addresses, active bus
+mastering or message-signalled interrupts, malformed capabilities, and
+non-D0 power all refuse. Only the one required control page can be
+mapped uncached, and only if it is not already mapped and overlaps no
+RAM or firmware runtime memory. A prepared page is not evidence that
+the NIC is initialized or that its internal DMA engines are idle.
+
+`make USB_TRIAL=1 NATIVE_8265_LAB=1 test` runs host cases for the matching
+and refusal paths. `tools/native_wifi_gate.py` checks the resulting
+storage-disabled USB in OVMF: it enters the native
+kernel, reports no 8265, and continues the desktop. This checkpoint
+does not read or write the device control page, write PCI configuration,
+enable DMA, upload firmware, connect to a network, or alter the owner
+USB. The bounded clock transaction is also tested with a simulated
+transport. It revalidates the mapping and card, enables only Memory
+Space while masking INTx, checks the expected state before each
+control-register access, and verifies cleanup on success and timeout.
+It never enables bus mastering and refuses to change an unexpected
+live command word. Native physical timing and PCI/MMIO access callbacks
+are not wired; the transaction is not linked into the bootable lab or
+the owner USB. Firmware upload remains a separate milestone.
+
+References: [UEFI PCI BAR and location interfaces](https://uefi.org/specs/UEFI/2.10/14_Protocols_PCI_Bus_Support.html),
+[UEFI boot services lifetime](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html).
