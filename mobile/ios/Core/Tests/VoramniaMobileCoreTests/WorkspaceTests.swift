@@ -25,6 +25,15 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(try pad.load(), "keep me")
     }
 
+    func testPortableBackupRoundTripAndValidation() throws {
+        let note = "  Andromeda ✨\nA second line.\n"
+        let data = Data(note.utf8)
+        XCTAssertEqual(try TextFiles.decode(data), note)
+        XCTAssertThrowsError(try TextFiles.decode(Data(repeating: 0x61, count: TextFiles.limit + 1)))
+        XCTAssertThrowsError(try TextFiles.decode(Data([0x61, 0x00, 0x62])))
+        XCTAssertThrowsError(try TextFiles.decode(Data([0xff])))
+    }
+
     func testTextAtLimitAndOneByteOver() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }

@@ -24,6 +24,10 @@ public enum TextFiles {
                   !chunk.isEmpty else { break }
             data.append(chunk)
         }
+        return try decode(data)
+    }
+
+    public static func decode(_ data: Data) throws -> String {
         guard data.count <= limit else { throw WorkspaceError.fileTooLarge }
         guard let text = String(data: data, encoding: .utf8),
               !text.utf8.contains(0) else { throw WorkspaceError.unsupportedText }

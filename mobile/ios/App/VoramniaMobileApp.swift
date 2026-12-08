@@ -81,7 +81,7 @@ private struct WorkspaceView: View {
 }
 
 private var buildVersion: String {
-    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.1"
 }
 
 private struct DeepField: View {
@@ -117,12 +117,38 @@ private struct DeepField: View {
     }
 }
 
+private struct NoteBackup: FileDocument {
+    static var readableContentTypes: [UTType] { [.plainText] }
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else {
+            throw WorkspaceError.unsupportedText
+        }
+        text = try TextFiles.decode(data)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        let data = Data(text.utf8)
+        _ = try TextFiles.decode(data)
+        return FileWrapper(regularFileWithContents: data)
+    }
+}
+
 private struct NotesView: View {
     @FocusState private var editorFocused: Bool
     @State private var contents = ""
     @State private var lastSaved = ""
     @State private var ready = false
     @State private var status = ""
+    @State private var exporting = false
+    @State private var importing = false
+    @State private var readingBackup = false
+    @State private var exportDocument: NoteBackup?
+    @State private var pendingRestore: String?
+    @State private var confirmingRestore = false
     private var scratchpad: Scratchpad {
         Scratchpad(url: URL.applicationSupportDirectory
             .appendingPathComponent("VoramniaMobile", isDirectory: true)
@@ -137,11 +163,7 @@ private struct NotesView: View {
                     .accessibilityLabel("Scratchpad")
                     .accessibilityIdentifier("note-editor")
                 Button("Save note") {
-                    do {
-                        try scratchpad.save(contents)
-                        lastSaved = contents
-                        status = "Saved on this device."
-                    } catch { status = error.localizedDescription }
+                    save(contents, message: "Saved on this device.")
                 }.disabled(!ready || contents == lastSaved)
                     .accessibilityIdentifier("save-note")
                 if !status.isEmpty { Text(status).font(.footnote) }
@@ -150,7 +172,55 @@ private struct NotesView: View {
             } footer: {
                 Text("The note is stored in the app. Tap Save note to keep your changes.")
             }
-        }.toolbar {
+            Section {
+                Button("Export saved note") {
+                    exportDocument = NoteBackup(lastSaved)
+                    exporting = true
+                }.disabled(!ready || lastSaved.isEmpty || readingBackup)
+                    .accessibilityIdentifier("export-note")
+                Button("Restore from backup…") { importing = true }
+                    .disabled(readingBackup)
+                    .accessibilityIdentifier("restore-note")
+                if readingBackup { ProgressView("Reading backup…") }
+            } header: {
+                Text("Backup")
+            } footer: {
+                Text("Export a plain text copy to Files before upgrading. Unsaved edits aren’t included.")
+            }
+        }
+        .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .plainText,
+                      defaultFilename: "Voramnia-Note") { result in
+            switch result {
+            case .success: status = "Exported to Files."
+            case .failure(let error): status = error.localizedDescription
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText]) { result in
+            switch result {
+            case .success(let url):
+                readingBackup = true
+                Task {
+                    defer { readingBackup = false }
+                    do {
+                        pendingRestore = try await Task.detached(priority: .userInitiated) {
+                            try readDocument(url)
+                        }.value
+                        confirmingRestore = true
+                    } catch { status = error.localizedDescription }
+                }
+            case .failure(let error): status = error.localizedDescription
+            }
+        }
+        .confirmationDialog("Replace your note?", isPresented: $confirmingRestore, titleVisibility: .visible) {
+            Button("Replace note", role: .destructive) {
+                if let pendingRestore { save(pendingRestore, message: "Backup restored.") }
+                pendingRestore = nil
+            }
+            Button("Cancel", role: .cancel) { pendingRestore = nil }
+        } message: {
+            Text("This replaces the saved note and discards any unsaved edits in the editor.")
+        }
+        .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
                 Button("Hide keyboard") { editorFocused = false }
@@ -165,6 +235,16 @@ private struct NotesView: View {
                 ready = true
             } catch { status = "Couldn’t open the saved note. " + error.localizedDescription }
         }
+    }
+
+    private func save(_ note: String, message: String) {
+        do {
+            try scratchpad.save(note)
+            contents = note
+            lastSaved = note
+            ready = true
+            status = message
+        } catch { status = error.localizedDescription }
     }
 }
 

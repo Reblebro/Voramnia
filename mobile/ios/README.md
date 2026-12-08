@@ -1,4 +1,4 @@
-# Voramnia Mobile 0.1.0 · iPhone source preview
+# Voramnia Mobile 0.1.1 · iPhone source preview
 
 Voramnia Mobile is a native SwiftUI workspace **running inside stock iOS**.
 It is not a port of the Voramnia kernel, firmware, or a replacement for iOS.
@@ -12,7 +12,9 @@ Voramnia's x86-64 native programs.
   Settings panel. Stardust is a persistent preference.
 - A private scratchpad with an explicit Save and atomic local storage. There is no
   account or network sync. Storage is scoped to this app; deleting it can remove
-  the note. Save before closing the panel.
+  the note. Save before closing the panel. The Backup section exports your
+  last saved UTF-8 text to Files. Restoring a backup requires explicit
+  confirmation before it replaces your note or discards unsaved edits.
 - A read-only picker for user-selected UTF-8 text and JSON up to 256 KiB.
   The app never overwrites the original. It does not validate JSON content.
 - Settings → Software Update → Check for Updates looks at up to 100 public
@@ -43,10 +45,13 @@ team and bundle ID to retain its data; don't uninstall first. Apple's free
 Personal Team requires periodic reprovisioning (normally after seven days).
 An unsigned CI compile, if available, is not an installable IPA.
 
-The CI workflow compiles an unsigned physical-device target and tests note
-persistence after an app relaunch, the Settings toggle, and the Files entry
-point on an iPhone simulator. A simulator result is not physical-device
-verification. Core tests don't require macOS.
+The CI workflow compiles an unsigned physical-device target and uses a
+fresh iPhone simulator to install the exact 0.1.0 build, seed a note in its
+data container, upgrade to 0.1.1 without uninstalling, and check that the
+bytes are unchanged and the note appears in the new UI. It then tests
+saving and reopening a note, the Settings toggle, and the Files entry
+point. The upgrade script uses Apple's simulator tools. A simulator result
+is not physical-device verification. Core tests don't require macOS.
 
 ## Handoff for Lilly / SOQA
 
