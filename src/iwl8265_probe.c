@@ -68,13 +68,12 @@ typedef status (*open_protocol)(handle,const struct guid*,void**,handle,handle,u
 typedef status (*close_protocol)(handle,const struct guid*,handle,handle);
 typedef status (*free_pool_fn)(void*);
 typedef status (*stall_fn)(size_t);
-struct open_info {handle agent,controller;uint32_t attributes,count;};
-typedef status (*get_open_info)(handle,const struct guid*,struct open_info**,size_t*);
+typedef status (*get_open_info)(handle,const struct guid*,struct iwl_efi_open_info**,size_t*);
 enum { BS_FREE=6,BS_HANDLE=16,BS_STALL=28,BS_OPEN=32,BS_CLOSE=33,BS_OPEN_INFO=34,BS_LOCATE=36,
        OPEN_BY_CHILD=8,OPEN_BY_DRIVER=0x10,OPEN_EXCLUSIVE=0x20,ATTR_GET=0,ATTR_ENABLE=2,ATTR_DISABLE=3,
        ATTR_SUPPORTED=4,ATTR_MEM=0x200,ATTR_BME=0x400 };
 static const struct guid pci_guid={0x4cf5b200,0x68b8,0x4ca5,{0x9e,0xec,0xb2,0x3e,0x3f,0x50,0x02,0x9a}};
-_Static_assert(sizeof(struct open_info)==24,"UEFI protocol ownership ABI");
+_Static_assert(sizeof(struct iwl_efi_open_info)==24,"UEFI protocol ownership ABI");
 struct clock_link {struct pci_io*p;stall_fn delay;};
 static int read_csr(void*ctx,uint32_t off,uint32_t*v){
  struct pci_io*p=((struct clock_link*)ctx)->p;
@@ -116,7 +115,7 @@ enum iwl8265_probe_state efi_iwl8265_probe(struct system_table*s){
 }
 static enum iwl8265_clock_result check_owner(struct boot_services*b,handle device){
  if(!b->fn[BS_OPEN_INFO]||!b->fn[BS_FREE])return IWL_CLOCK_OWNER_UNKNOWN;
- struct open_info*info=0;size_t count=0;
+ struct iwl_efi_open_info*info=0;size_t count=0;
  if(((get_open_info)b->fn[BS_OPEN_INFO])(device,&pci_guid,&info,&count)!=0)
   return IWL_CLOCK_OWNER_UNKNOWN;
  enum iwl8265_clock_result result=IWL_CLOCK_NOT_RUN;
@@ -161,7 +160,7 @@ void efi_iwl8265_report(struct system_table*s,struct iwl8265_report*r){
   r->pci_flags=IWL_REPORT_CFG_KNOWN|(cmd&6);
  r->services=services_on(b,device);
  if(!b->fn[BS_OPEN_INFO])return;
- struct open_info*info=0;size_t count=0;
+ struct iwl_efi_open_info*info=0;size_t count=0;
  if(((get_open_info)b->fn[BS_OPEN_INFO])(device,&pci_guid,&info,&count)!=0)return;
  if(count<=128&&(!count||info)){
   r->owners_known=1;
@@ -237,4 +236,115 @@ out:
  if(((close_protocol)b->fn[BS_CLOSE])(device,&pci_guid,image,device)!=0)result=IWL_CLOCK_CLEANUP;
  return result;
 }
+
+#ifdef VORAMNIA_TEST_IWL8265_HANDOFF
+/* This stop-only prototype is not a device claim or a proof of DMA engine idle.
+ * Keep it out of bootable artifacts until a recovery and owner-confirmed
+ * handoff flow exists. Never use a wildcard driver or EXCLUSIVE open. */
+enum { BS_DISCONNECT=31, BS_PROTOCOLS_ON_HANDLE=35, OPEN_LEGACY_HANDLE=1, OPEN_GET_UNTRACKED=2 };
+typedef status (*protocols_on_handle)(handle,struct guid***,size_t*);
+typedef status (*disconnect_driver)(handle,handle,handle);
+static const struct guid path_guid={0x09576e91,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
+static const struct guid binding_guid={0x18a031ab,0xb443,0x4d1a,{0xa5,0xc0,0x0c,0x09,0x26,0x1e,0x9f,0x71}};
+_Static_assert(offsetof(struct iwl_efi_driver_binding,binding)==40,"UEFI driver binding ABI");
+
+static int same_guid(const struct guid*a,const struct guid*b){
+ if(!a||a->a!=b->a||a->b!=b->b||a->c!=b->c)return 0;
+ for(size_t i=0;i<sizeof a->d;i++)if(a->d[i]!=b->d[i])return 0;
+ return 1;
+}
+
+static int exact_idle_card(struct system_table*s,struct iwl8265_stop_plan*out){
+ struct boot_services*b=s->boot;
+ size_t count=0;handle*all=0;
+ if(((find_handles)b->fn[BS_LOCATE])(2,&pci_guid,0,&count,&all)!=0||!all)return 0;
+ free_pool_fn free_pool=(free_pool_fn)b->fn[BS_FREE];
+ int known=count>0&&count<=384;
+ unsigned matches=0;
+ for(size_t i=0;known&&i<count;i++){
+  struct pci_io*p=0;
+  uint32_t id=0,cls=0;
+  /* HandleProtocol may create a legacy open entry in some firmware.
+   * Query without registering an agent; do not alter the observed open list. */
+  known=all[i]&&((open_protocol)b->fn[BS_OPEN])(all[i],&pci_guid,(void**)&p,0,0,OPEN_GET_UNTRACKED)==0&&
+        p&&p->cfg_read&&p->cfg_read(p,2,0,1,&id)==0&&(id&0xffffu)!=0xffffu&&(id&0xffffu)!=0;
+  if(!known||id!=IWL8265_PCI_ID)continue;
+  if(p->cfg_read(p,2,8,1,&cls)!=0||(cls>>8)!=IWL8265_PCI_NETWORK_OTHER){known=0;break;}
+  uint16_t command=UINT16_MAX;
+  if(p->cfg_read(p,1,4,1,&command)!=0||command==UINT16_MAX||(command&7)){known=0;break;}
+  out->device=all[i];out->pci=p;matches++;
+ }
+ if(free_pool(all)!=0||!known||matches!=1)return 0;
+ return out->device!=s->cin&&out->device!=s->cout&&out->device!=s->err;
+}
+
+static int stop_snapshot(handle image,struct system_table*s,struct iwl8265_stop_plan*out,int before){
+ *out=(struct iwl8265_stop_plan){0};
+ if(!image||!s||!s->boot)return 0;
+ struct boot_services*b=s->boot;
+ if(!b->fn[BS_FREE]||!b->fn[BS_LOCATE]||!b->fn[BS_OPEN]||!b->fn[BS_PROTOCOLS_ON_HANDLE]||
+    !b->fn[BS_OPEN_INFO]||!b->fn[BS_DISCONNECT]||!exact_idle_card(s,out)||out->device==image)return 0;
+ free_pool_fn free_pool=(free_pool_fn)b->fn[BS_FREE];
+ struct guid**protocols=0;size_t count=0;
+ if(((protocols_on_handle)b->fn[BS_PROTOCOLS_ON_HANDLE])(out->device,&protocols,&count)!=0||!protocols)
+  return 0;
+ /* No extra service or vendor-private protocol is implicitly considered safe.
+  * Inspect users of BOTH allowlisted protocols, not just the PCI I/O records. */
+ int ok=count==2;
+ unsigned mask=0;
+ for(size_t i=0;ok&&i<count;i++){
+  const struct guid*g=protocols[i];
+  unsigned kind=same_guid(g,&pci_guid)?1:same_guid(g,&path_guid)?2:0;
+  if(!kind||(mask&kind)){ok=0;break;}
+  mask|=kind;
+  struct iwl_efi_open_info*users=0;size_t n=0;
+  if(((get_open_info)b->fn[BS_OPEN_INFO])(out->device,g,&users,&n)!=0){ok=0;break;}
+  if(kind==1&&before){
+   ok=n==1&&users&&users[0].agent&&users[0].agent!=out->device&&users[0].agent!=image&&
+      users[0].controller==out->device&&users[0].attributes==OPEN_BY_DRIVER&&users[0].count==1;
+   if(ok)out->driver=users[0].agent;
+  }else if(kind==1)ok=n==0;
+  else{
+   /* OVMF records a legacy lookup of the bus's static device path. This
+    * permits only that passive lookup shape, never a PCI I/O lookup or
+    * device-path driver/child/exclusive connection. */
+   ok=n<=128&&(!n||users);
+   for(size_t j=0;ok&&j<n;j++)
+    ok=users[j].attributes==OPEN_LEGACY_HANDLE&&users[j].agent&&
+       !users[j].controller&&users[j].count;
+  }
+  if(users&&free_pool(users)!=0)ok=0;
+ }
+ if(free_pool(protocols)!=0||!ok||mask!=3)return 0;
+ if(!before)return 1;
+ struct iwl_efi_driver_binding*driver=0;
+ return ((open_protocol)b->fn[BS_OPEN])(out->driver,&binding_guid,(void**)&driver,0,0,OPEN_GET_UNTRACKED)==0&&
+        driver&&driver->stop&&driver->image==out->driver&&driver->binding==out->driver;
+}
+
+int efi_iwl8265_stop_plan(handle image,struct system_table*s,struct iwl8265_stop_plan*out){
+ if(!out)return 0;
+ struct iwl8265_stop_plan candidate;
+ int ok=stop_snapshot(image,s,&candidate,1);
+ *out=ok?candidate:(struct iwl8265_stop_plan){0};
+ return ok;
+}
+
+enum iwl8265_stop_result efi_iwl8265_stop_confirm(
+ handle image,struct system_table*s,struct iwl8265_stop_plan*plan,int confirmed){
+ if(!plan)return IWL_STOP_DECLINED;
+ const struct iwl8265_stop_plan wanted=*plan;
+ *plan=(struct iwl8265_stop_plan){0}; /* A confirmation is single-use, even on failure. */
+ struct iwl8265_stop_plan now;
+ if(confirmed!=1||!wanted.driver||!stop_snapshot(image,s,&now,1)||
+    now.device!=wanted.device||now.driver!=wanted.driver||now.pci!=wanted.pci)
+  return IWL_STOP_DECLINED;
+ if(((disconnect_driver)s->boot->fn[BS_DISCONNECT])(wanted.device,wanted.driver,0)!=0)
+  return IWL_STOP_RESTART_REQUIRED; /* Stop may have changed something despite failing. */
+ /* EFI_SUCCESS can also mean nobody was managing the controller. Re-read it. */
+ if(!stop_snapshot(image,s,&now,0)||now.device!=wanted.device||now.pci!=wanted.pci)
+  return IWL_STOP_RESTART_REQUIRED;
+ return IWL_STOP_RELEASED;
+}
+#endif
 #endif

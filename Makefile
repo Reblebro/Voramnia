@@ -75,6 +75,14 @@ endif
 OBJECTS := $(LAB_OBJECTS) $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
 all: build/voramnia.img
+# Standalone emulator fixture. Never included in all, the USB image, or a release.
+HANDOFF_FLAGS := $(CFLAGS) -DVORAMNIA_FIRMWARE_DESKTOP -DVORAMNIA_TEST_IWL8265_HANDOFF -Isrc
+build/handoff-fixture.img: tests/iwl8265_handoff_ovmf.c src/iwl8265_probe.c $(wildcard src/*.h) tools/mkimage.py
+	mkdir -p build/handoff-fixture
+	$(CC) $(HANDOFF_FLAGS) -c tests/iwl8265_handoff_ovmf.c -o build/handoff-fixture/main.obj
+	$(CC) $(HANDOFF_FLAGS) -c src/iwl8265_probe.c -o build/handoff-fixture/probe.obj
+	$(LINK) /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:x64 /dynamicbase /timestamp:0 /out:build/handoff-fixture/BOOTX64.EFI build/handoff-fixture/main.obj build/handoff-fixture/probe.obj
+	python3 tools/mkimage.py build/handoff-fixture/BOOTX64.EFI $@
 build/%.obj: src/%.c $(wildcard src/*.h) build/.mode
 	mkdir -p build/EFI/BOOT
 	$(CC) $(CFLAGS) -c src/$*.c -o $@
@@ -100,6 +108,8 @@ test: all
 	./build/test_firmware_pointer
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_FIRMWARE_DESKTOP -Isrc tests/test_iwl8265_clock.c src/iwl8265_probe.c -o build/test_iwl8265_clock
 	./build/test_iwl8265_clock
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_FIRMWARE_DESKTOP -DVORAMNIA_TEST_IWL8265_HANDOFF -Isrc tests/test_iwl8265_handoff.c src/iwl8265_probe.c -o build/test_iwl8265_handoff
+	./build/test_iwl8265_handoff
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_FIRMWARE_DESKTOP -Isrc tests/test_firmware_composite.c src/graphics.c src/desktop.c src/report_qr.c -o build/test_firmware_composite
 	./build/test_firmware_composite
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_fw.c src/iwl8265_fw.c -o build/test_iwl8265_fw

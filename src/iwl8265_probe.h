@@ -31,9 +31,28 @@ enum { IWL_REPORT_WIFI=1,IWL_REPORT_WIFI2=2,IWL_REPORT_SNP=4,
 size_t iwl8265_report_text(char*,size_t,enum iwl8265_clock_result,const struct iwl8265_report*);
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
 #include "uefi.h"
+struct iwl_efi_open_info {handle agent,controller;uint32_t attributes,count;};
 enum iwl8265_probe_state efi_iwl8265_probe(struct system_table*);
 enum iwl8265_clock_result efi_iwl8265_inspect(struct system_table*);
 void efi_iwl8265_report(struct system_table*,struct iwl8265_report*);
 enum iwl8265_clock_result efi_iwl8265_clock_test(handle,struct system_table*);
+#ifdef VORAMNIA_TEST_IWL8265_HANDOFF
+/* Experimental only. Never linked into the owner EFI desktop. A plan contains
+ * local handles and must not be written to a report, disk, or network. */
+struct iwl8265_stop_plan {handle device,driver;void*pci;};
+struct iwl_efi_driver_binding {
+ status (*supported)(struct iwl_efi_driver_binding*,handle,void*);
+ status (*start)(struct iwl_efi_driver_binding*,handle,void*);
+ status (*stop)(struct iwl_efi_driver_binding*,handle,size_t,handle*);
+ uint32_t version;
+ handle image,binding;
+};
+enum iwl8265_stop_result {
+ IWL_STOP_DECLINED=0,IWL_STOP_RELEASED,IWL_STOP_RESTART_REQUIRED
+};
+int efi_iwl8265_stop_plan(handle,struct system_table*,struct iwl8265_stop_plan*);
+enum iwl8265_stop_result efi_iwl8265_stop_confirm(
+ handle,struct system_table*,struct iwl8265_stop_plan*,int);
+#endif
 #endif
 #endif

@@ -185,3 +185,36 @@ included.
 
 References: [UEFI Boot Services](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html)
 and [UEFI network protocols](https://uefi.org/specs/UEFI/2.10/24_Network_Protocols_SNP_PXE_BIS.html).
+
+### Isolated stop-only handoff fixture
+
+The experiment checks the current device and firmware owner separately
+from the QR. A QR is evidence for planning, never authorization or an
+identity to pass to firmware. The experiment only plans a stop for one
+8265 PCI function with I/O, memory decoding, and bus mastering disabled.
+It declines unknown protocols, additional owners and children, exclusive
+opens, and PCI I/O clients other than the one bound driver. The allowed
+legacy device-path lookups are passive; a managed device-path client also
+blocks the stop. It checks the same PCI I/O interface, controller, and
+driver again after confirmation.
+
+The plan is single use and calls `DisconnectController` with the exact
+controller and exact driver, not a wildcard or an exclusive open. A
+successful EFI return is not proof of release, so the experiment rereads
+ownership and PCI command state. An uncertain result is terminal for
+that attempt; it never resets the device, forces a claim, writes a BAR,
+or enables DMA. A verified release still does not prove that a DMA
+engine is idle or that the actual ThinkPad firmware agrees to stop.
+Recovery and an on-device clock test before any DMA setup remain
+separate gates.
+
+Host tests exercise the refusal and cleanup branches. To reproduce the
+real Boot Services call with a **synthetic** card, build
+`make build/handoff-fixture.img` and boot it only in QEMU/OVMF with
+`-device isa-debug-exit,iobase=0xf4,iosize=4` and networking disabled.
+Exit status 33 means the fixture rejected changed PCI state, stopped
+exactly the synthetic binding, verified release, and refused a replay.
+The fixture is not an owner update and is not linked into the usual
+USB image. No physical firmware stop or Wi-Fi connection is claimed.
+
+Reference: [UEFI driver Stop and controller disconnect](https://uefi.org/specs/UEFI/2.11/11_Protocols_UEFI_Driver_Model.html).
