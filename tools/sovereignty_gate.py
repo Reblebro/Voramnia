@@ -163,11 +163,44 @@ def note_witness(m,vm,log,deadline,run,disk,mode,reference=None):
     if mode=='restore' and digest(disk)!=before:raise RuntimeError('reading note changed storage')
     return {'mode':mode,'generation':1,'length':7,'state_sha256':digest(disk)}
 
+def request_witness(m,vm,log,deadline,run,disk):
+    """Real local input; independently verify that only the request sector changes."""
+    before=disk.read_bytes()
+    if len(before)!=2048*512 or before[6*512:7*512]!=bytes(512):
+        raise RuntimeError('request test requires an empty receipt')
+    expected=b'VORARQ01'+hashlib.sha256(before[5*512:5*512+64]).digest()+bytes(472)
+    requested=before[:6*512]+expected+before[7*512:]
+    baseline=log.read_text(errors='replace').count('VORAMNIA: INPUT APPLIED')
+    desktop=run/'request-desktop.ppm';m.call('screendump',filename=str(desktop))
+    def key(k,opened,decision,request):
+        nonlocal baseline
+        m.key(k);baseline+=1
+        s=wait(vm,log,deadline,lambda v:v.count('VORAMNIA: INPUT APPLIED')>=baseline)
+        got=tuple(last_value(s,x) for x in ('SETTINGS OPEN','UPDATE DECISION','UPDATE REQUEST'))
+        if got!=(opened,decision,request):raise RuntimeError('unexpected request state: '+str(got))
+        return s
+    key('f3',1,0,0)
+    if disk.read_bytes()!=before:raise RuntimeError('opening Settings wrote state')
+    s=key('f4',1,3,0)
+    if last_value(s,'OFFLINE STATUS')!=7 or disk.read_bytes()!=before:raise RuntimeError('check changed state or rejected candidate')
+    key('f6',1,3,1)
+    if disk.read_bytes()!=requested:raise RuntimeError('request missing or changed unrelated bytes')
+    approved=run/'request-saved.ppm';m.call('screendump',filename=str(approved));visual_change(desktop,approved)
+    key('f7',1,3,2)
+    if disk.read_bytes()!=before:raise RuntimeError('cancel failed to restore exact state')
+    cancelled=run/'request-cancelled.ppm';m.call('screendump',filename=str(cancelled));visual_change(approved,cancelled)
+    key('f6',1,3,1)
+    if disk.read_bytes()!=requested:raise RuntimeError('fresh request not bound to candidate')
+    key('esc',0,0,1)
+    closed=run/'request-closed.ppm';m.call('screendump',filename=str(closed))
+    if pixels(closed)!=pixels(desktop):raise RuntimeError('request UI did not restore desktop')
+    return {'requested':True,'cancelled':True,'requested_again':True,'only_sector_6_changed':True,'before_sha256':hashlib.sha256(before).hexdigest(),'after_sha256':digest(disk)}
+
 def regular(path):
     if not path.is_file() or path.is_symlink(): raise ValueError('requires a regular nonsymlink file: '+str(path))
     return path.resolve()
 
-def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True,note_mode=None,note_reference=None,offline_status=None):
+def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True,note_mode=None,note_reference=None,offline_status=None,request_mode=False):
     run.mkdir(); log=run/'serial.log'; stderr=run/'qemu.stderr'; deadline=time.monotonic()+a.timeout
     with tempfile.TemporaryDirectory(prefix='vora-') as temp:
         t=pathlib.Path(temp); nv=t/'vars.fd';shutil.copyfile(vars_,nv); sock=t/'qmp.sock'
@@ -200,13 +233,14 @@ def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True,not
                     if got!=expected:raise RuntimeError(f'wrong restored state: {got}')
                     if compare_framebuffer and pixels(run/'before.ppm')!=pixels(run.parent/'boot-1'/'after.ppm'):raise RuntimeError('restored framebuffer differs from committed layout')
                 if note_mode:result['note']=note_witness(m,vm,log,deadline,run,disk,note_mode,note_reference)
+                if request_mode:result['request']=request_witness(m,vm,log,deadline,run,disk)
                 time.sleep(.5);s=log.read_text(errors='replace')
                 if any(x in s for x in BAD) or vm.poll() is not None:raise RuntimeError('late guest failure')
                 m.call('quit');vm.wait(timeout=10)
                 if vm.returncode!=0:raise RuntimeError('nonzero controlled QEMU exit')
                 after=digest(disk);result['after_disk']=after
                 if run.name=='boot-1' and before==after:raise RuntimeError('state media never changed')
-                if run.name!='boot-1' and note_mode!='write' and before!=after:raise RuntimeError('unexpected state media change on read-only restoration')
+                if run.name!='boot-1' and note_mode!='write' and not request_mode and before!=after:raise RuntimeError('unexpected state media change on read-only restoration')
                 result['layout']=expected;result['status']='PASS';return expected
             except Exception as e:
                 result['error']=repr(e);raise
@@ -231,7 +265,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix='vora-mailbox-gate-') as tmp:
             root=pathlib.Path(tmp)/'owner'
             owner_vm.initialize(root,image,initial)
-            offline_mailbox.stage(root,a.offline_payload,(0,0,20))
+            offline_mailbox.stage(root,a.offline_payload,(0,0,21))
             shutil.copyfile(root/'state.img',disk)
     else:state_image(disk)
     receipt={'status':'FAIL','image_sha256':initial,'code_sha256':digest(code),'vars_sha256':digest(vars_),'qemu':subprocess.check_output([q,'--version'],text=True).splitlines()[0],'guest_boots':0}

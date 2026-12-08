@@ -78,9 +78,9 @@ static void settings_draw(const struct desktop*d){
   text(x+20,y+80,"UPDATE POLICY",2,0xbfc4d9);
   text(x+20,y+100,"MANUAL ONLY",2,0x80d9c0);
   #ifdef VORAMNIA_VM_STORAGE
-  text(x+20,y+128,"INSTALLED BUILD: OWNER PREVIEW 19 VM",1,0xe5e8f6);
+  text(x+20,y+128,"INSTALLED BUILD: OWNER PREVIEW 20 VM",1,0xe5e8f6);
 #else
-  text(x+20,y+128,"HARDWARE PREVIEW 19: STORAGE DISABLED",1,0xe5e8f6);
+  text(x+20,y+128,"HARDWARE PREVIEW 20: STORAGE DISABLED",1,0xe5e8f6);
 #endif
   text(x+20,y+144,"AUTOMATIC CHECKS / DOWNLOADS / INSTALLS: OFF",1,0xbfc4d9);
   text(x+20,y+160,"OFFLINE VM PACKAGE CHECK / NO NETWORK SERVICE",1,0xbfc4d9);
@@ -104,7 +104,7 @@ static void settings_draw(const struct desktop*d){
    case OFFLINE_IO_ERROR:result="PACKAGE READ ERROR";break;
    case OFFLINE_INVALID:result="INVALID PACKAGE METADATA";break;
    case OFFLINE_WRONG_ARCH:result="INCOMPATIBLE ARCHITECTURE";break;
-   case OFFLINE_NOT_NEWER:result="PACKAGE NOT NEWER THAN 0.0.19";break;
+   case OFFLINE_NOT_NEWER:result="PACKAGE NOT NEWER THAN 0.0.20";break;
    case OFFLINE_BAD_DIGEST:result="PACKAGE DIGEST MISMATCH";break;
    case OFFLINE_UNAUTHENTICATED:result="DIGEST MATCH / HOST SIGNATURE CHECK REQUIRED";break;
    default:result="NO LOCAL PACKAGE / NETWORK UNAVAILABLE";break;
