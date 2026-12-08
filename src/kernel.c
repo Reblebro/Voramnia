@@ -55,6 +55,9 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  if(disk){uint64_t generation=0;int r=state_note_load(&storage,&d.note,&generation);if(r>=0){d.notes_storage=1;d.notes_status=r?NOTE_SAVED:NOTE_EMPTY;if(r==1){value("VORAMNIA: NOTE RESTORED GENERATION ",generation);value("VORAMNIA: NOTE RESTORED LENGTH ",d.note.length);}}}
 #ifndef VORAMNIA_VM_STORAGE
  log("VORAMNIA: HARDWARE PREVIEW STORAGE DISABLED\r\n");
+#ifdef VORAMNIA_USB_TRIAL
+ log("VORAMNIA: THINKPAD USB TRIAL 2\r\n");
+#endif
 #endif
  d.hardware.valid=1;d.hardware.ram_mib=valid_memory?(unsigned)(mem.free_pages/256>UINT32_MAX?UINT32_MAX:mem.free_pages/256):0;
  d.hardware.paging=own_paging;d.hardware.acpi=b->acpi.rsdp_valid;d.hardware.ps2_advertised=b->acpi.has_8042;d.hardware.mouse_ready=mouse_ok;d.hardware.layout_storage=disk;

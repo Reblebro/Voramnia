@@ -2,6 +2,14 @@
 CC := clang
 LINK := lld-link
 CFLAGS := --target=x86_64-pc-windows-msvc -std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror
+ifeq ($(USB_TRIAL),1)
+ifneq ($(VM_STORAGE),)
+ifneq ($(VM_STORAGE),0)
+$(error USB_TRIAL must not enable VM storage)
+endif
+endif
+CFLAGS += -DVORAMNIA_USB_TRIAL
+endif
 ifeq ($(VM_STORAGE),1)
 CFLAGS += -DVORAMNIA_VM_STORAGE
 endif
@@ -9,7 +17,7 @@ endif
 .PHONY: FORCE
 build/.mode: FORCE
 	mkdir -p build
-	@printf "%s\n" "$(VM_STORAGE)" > build/.mode.new
+	@printf "%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" > build/.mode.new
 	@cmp -s build/.mode.new $@ || cp build/.mode.new $@
 	@rm -f build/.mode.new
 SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
@@ -32,6 +40,7 @@ test: all
 	python3 tests/test_owner_vm.py
 	python3 tests/test_signed_vm_update.py
 	python3 tests/test_thinkpad_inventory.py
+	python3 tests/test_thinkpad_usb.py
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_state.c src/state.c src/desktop.c -o build/test_state
 	./build/test_state
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_notes.c src/state.c src/desktop.c src/input.c src/graphics.c -o build/test_notes
