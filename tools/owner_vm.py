@@ -109,6 +109,9 @@ def workspace(root):
 
 def update(root,source,expected):
     with workspace(root):
+        trust=root/'update-key.der'
+        if trust.exists() or trust.is_symlink():
+            raise ValueError('trusted key enrolled; use signed_vm_update.py apply')
         current,previous=load_record(root)
         verify_image(root,current)
         if current==check_hash(expected):raise ValueError('already selected')

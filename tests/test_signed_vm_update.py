@@ -29,6 +29,7 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(s.enroll,root,public,'0'*64)
     fingerprint=hashlib.sha256(public.read_bytes()).hexdigest()
     s.enroll(root,public,fingerprint);reject(s.enroll,root,public,fingerprint)
+    reject(o.update,root,b,hb)
     wrong=t/'wrong-signature';sign(other,manifest,wrong)
     reject(s.apply,root,b,manifest,wrong)
     modified=t/'modified';modified.write_bytes(b'bad fixture')
@@ -41,6 +42,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert o.load_record(root)==(hb,ha)
     assert (root/'state.img').read_bytes()==before
     o.rollback(root);assert o.load_record(root)==(ha,hb)
+    reject(o.update,root,b,hb)
     assert s.apply(root,b,manifest,sig)==hb
     assert (root/'state.img').read_bytes()==before
 print('PASS: enrolled Ed25519 key, unsigned/wrong-key/tampered image and manifest rejection, explicit signed update, rollback and reapply.')
