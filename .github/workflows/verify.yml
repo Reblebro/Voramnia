@@ -93,7 +93,7 @@ jobs:
       - run: |
           (cd evidence && sha256sum -c SHA256SUMS)
           dpkg-query -W qemu-system-x86 ovmf | tee evidence/firmware-versions.txt
-          python3 tools/sovereignty_gate.py --image evidence/voramnia.img --out guest-evidence
+          python3 tools/sovereignty_gate.py --image evidence/voramnia.img --offline-payload evidence/BOOTX64.EFI --out guest-evidence
           python3 tools/owner_update_gate.py --previous evidence/previous.img --candidate evidence/voramnia.img --out update-evidence
           python3 tools/boot_smoke.py --image evidence/hardware-preview.img --log evidence/hardware-preview-boot.log --require-storage-disabled
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -81,20 +81,24 @@ def wait(vm,log,deadline,predicate):
         time.sleep(.1)
     raise TimeoutError('guest milestone deadline')
 
-def settings_witness(m,vm,log,deadline,run,hardware_page=False):
+def settings_witness(m,vm,log,deadline,run,hardware_page=False,offline_status=None):
     """Prove real Settings interaction without moving icons or writing media."""
     baseline=log.read_text(errors='replace').count('VORAMNIA: INPUT APPLIED')
     prior=run/'before.ppm'; receipts=[]
     # Enum values are part of this revision's desktop/policy test contract.
     # F3 opens Updates, F4 returns unavailable, Tab advances page, Esc closes.
-    actions=[('f3',1,0,0),('f4',1,0,2),('tab',1,1,2),('tab',1,2,2)]
-    if hardware_page:actions.extend([('tab',1,3,2),('esc',0,3,0)])
+    decision=3 if offline_status is not None else 2
+    actions=[('f3',1,0,0),('f4',1,0,decision),('tab',1,1,decision),('tab',1,2,decision)]
+    if hardware_page:actions.extend([('tab',1,3,decision),('esc',0,3,0)])
     else:actions.append(('esc',0,2,0))
     for i,(key,opened,page,decision) in enumerate(actions,1):
         m.key(key)
         s=wait(vm,log,deadline,lambda v:v.count('VORAMNIA: INPUT APPLIED')>=baseline+i)
         actual=tuple(last_value(s,k) for k in ('SETTINGS OPEN','SETTINGS PAGE','UPDATE DECISION'))
         if actual!=(opened,page,decision):raise RuntimeError('wrong Settings state: '+str(actual))
+        if offline_status is not None:
+            actual_offline=last_value(s,'OFFLINE STATUS')
+            if actual_offline!=(0 if i==1 else offline_status):raise RuntimeError('wrong offline inspection status')
         if tuple(last_value(s,k) for k in ('ICON X','ICON Y'))!=(24,56):
             raise RuntimeError('Settings interaction moved an icon')
         if not last_value(s,'REDRAW PIXELS'):raise RuntimeError('missing Settings redraw')
@@ -163,7 +167,7 @@ def regular(path):
     if not path.is_file() or path.is_symlink(): raise ValueError('requires a regular nonsymlink file: '+str(path))
     return path.resolve()
 
-def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True,note_mode=None,note_reference=None):
+def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True,note_mode=None,note_reference=None,offline_status=None):
     run.mkdir(); log=run/'serial.log'; stderr=run/'qemu.stderr'; deadline=time.monotonic()+a.timeout
     with tempfile.TemporaryDirectory(prefix='vora-') as temp:
         t=pathlib.Path(temp); nv=t/'vars.fd';shutil.copyfile(vars_,nv); sock=t/'qmp.sock'
@@ -180,7 +184,7 @@ def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True,not
                 m.call('screendump',filename=str(run/'before.ppm'));pixels(run/'before.ppm')
                 if expected is None:
                     # Desktop default icon 0 is (24,56) on every supported viewport.
-                    result['settings']=settings_witness(m,vm,log,deadline,run,hardware_page=note_mode is not None)
+                    result['settings']=settings_witness(m,vm,log,deadline,run,hardware_page=note_mode is not None,offline_status=offline_status)
                     if digest(disk)!=before:raise RuntimeError('Settings unexpectedly wrote state media')
                     baseline=log.read_text(errors='replace').count('VORAMNIA: INPUT APPLIED')
                     for i,key in enumerate(['right','down','right']):
@@ -215,17 +219,25 @@ def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True,not
                 result['exit_code']=vm.returncode; (run/'receipt.json').write_text(json.dumps(result,indent=2))
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--image',type=pathlib.Path,default=pathlib.Path('build/voramnia.img'));p.add_argument('--code',type=pathlib.Path,default=pathlib.Path('/usr/share/OVMF/OVMF_CODE_4M.fd'));p.add_argument('--vars',type=pathlib.Path,default=pathlib.Path('/usr/share/OVMF/OVMF_VARS_4M.fd'));p.add_argument('--out',type=pathlib.Path,default=pathlib.Path('build/sovereignty-evidence'));p.add_argument('--memory',type=int,default=512);p.add_argument('--timeout',type=int,default=90);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--image',type=pathlib.Path,default=pathlib.Path('build/voramnia.img'));p.add_argument('--code',type=pathlib.Path,default=pathlib.Path('/usr/share/OVMF/OVMF_CODE_4M.fd'));p.add_argument('--vars',type=pathlib.Path,default=pathlib.Path('/usr/share/OVMF/OVMF_VARS_4M.fd'));p.add_argument('--out',type=pathlib.Path,default=pathlib.Path('build/sovereignty-evidence'));p.add_argument('--offline-payload',type=pathlib.Path);p.add_argument('--memory',type=int,default=512);p.add_argument('--timeout',type=int,default=90);a=p.parse_args()
     q=shutil.which('qemu-system-x86_64');a.out=a.out.resolve();a.out.mkdir(parents=True,exist_ok=False)
     if not q or not a.code.is_file() or not a.vars.is_file():
         (a.out/'gate.json').write_text(json.dumps({'status':'BLOCKED','reason':'QEMU or matching OVMF missing','guest_boots':0},indent=2));raise SystemExit('BLOCKED: missing QEMU/OVMF')
     image,code,vars_=map(regular,(a.image,a.code,a.vars));
     if not (128<=a.memory<=4096 and 10<=a.timeout<=240):raise ValueError('invalid bounded VM configuration')
-    disk=a.out/'state.img';state_image(disk);initial=digest(image);expected=None;count=0
+    disk=a.out/'state.img';initial=digest(image);expected=None;count=0
+    if a.offline_payload:
+        import owner_vm,offline_mailbox
+        with tempfile.TemporaryDirectory(prefix='vora-mailbox-gate-') as tmp:
+            root=pathlib.Path(tmp)/'owner'
+            owner_vm.initialize(root,image,initial)
+            offline_mailbox.stage(root,a.offline_payload,(0,0,17))
+            shutil.copyfile(root/'state.img',disk)
+    else:state_image(disk)
     receipt={'status':'FAIL','image_sha256':initial,'code_sha256':digest(code),'vars_sha256':digest(vars_),'qemu':subprocess.check_output([q,'--version'],text=True).splitlines()[0],'guest_boots':0}
     try:
         for i in range(1,4):
-            expected=run_boot(a,q,image,code,vars_,disk,a.out/f'boot-{i}',expected,note_mode='write' if i==1 else 'restore',note_reference=None if i==1 else a.out/'boot-1'/'notes-saved.ppm');count+=1
+            expected=run_boot(a,q,image,code,vars_,disk,a.out/f'boot-{i}',expected,note_mode='write' if i==1 else 'restore',note_reference=None if i==1 else a.out/'boot-1'/'notes-saved.ppm',offline_status=7 if a.offline_payload else None);count+=1
             if digest(image)!=initial:raise RuntimeError('system image was mutated')
         receipt['status']='PASS';receipt['layout']=expected
     except Exception as e:receipt['error']=repr(e);raise
