@@ -81,6 +81,29 @@ def wait(vm,log,deadline,predicate):
         time.sleep(.1)
     raise TimeoutError('guest milestone deadline')
 
+def settings_witness(m,vm,log,deadline,run):
+    """Prove real Settings interaction without moving icons or writing media."""
+    baseline=log.read_text(errors='replace').count('VORAMNIA: INPUT APPLIED')
+    prior=run/'before.ppm'; receipts=[]
+    # Enum values are part of this revision's desktop/policy test contract.
+    # F3 opens Updates, F4 returns unavailable, Tab advances page, Esc closes.
+    for i,(key,opened,page,decision) in enumerate([
+            ('f3',1,0,0),('f4',1,0,2),('tab',1,1,2),
+            ('tab',1,2,2),('esc',0,2,0)],1):
+        m.key(key)
+        s=wait(vm,log,deadline,lambda v:v.count('VORAMNIA: INPUT APPLIED')>=baseline+i)
+        actual=tuple(last_value(s,k) for k in ('SETTINGS OPEN','SETTINGS PAGE','UPDATE DECISION'))
+        if actual!=(opened,page,decision):raise RuntimeError('wrong Settings state: '+str(actual))
+        if tuple(last_value(s,k) for k in ('ICON X','ICON Y'))!=(24,56):
+            raise RuntimeError('Settings interaction moved an icon')
+        if not last_value(s,'REDRAW PIXELS'):raise RuntimeError('missing Settings redraw')
+        shot=run/f'settings-{i}.ppm';m.call('screendump',filename=str(shot))
+        changed=visual_change(prior,shot)
+        receipts.append({'key':key,'settings_open':opened,'page':page,'update_decision':decision,'changed_pixels':changed})
+        prior=shot
+    if pixels(prior)!=pixels(run/'before.ppm'):raise RuntimeError('closing Settings did not restore desktop')
+    return receipts
+
 def regular(path):
     if not path.is_file() or path.is_symlink(): raise ValueError('requires a regular nonsymlink file: '+str(path))
     return path.resolve()
@@ -102,8 +125,11 @@ def run_boot(a,q,image,code,vars_,disk,run,expected):
                 m.call('screendump',filename=str(run/'before.ppm'));pixels(run/'before.ppm')
                 if expected is None:
                     # Desktop default icon 0 is (24,56) on every supported viewport.
+                    result['settings']=settings_witness(m,vm,log,deadline,run)
+                    if digest(disk)!=before:raise RuntimeError('Settings unexpectedly wrote state media')
+                    baseline=log.read_text(errors='replace').count('VORAMNIA: INPUT APPLIED')
                     for i,key in enumerate(['right','down','right']):
-                        m.key(key);s=wait(vm,log,deadline,lambda v:v.count('VORAMNIA: INPUT APPLIED')>=i+1)
+                        m.key(key);s=wait(vm,log,deadline,lambda v:v.count('VORAMNIA: INPUT APPLIED')>=baseline+i+1)
                     xy=(last_value(s,'ICON X'),last_value(s,'ICON Y'))
                     if xy!=(26,57) or last_value(s,'REDRAW PIXELS')==0:raise RuntimeError('unexpected real input coordinates/redraw')
                     m.call('screendump',filename=str(run/'after.ppm'));result['changed_pixels']=visual_change(run/'before.ppm',run/'after.ppm')

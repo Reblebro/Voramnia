@@ -2,7 +2,7 @@
 
 An original x86-64 UEFI operating system and future home of Naroth.
 
-Experimental source. Build: `make test`. Disposable VM storage variant: `make VM_STORAGE=1 test`. Guest gate: `python3 tools/sovereignty_gate.py` with QEMU and matching OVMF firmware. Do not install onto a physical device. Guest execution and persistence are not verified yet.
+Experimental source. Build: `make test`. Disposable VM storage variant: `make VM_STORAGE=1 test`. Guest gate: `python3 tools/sovereignty_gate.py` with QEMU and matching OVMF firmware. Do not install onto a physical device. QEMU guest boot and desktop layout persistence have passed hosted acceptance; physical hardware, general application execution and networking remain unverified or unavailable.
 
 ### Desktop integration candidate
 
@@ -31,3 +31,7 @@ The integrated check button now goes through `update_gate`, a pure policy decisi
 ### Update manifest and artifact integrity
 
 VORAUP01 is a fixed 64-byte experimental unsigned metadata format: 8 magic bytes, little-endian 16-bit architecture (1 x86-64, 2 ARM64), 16 reserved zero bits, three little-endian 32-bit version components, a little-endian 64-bit artifact length, and 32 SHA-256 digest bytes. The initial in-memory profile limits artifacts to 512 MiB. Parsing, version ordering, target matching and SHA-256 comparison are independent of permission to update. This format is NOT a signed envelope, and a matching digest cannot authenticate an attacker-controlled manifest. No update policy evidence is set by these helpers; trusted signature verification, file/network services and privileged transactional installation remain prerequisites. ARM64 metadata recognition is not ARM64 OS support. The new tests include three standard SHA-256 vectors and malformed manifest/changed artifact cases. No changes outside the independent Lilly review branch.
+
+### Disposable graphical preview and Settings guest acceptance
+
+The prior checkpoint bbf99341e288 passed build and boot workflow [48127159804](https://github.com/Reblebro/Voramnia/actions/runs/48127159804), which offers a temporary candidate image artifact (GitHub sign-in may be required). No official release is published. `python3 tools/try_voramnia.py --image /path/to/voramnia.img` opens a graphical QEMU/OVMF preview using a temporary copy of the boot image, isolated firmware variables and disposable state disk, with no guest network or host folder sharing. Requires QEMU GTK display support and matching OVMF firmware. Closing the preview discards layout changes. Never pass physical disk devices. The graphical launch command is host-tested but not yet manually exercised on a ThinkPad. The expanded three-boot gate now tests real F3/F4/Tab/Esc Settings input with serial state receipts, distinct screenshots, exact desktop restoration and no state media changes before the explicit layout save. This does not prove a working online updater. All work remains separate from John's unpublished checkpoint.
