@@ -7,3 +7,7 @@ Experimental source. Build: `make test`. Disposable VM storage variant: `make VM
 ### Desktop integration candidate
 
 Settings opens inside the desktop via the top bar or F3. Esc closes it; F4 requests an update check while Settings is open. The manual-only policy is displayed and no automatic or network updater is present. A check reports that networking is unavailable; no download, install, rollback, or version lookup is simulated. The original deterministic dark starfield is rendered with clipped updates. Linux ELF and Windows PE application compatibility are not implemented by this change. This branch is based on the hosted Sovereignty checkpoint, not the newer unpublished user-execution work; reconcile before merging. Guest boot verification is required.
+
+### Desktop and compatibility follow-up
+
+Settings now has Updates, Desktop and Applications tabs (Tab or click). Desktop allows changing the existing exact keyboard movement step, which F2 can persist using the existing VM-storage layout record. The Applications page reports implementation status, not installed apps. `app_identify_header` recognizes a restricted x86-64 ELF64 or PE32+ header profile; it does not validate full executable images, map segments, resolve dependencies or run anything. There is no file import path. No external runtime or kernel has been introduced. The prior desktop candidate passed hosted build and boot workflow 48117497553; this follow-up requires its own verification.

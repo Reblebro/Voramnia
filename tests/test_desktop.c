@@ -19,6 +19,12 @@ static void settings_test(void){
  desktop_action(&d,CHECK_UPDATES);assert(!d.update_check_requested);
  o=d;desktop_mouse(&d,w-20-d.mx,12-d.my,1);assert(d.settings_open);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
  desktop_mouse(&d,0,0,0);o=d;desktop_mouse(&d,(w-SETTINGS_W)/2+30-d.mx,(h-SETTINGS_H)/2+SETTINGS_CHECK_Y+8-d.my,1);assert(d.update_check_requested);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
+ o=d;desktop_action(&d,NEXT);assert(d.settings_page==SETTINGS_DESKTOP);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
+ o=d;desktop_action(&d,STEP);assert(d.step==16);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
+ o=d;desktop_action(&d,NEXT);assert(d.settings_page==SETTINGS_APPS);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
+ desktop_action(&d,STEP);assert(d.step==16);
+ desktop_mouse(&d,0,0,0);o=d;desktop_mouse(&d,(w-SETTINGS_W)/2+SETTINGS_TAB_X+8-d.mx,(h-SETTINGS_H)/2+SETTINGS_TAB_Y+8-d.my,1);assert(d.settings_page==SETTINGS_UPDATES);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
+ o=d;desktop_action(&d,CLOSE_SETTINGS);assert(d.step==16&&!d.settings_open);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
  free(p);free(q);puts("PASS: integrated settings, manual check unavailable state, modal input and incremental framebuffer equivalence.");
 }
 int main(void){settings_test();int sizes[][2]={{640,480},{800,600},{1024,768},{1920,1080},{2560,1440}};for(unsigned i=0;i<sizeof sizes/sizeof*sizes;i++)check_layout(sizes[i][0],sizes[i][1]);for(int f=0;f<3;f++)render(640,480,f,0);render(1024,768,1,1);puts("PASS: five resolutions; exact placement, 1/16 pixel steps, selection, reset, clipping; RGB/BGR/masks and padded stride; renderer preview.");}
