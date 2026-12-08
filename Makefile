@@ -22,7 +22,7 @@ build/.mode: FORCE
 	@rm -f build/.mode.new
 SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
 ifeq ($(USB_TRIAL),1)
-SOURCES += usb_trial_menu
+SOURCES += usb_trial_menu report_qr
 endif
 OBJECTS := $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
@@ -45,6 +45,9 @@ test: all
 	python3 tests/test_thinkpad_inventory.py
 	python3 tests/test_thinkpad_usb.py
 	python3 tests/test_thinkpad_trial4.py
+	python3 tests/test_thinkpad_input_report.py
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_report_qr.c src/report_qr.c -o build/test_report_qr
+	./build/test_report_qr > build/test_report_qr.pgm
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_state.c src/state.c src/desktop.c -o build/test_state
 	./build/test_state
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_notes.c src/state.c src/desktop.c src/input.c src/graphics.c -o build/test_notes

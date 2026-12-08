@@ -36,36 +36,37 @@ def locate_trial_usb():
     return matches[0]
 
 
-def run(kit, status_only, ask=input, tell=print):
+def run(kit, status_only, ask=input, tell=print, *, prior=3, target=4,
+        key_hash=KEY_HASH, efi_hash=EFI_HASH):
     mount = locate_trial_usb()
     version = usb.manage(mount, "status")
     tell(f"Voramnia USB: {mount} | active Trial {version}")
-    if status_only or version == 4:
+    if status_only or version == target:
         return
-    if version != 3:
-        raise ValueError("This guided installer expects Trial 3. No update was applied.")
+    if version != prior:
+        raise ValueError(f"This guided installer expects Trial {prior}. No update was applied.")
 
-    public = kit / "TRIAL-4-KEY.DER"
-    update = kit / "04-update"
+    public = kit / f"TRIAL-{target}-KEY.DER"
+    update = kit / f"{target:02d}-update"
     trusted = usb.key(public)
-    if usb.digest(trusted) != KEY_HASH:
-        raise ValueError("Wrong Trial 4 signing key")
+    if usb.digest(trusted) != key_hash:
+        raise ValueError(f"Wrong Trial {target} signing key")
     package = usb.bundle(update, trusted)
-    if package[:2] != (4, EFI_HASH):
-        raise ValueError("Wrong Trial 4 package")
+    if package[:2] != (target, efi_hash):
+        raise ValueError(f"Wrong Trial {target} package")
     if ask("Type UPDATE to replace only the Voramnia boot file on that USB: ") != "UPDATE":
         tell("Canceled. No update was applied.")
         return
 
-    if locate_trial_usb() != mount or usb.manage(mount, "status") != 3:
+    if locate_trial_usb() != mount or usb.manage(mount, "status") != prior:
         raise ValueError("The mounted trial USB changed. No update was applied.")
-    installed = usb.manage(mount, "apply-pinned", update, public, KEY_HASH, EFI_HASH)
-    if installed != 4 or usb.manage(mount, "status") != 4:
-        raise ValueError("Trial 4 could not be confirmed; do not reboot into the USB yet.")
-    tell("Trial 4 verified on the USB. Safely eject it, reconnect it, and use F12 on restart.")
+    installed = usb.manage(mount, "apply-pinned", update, public, key_hash, efi_hash)
+    if installed != target or usb.manage(mount, "status") != target:
+        raise ValueError(f"Trial {target} could not be confirmed; do not reboot into the USB yet.")
+    tell(f"Trial {target} verified on the USB. Safely eject it, reconnect it, and use F12 on restart.")
 
 
-def main():
+def main(**update):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--status", action="store_true", help="Show the installed trial without applying an update")
     args = parser.parse_args()
@@ -74,7 +75,7 @@ def main():
             raise ValueError("Run this from your normal Pop!_OS account, without sudo")
         if not args.status and not sys.stdin.isatty():
             raise ValueError("Use an interactive terminal so you can confirm the USB")
-        run(Path(__file__).resolve().parent, args.status)
+        run(Path(__file__).resolve().parent, args.status, **update)
     except (OSError, ValueError, subprocess.SubprocessError, KeyError, EOFError) as err:
         parser.exit(1, f"Voramnia USB: {err}\n")
 

@@ -18,7 +18,7 @@ typedef status (*locate_fn)(struct guid*,void*,void**);
 typedef status (*map_fn)(size_t*,void*,size_t*,size_t*,uint32_t*);
 typedef status (*exit_fn)(handle,size_t);
 typedef status (*watchdog_fn)(size_t,uint64_t,size_t,uint16_t*);
-struct boot_info {uint64_t framebuffer,framebuffer_size;uint32_t width,height,stride,format,red,green,blue;const void* memory_map;size_t map_size,descriptor_size;uint32_t descriptor_version;struct acpi_info acpi;};
+struct boot_info {uint64_t framebuffer,framebuffer_size;uint32_t width,height,stride,format,red,green,blue;const void* memory_map;size_t map_size,descriptor_size;uint32_t descriptor_version;struct acpi_info acpi;unsigned firmware_keyboard,firmware_pointer;};
 _Static_assert(offsetof(struct system_table,boot)==96,"UEFI system table ABI");
 _Static_assert(offsetof(struct boot_services,fn)==24,"UEFI boot services ABI");
 _Static_assert(offsetof(struct gop_mode,base)==24,"UEFI GOP ABI");

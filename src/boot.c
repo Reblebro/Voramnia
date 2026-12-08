@@ -13,7 +13,7 @@ static const unsigned char* resolve(void*ctx,uint64_t a,size_t n){const struct b
 static int mask_ok(uint32_t m){if(!m)return 0;while(!(m&1))m>>=1;while(m&1)m>>=1;return m==0;}
 status efi_main(handle image,struct system_table*s){
 #ifdef VORAMNIA_USB_TRIAL
- if (!usb_trial_menu(s)) return 0x8000000000000015ULL; /* EFI_ABORTED */
+ if (!usb_trial_menu(s,&info.firmware_keyboard,&info.firmware_pointer)) return 0x8000000000000015ULL; /* EFI_ABORTED */
 #endif
  struct boot_services*b=s->boot; struct gop*g=0; status r=((locate_fn)b->fn[37])(&gop_id,0,(void**)&g);
  if(EFI_ERROR(r)||!g||!g->mode||!g->mode->info){message(s,L"Voramnia: GOP unavailable.\r\n");return EFI_ERROR(r)?r:EFI_INVALID_PARAMETER;}

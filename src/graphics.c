@@ -1,4 +1,7 @@
 #include "graphics.h"
+#ifdef VORAMNIA_USB_TRIAL
+#include "report_qr.h"
+#endif
 /* Original 5x7 uppercase glyphs, one 5-bit row per byte. */
 static const uint8_t letters[36][7]={
 {14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{14,17,16,16,16,17,14},{30,17,17,17,17,17,30},{31,16,16,30,16,16,31},{31,16,16,30,16,16,16},{14,17,16,23,17,17,15},{17,17,17,31,17,17,17},{14,4,4,4,4,4,14},{7,2,2,2,18,18,12},{17,18,20,24,20,18,17},{16,16,16,16,16,16,31},{17,27,21,21,17,17,17},{17,25,21,19,17,17,17},{14,17,17,17,17,17,14},{30,17,17,30,16,16,16},{14,17,17,17,21,18,13},{30,17,17,30,20,18,17},{15,16,16,14,1,1,30},{31,4,4,4,4,4,4},{17,17,17,17,17,17,14},{17,17,17,17,17,10,4},{17,17,17,21,21,21,10},{17,17,10,4,10,17,17},{17,17,10,4,4,4,4},{31,1,2,4,8,16,31},
@@ -78,7 +81,7 @@ static void settings_draw(const struct desktop*d){
   text(x+20,y+80,"UPDATE POLICY",2,0xbfc4d9);
   text(x+20,y+100,"MANUAL ONLY",2,0x80d9c0);
 #ifdef VORAMNIA_USB_TRIAL
-  text(x+20,y+128,"INSTALLED BUILD: THINKPAD USB TRIAL 4",1,0xe5e8f6);
+  text(x+20,y+128,"INSTALLED BUILD: THINKPAD USB TRIAL 5",1,0xe5e8f6);
   text(x+20,y+148,"THIS TRIAL DOES NOT WRITE TO DISKS",1,0xbfc4d9);
   text(x+20,y+167,"APPLY SIGNED USB PACKAGES FROM POP OS",1,0xbfc4d9);
   text(x+20,y+186,"NO NETWORK OR IN-OS INSTALLER",1,0xbfc4d9);
@@ -140,8 +143,50 @@ static void notes_draw(const struct desktop*d){
  text(x+12,y+272,status,2,0xbfc4d9);
 }
 #ifdef VORAMNIA_USB_TRIAL
-#define WORKSPACE_TITLE "VORAMNIA USB TRIAL 4"
+#define WORKSPACE_TITLE "VORAMNIA USB TRIAL 5"
 static unsigned trial_status;
+static struct report_qr trial_qr;
+static unsigned trial_qr_ready;
+enum { REPORT_W=422, REPORT_H=350, REPORT_SCALE=5, REPORT_BOX=(REPORT_QR_SIDE+8)*REPORT_SCALE };
+static int report_x(const struct desktop*d){return (d->w-REPORT_W+140)/2;}
+static int report_y(const struct desktop*d){return (d->h-REPORT_H)/2;}
+static void report_update(const struct desktop*d){
+ char report[]="VORA5 RSDP=0 FADT=0 PS2=0 EFIKEY=0 EFIPTR=0 KEY=0 MOUSE=0 USB=0 NET=0";
+ unsigned fields[]={fb->acpi.rsdp_valid,fb->acpi.fadt_valid,!!(trial_status&TRIAL_8042),
+  fb->firmware_keyboard,fb->firmware_pointer,!!(trial_status&TRIAL_KEY),!!(trial_status&TRIAL_MOUSE),
+  !!d->hardware.usb,!!d->hardware.network};
+ unsigned j=0;
+ for(unsigned i=0;i+1<sizeof(report);i++)if(report[i]=='='&&j<sizeof(fields)/sizeof(fields[0])){
+  report[i+1]=(char)('0'+fields[j]);j++;
+ }
+ trial_qr_ready=report_qr_encode(&trial_qr,report,sizeof(report)-1);
+}
+static void report_draw(const struct desktop*d){
+ int x=report_x(d),y=report_y(d);
+ if(!trial_qr_ready||d->settings_open||d->notes_open||
+    x>=cx1||y>=cy1||x+REPORT_W<=cx0||y+REPORT_H<=cy0)return;
+ rect(x,y,REPORT_W,REPORT_H,0x12182a);
+ rect(x,y,REPORT_W,2,0x6476b7);
+ text(x+18,y+16,"TRIAL 5 BOOT REPORT",2,0xe8e5ff);
+ text(x+18,y+43,"SCAN THE QR OR SEND A PHOTO OF THIS PANEL",1,0xbfc4d9);
+ int qx=x+18,qy=y+66;
+ rect(qx,qy,REPORT_BOX,REPORT_BOX,0xffffff);
+ for(int r=0;r<REPORT_QR_SIDE;r++)for(int c=0;c<REPORT_QR_SIDE;c++)
+  if(trial_qr.cells[r][c]&1)rect(qx+(c+4)*REPORT_SCALE,qy+(r+4)*REPORT_SCALE,REPORT_SCALE,REPORT_SCALE,0);
+ int tx=x+239;
+ text(tx,y+77,fb->acpi.rsdp_valid?"ACPI ROOT OK":"ACPI ROOT MISSING",1,0xe5e8f6);
+ text(tx,y+96,fb->acpi.fadt_valid?"ACPI FADT OK":"ACPI FADT UNREADABLE",1,0xe5e8f6);
+ text(tx,y+115,trial_status&TRIAL_8042?"PS2 ADVERTISED":fb->acpi.fadt_valid?"PS2 NOT ADVERTISED":"PS2 UNKNOWN",1,0xe5e8f6);
+ const char*keys[]={"EFI KEYBOARD NOT EXPOSED","EFI KEYBOARD EXPOSED","EFI KEYBOARD TEST PASSED","EFI KEYBOARD NO TEST KEY"};
+ text(tx,y+134,keys[fb->firmware_keyboard<=3?fb->firmware_keyboard:0],1,0xe5e8f6);
+ text(tx,y+153,fb->firmware_pointer?"EFI POINTER EXPOSED":"EFI POINTER NOT EXPOSED",1,0xe5e8f6);
+ text(tx,y+172,trial_status&TRIAL_KEY?"NATIVE KEY ACCEPTED":"NATIVE KEY WAITING",1,0xe5e8f6);
+ text(tx,y+191,trial_status&TRIAL_MOUSE?"NATIVE POINTER MOVED":"NATIVE POINTER WAITING",1,0xe5e8f6);
+ text(tx,y+210,d->hardware.usb?"USB CONTROLLER SEEN":"NO USB CONTROLLER SEEN",1,0xe5e8f6);
+ text(tx,y+229,d->hardware.network?"NET CONTROLLER SEEN":"NO NET CONTROLLER SEEN",1,0xe5e8f6);
+ text(x+18,y+288,"RUN LIGHT ABOVE SHOWS THE LOOP IS ALIVE",1,0xbfc4d9);
+ text(x+18,y+309,"NO NETWORK SEND / NO KEYS OR PERSONAL DATA IN QR",1,0xbfc4d9);
+}
 static void trial_badge(void){
  unsigned s=trial_status;
  rect(272,7,138,26,0x1b2438);
@@ -158,14 +203,32 @@ static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(
 #ifdef VORAMNIA_USB_TRIAL
  trial_badge();
 #endif
- rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W,4,NOTES_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W+8,12,"NOTES",2,0xe5e8f6);for(int i=0;i<ICON_COUNT;i++)if(i!=d->selected)icon_draw(d,i);icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);if(d->settings_open)settings_draw(d);if(d->notes_open)notes_draw(d);if(d->mouse_visible){for(int j=0;j<15;j++){int n=j<10?j/2+2:2;rect(d->mx,d->my+j,n,1,0x101525);if(n>2)rect(d->mx+1,d->my+j,n-2,1,0xffffff);}}}
+ rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W,4,NOTES_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W+8,12,"NOTES",2,0xe5e8f6);for(int i=0;i<ICON_COUNT;i++)if(i!=d->selected)icon_draw(d,i);icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);
+#ifdef VORAMNIA_USB_TRIAL
+ report_draw(d);
+#endif
+ if(d->settings_open)settings_draw(d);
+ if(d->notes_open)notes_draw(d);
+ if(d->mouse_visible){for(int j=0;j<15;j++){int n=j<10?j/2+2:2;rect(d->mx,d->my+j,n,1,0x101525);if(n>2)rect(d->mx+1,d->my+j,n-2,1,0xffffff);}}}
 static void region(const struct desktop*d,int x,int y,int w,int h){cx0=x<0?0:x;cy0=y<0?0:y;cx1=x+w>d->w?d->w:x+w;cy1=y+h>d->h?d->h:y+h;if(cx0<cx1&&cy0<cy1)scene(d);}
 #ifdef VORAMNIA_USB_TRIAL
 void draw_trial_status(const struct boot_info*b,const struct desktop*d,unsigned status){
  if(trial_status==status)return;
+ unsigned changed=(trial_status^status)&~TRIAL_PULSE;
  trial_status=status;fb=b;
  region(d,272,7,138,26);
+ if(changed){
+  report_update(d);
+  region(d,report_x(d),report_y(d),REPORT_W,REPORT_H);
+ }
 }
 #endif
 void draw_desktop(const struct boot_info*b,const struct desktop*d){fb=b;writes=0;region(d,0,0,d->w,d->h);}
-void redraw_desktop(const struct boot_info*b,const struct desktop*old,const struct desktop*d){if(old->w!=d->w||old->h!=d->h){draw_desktop(b,d);return;}fb=b;writes=0;if(old->notes_open!=d->notes_open||(d->notes_open&&(old->note.length!=d->note.length||old->notes_status!=d->notes_status)))region(d,(d->w-NOTES_W)/2,(d->h-NOTES_H)/2,NOTES_W,NOTES_H);if(old->settings_open!=d->settings_open||(d->settings_open&&(old->settings_page!=d->settings_page||old->update_check_result!=d->update_check_result||old->offline.status!=d->offline.status||old->offline.version.major!=d->offline.version.major||old->offline.version.minor!=d->offline.version.minor||old->offline.version.patch!=d->offline.version.patch||old->step!=d->step)))region(d,(d->w-SETTINGS_W)/2,(d->h-SETTINGS_H)/2,SETTINGS_W,SETTINGS_H);for(int i=0;i<ICON_COUNT;i++){int moved=old->icons[i].x!=d->icons[i].x||old->icons[i].y!=d->icons[i].y;int sel=(i==old->selected)!=(i==d->selected);if(moved||sel){region(d,old->icons[i].x,old->icons[i].y,ICON_W,ICON_H);if(moved)region(d,d->icons[i].x,d->icons[i].y,ICON_W,ICON_H);}}if(old->selected!=d->selected||old->step!=d->step||old->icons[old->selected].x!=d->icons[d->selected].x||old->icons[old->selected].y!=d->icons[d->selected].y)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);if(old->mouse_visible!=d->mouse_visible||old->mx!=d->mx||old->my!=d->my){if(old->mouse_visible)region(d,old->mx,old->my,8,15);if(d->mouse_visible)region(d,d->mx,d->my,8,15);}}
+void redraw_desktop(const struct boot_info*b,const struct desktop*old,const struct desktop*d){if(old->w!=d->w||old->h!=d->h){draw_desktop(b,d);return;}fb=b;writes=0;
+#ifdef VORAMNIA_USB_TRIAL
+ if(old->notes_open!=d->notes_open||old->settings_open!=d->settings_open)
+  region(d,report_x(d),report_y(d),REPORT_W,REPORT_H);
+#endif
+ if(old->notes_open!=d->notes_open||(d->notes_open&&(old->note.length!=d->note.length||old->notes_status!=d->notes_status)))region(d,(d->w-NOTES_W)/2,(d->h-NOTES_H)/2,NOTES_W,NOTES_H);
+ if(old->settings_open!=d->settings_open||(d->settings_open&&(old->settings_page!=d->settings_page||old->update_check_result!=d->update_check_result||old->offline.status!=d->offline.status||old->offline.version.major!=d->offline.version.major||old->offline.version.minor!=d->offline.version.minor||old->offline.version.patch!=d->offline.version.patch||old->step!=d->step)))region(d,(d->w-SETTINGS_W)/2,(d->h-SETTINGS_H)/2,SETTINGS_W,SETTINGS_H);
+ for(int i=0;i<ICON_COUNT;i++){int moved=old->icons[i].x!=d->icons[i].x||old->icons[i].y!=d->icons[i].y;int sel=(i==old->selected)!=(i==d->selected);if(moved||sel){region(d,old->icons[i].x,old->icons[i].y,ICON_W,ICON_H);if(moved)region(d,d->icons[i].x,d->icons[i].y,ICON_W,ICON_H);}}if(old->selected!=d->selected||old->step!=d->step||old->icons[old->selected].x!=d->icons[d->selected].x||old->icons[old->selected].y!=d->icons[d->selected].y)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);if(old->mouse_visible!=d->mouse_visible||old->mx!=d->mx||old->my!=d->my){if(old->mouse_visible)region(d,old->mx,old->my,8,15);if(d->mouse_visible)region(d,d->mx,d->my,8,15);}}

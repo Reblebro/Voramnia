@@ -142,3 +142,48 @@ typed keys, execute arbitrary chat commands, or touch Pop!_OS storage.
 Pop!_OS can host an initial companion only while it is running. A live
 phone connection during a native Voramnia boot still needs a supported
 network driver or a separate connected device.
+
+## Trial 5: take a boot report from the phone
+
+The owner saw Trial 4's RUN light blink on the actual ThinkPad, with PS2
+NO, KEY WAIT and MOUSE WAIT. The kernel loop is alive. The current
+kernel did not enable its PS/2 driver; the banner alone did not say
+whether the ACPI table was valid, or what bus the built-in inputs use.
+
+Trial 5 automatically draws a large diagnostic panel with readable text
+and a QR code on every hardware USB boot. A phone photo works even when
+the keyboard and touchpad do not respond. The QR is plain text; it does
+not contain a destination or transmit anything. It reports:
+
+- RSDP and FADT: whether Voramnia validated the ACPI root pointer and a
+  FADT large/recent enough to provide IA-PC boot flags.
+- PS2: whether Voramnia allowed the standard 8042 path. PS2=0 with FADT=0
+  means unknown, not proof that the hardware lacks the controller.
+- EFIKEY: 0 unavailable, 1 interface present and untested, 2 firmware
+  keyboard test passed, 3 no test key received. EFI pointer presence is
+  separate from actual movement.
+- KEY/MOUSE: native keyboard action or pointer motion witnessed in this
+  boot. No key values, screen contents, serial numbers, or addresses.
+- USB/NET: device classes observed, not driver availability or connectivity.
+
+The standard-library-only `thinkpad_input_report.py` can be run in
+Pop!_OS before applying the update. It reads built-in input device bus
+and known driver names from sysfs without sudo, without changing the
+machine and without uploading. It doesn't report raw input events,
+device names/paths, or Bluetooth and external USB devices.
+
+In QEMU an existing Trial 4 volume upgraded to Trial 5 on the same USB
+image and restored Trial 1 successfully. The code and screenshot checks
+used an independent decoder to validate the panel with/without 8042 plus
+the before/after native input results. Decode again using
+`python3 tools/verify_thinkpad_report.py <QEMU-evidence-directory>`
+with the optional test-only Pillow and zxing-cpp modules. The hardware
+build does not include or require those modules.
+
+The in-place signed update still runs in Pop!_OS via the Trial 5 kit
+(`python3 thinkpad_trial5.py`) and waits for explicit confirmation.
+Neither the panel nor the inventory sends a live log over the network.
+Native logging to a paired phone is a later step after identifying and
+supporting a network path. Do not remove Pop!_OS or move to installation
+on another computer before hardware input, persistent data, and
+verified owner-approved update/recovery all work on the ThinkPad.

@@ -66,26 +66,29 @@ static int pointer_present(struct system_table *s) {
     return !EFI_ERROR(locate(&absolute, 0, &protocol)) && protocol;
 }
 
-int usb_trial_menu(struct system_table *s) {
+int usb_trial_menu(struct system_table *s,unsigned *keyboard,unsigned *pointer) {
     struct text_in *in = s->conin;
+    *keyboard = in&&in->read&&in->wait_for_key ? 1 : 0;
+    *pointer = pointer_present(s);
     if (!s->conout || !s->conout->output || !in || !in->read || !in->wait_for_key)
         return 1; /* A missing console is not permission to prevent boot. */
     struct boot_services *b = s->boot;
     if (!b->fn[BS_CREATE_EVENT] || !b->fn[BS_SET_TIMER] ||
         !b->fn[BS_WAIT_FOR_EVENT] || !b->fn[BS_CLOSE_EVENT]) return 1;
-    say(s, L"\r\nVoramnia USB Trial 4 - no disk writes\r\n");
+    say(s, L"\r\nVoramnia USB Trial 5 - no disk writes\r\n");
     say(s, L"ENTER: boot  D: input diagnostics  ESC: exit to firmware\r\n");
     say(s, L"Starting in 6 seconds if no key is pressed.\r\n");
     enum choice choice = read_choice(s, in, 6, BOOT_MENU);
     if (choice == ENTER_DIAGNOSTIC) {
         say(s, L"Input diagnostics (firmware, before Voramnia starts)\r\n");
-        if (pointer_present(s))
+        if (*pointer)
             say(s, L"Firmware pointer interface detected; movement not tested.\r\n");
         else
             say(s, L"No firmware pointer interface exposed.\r\n");
         say(s, L"Press a letter on the keyboard to test input (10 seconds).\r\n");
         choice = read_choice(s, in, 10, INPUT_TEST);
         if (choice != CANCEL) {
+            *keyboard = choice == KEY_RECEIVED ? 2 : 3;
             say(s, choice == KEY_RECEIVED ? L"Firmware keyboard: key received.\r\n"
                                           : L"Firmware keyboard: no key received.\r\n");
             say(s, L"ENTER: boot  ESC: exit to firmware (otherwise boots in 10 seconds)\r\n");
