@@ -8,4 +8,5 @@ int keyboard_byte(struct keyboard*,unsigned char,enum action*);
 int keyboard_editor_byte(struct keyboard*,unsigned char,enum action*,unsigned char*);
 int mouse_byte(struct mouse*,unsigned char,int*,int*,unsigned*);
 int ps2_mouse_init(void);
+int ps2_keyboard_enable(void);
 #endif

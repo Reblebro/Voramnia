@@ -93,3 +93,52 @@ python3 tools/thinkpad_usb.py apply --usb "$USB" --bundle update
 Verify the physical boot and input before relying on it. Until a supported
 physical storage driver exists, keep user data on Pop!_OS. The VM track has
 its own separately tested Notes persistence across guest versions.
+
+## Trial 4 follow-up: desktop input and boot status
+
+The owner photographed Trial 3's desktop running from USB on a physical
+ThinkPad X1 Yoga Gen 3, then reported no working keyboard or pointer in
+the desktop. This confirms boot and graphics, not working input. A missed
+timer interrupt or unsupported input hardware can produce the same
+stationary screen. Neither is established as the physical cause.
+
+Trial 4's hardware profile removes the dependency on the APIC timer for
+input and re-opens the PS/2 keyboard port only when firmware advertises
+an 8042 controller. The VM timer path is unchanged. The top bar shows
+RUN (blink), PS2 YES/NO, KEY WAIT/OK, and MOUSE WAIT/OK. The indicator
+does not expose key values or log typed text. It is a local diagnostic
+only; the blink is not an accurate wall clock and the polling loop is
+for short hardware tests, not normal battery use. USB HID and native
+SMBus/I2C touchpad support are not implemented.
+
+An exact copy of the shipped Trial 3 ready image was cold-booted in
+QEMU, updated to the pinned Trial 4 package in place, cold-booted again,
+and returned to factory Trial 1. Tests separately verified firmware
+keyboard and escape, desktop keyboard and relative pointer movement,
+and a heartbeat with the emulated 8042 absent. Nothing here confirms
+the advertised controller or input behavior on the physical ThinkPad.
+
+Use the matching Trial 4 kit from Pop!_OS and run
+`python3 thinkpad_trial4.py`. The guided command needs one authenticated
+and mounted Trial 3 USB. It checks the exact package, displays the mounted
+target and waits for the owner's confirmation; it then verifies readback.
+No raw device, partitioning, reformat, sudo, update network access, or
+internal-boot changes are involved. Add `--status` for inspection only.
+
+Next physical gate: F12 USB boot, try D in the firmware menu, then
+press Tab and move the pointer on the Trial 4 desktop. Report the three
+independent observations: blinking RUN, KEY OK, and MOUSE OK. Restart
+into Pop!_OS after the short test. If input remains unrecognized, a
+read-only Pop!_OS inventory can identify which controller driver is
+actually serving the keyboard and pointer before changing the kernel.
+
+### Phone update boundary
+
+Keep deployment owner-approved. A first companion should support a
+read-only heartbeat with build and boot/input milestone fields, plus
+an explicitly approved, verified update on the trial USB with the local
+factory escape path intact. It should not stream the screen, collect
+typed keys, execute arbitrary chat commands, or touch Pop!_OS storage.
+Pop!_OS can host an initial companion only while it is running. A live
+phone connection during a native Voramnia boot still needs a supported
+network driver or a separate connected device.

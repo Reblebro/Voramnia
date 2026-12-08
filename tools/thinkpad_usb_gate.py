@@ -16,11 +16,16 @@ import thinkpad_usb as usb
 
 COMMON = tuple(s.encode() for s in (
     "VORAMNIA: EXIT_BOOT_SERVICES OK", "VORAMNIA: PAGING OWNED",
-    "VORAMNIA: DESKTOP READY", "VORAMNIA: TIMER IRQ VERIFIED",
+    "VORAMNIA: DESKTOP READY",
     "VORAMNIA: HARDWARE PREVIEW STORAGE DISABLED",
 ))
 TRIAL_2 = b"VORAMNIA: THINKPAD USB TRIAL 2"
 TRIAL_3 = b"VORAMNIA: THINKPAD USB TRIAL 3"
+TRIAL_4 = b"VORAMNIA: THINKPAD USB TRIAL 4"
+TIMER = b"VORAMNIA: TIMER IRQ VERIFIED"
+PULSE = b"VORAMNIA: INPUT LOOP HEARTBEAT"
+KERNEL_KEY = b"VORAMNIA: DESKTOP KEY ACCEPTED"
+KERNEL_POINTER = b"VORAMNIA: DESKTOP POINTER MOVED"
 MENU = b"ENTER: boot  D: input diagnostics"
 PROMPT = b"Press a letter on the keyboard to test input"
 KEY_OK = b"Firmware keyboard: key received."
@@ -75,7 +80,7 @@ def boot(qemu, image, code, var_template, out, trial, interaction=None):
     vars = out / "vars.fd"
     shutil.copyfile(var_template, vars)
     serial = out / "serial.log"
-    cmd = [qemu, "-machine", "q35", "-accel", "tcg", "-cpu", "max", "-m", "512",
+    cmd = [qemu, "-machine", "q35,i8042=off" if interaction == "no-8042" else "q35", "-accel", "tcg", "-cpu", "max", "-m", "512",
            "-smp", "1", "-display", "none", "-monitor", "none", "-nic", "none", "-no-reboot",
            "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
            "-drive", f"if=pflash,format=raw,file={vars}",
@@ -100,7 +105,7 @@ def boot(qemu, image, code, var_template, out, trial, interaction=None):
                 log = serial.read_bytes() if serial.exists() else b""
                 if any(m in log for m in BAD):
                     break
-                if interaction and progress == 0 and MENU in log:
+                if interaction in ("diagnostic", "escape") and progress == 0 and MENU in log:
                     qmp.key("d" if interaction == "diagnostic" else "esc")
                     progress += 1
                 if interaction == "diagnostic" and progress == 1 and PROMPT in log:
@@ -114,9 +119,31 @@ def boot(qemu, image, code, var_template, out, trial, interaction=None):
                     time.sleep(.6)
                     ready = not any(m in serial.read_bytes() for m in COMMON)
                     break
-                if all(m in log for m in COMMON):
+                if all(m in log for m in COMMON) and (PULSE if trial == 4 else TIMER) in log:
+                    if interaction == "desktop-input":
+                        if progress == 0:
+                            qmp.call("screendump", filename=str(out / "before-input.ppm"))
+                            qmp.key("tab")
+                            progress = 1
+                        if progress == 1 and KERNEL_KEY in log:
+                            qmp.call("input-send-event", events=[
+                                {"type":"rel","data":{"axis":"x","value":25}},
+                                {"type":"rel","data":{"axis":"y","value":10}},
+                            ])
+                            progress = 2
+                        if KERNEL_POINTER not in log:
+                            time.sleep(.1)
+                            continue
+                        qmp.call("screendump", filename=str(out / "after-input.ppm"))
                     ready = ((TRIAL_2 in log) == (trial == 2) and
-                             (TRIAL_3 in log) == (trial == 3))
+                             (TRIAL_3 in log) == (trial == 3) and
+                             (TRIAL_4 in log) == (trial == 4) and
+                             (trial != 4 or TIMER not in log))
+                    if interaction == "no-8042":
+                        ready = ready and b"INPUT LOOP READY WITHOUT 8042" in log
+                        ready = ready and KERNEL_KEY not in log and KERNEL_POINTER not in log
+                        if ready:
+                            qmp.call("screendump", filename=str(out / "no-8042-heartbeat.ppm"))
                     if interaction == "diagnostic":
                         ready = ready and progress == 3
                         if ready:
@@ -139,7 +166,8 @@ def boot(qemu, image, code, var_template, out, trial, interaction=None):
     return before
 
 
-def gate(out, base, update, public, qemu, code, vars, update_key=None, payload_sha256=None):
+def gate(out, base, update, public, qemu, code, vars, update_key=None, payload_sha256=None,
+         prior_image=None):
     out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix="vora-usb-gate-", dir=out.parent) as t:
         scratch = Path(t)
@@ -152,10 +180,25 @@ def gate(out, base, update, public, qemu, code, vars, update_key=None, payload_s
         keep = mount / "KEEP.TXT"
         keep.write_bytes(b"Voramnia gate: unrelated USB file must survive all updates.\n")
         image = scratch / "USB.img"
-        image.write_bytes(mkimage.build((mount / usb.BOOT).read_bytes()))
+        if prior_image:
+            shutil.copyfile(prior_image, image)
+        else:
+            image.write_bytes(mkimage.build((mount / usb.BOOT).read_bytes()))
         fat = f"{image}@@{mkimage.START * mkimage.S}"
-        subprocess.run(["mcopy", "-i", fat, keep, "::/KEEP.TXT"], check=True)
-        subprocess.run(["mcopy", "-s", "-i", fat, mount / usb.DATA, "::/"], check=True)
+        if prior_image:
+            before = filehash(image)
+            # Use an isolated copy of the exact shipped USB. Never refresh or
+            # reconstruct the prior version before verifying and cold-booting it.
+            shutil.rmtree(mount / usb.DATA)
+            shutil.rmtree(mount / "EFI")
+            subprocess.run(["mcopy", "-s", "-i", fat, "::/VORAMNIA", mount], check=True)
+            subprocess.run(["mcopy", "-s", "-i", fat, "::/EFI", mount], check=True)
+            keep.write_bytes(subprocess.check_output(["mtype", "-i", fat, "::/KEEP.TXT"]))
+            if usb.manage(mount, "status") != 3 or filehash(image) != before:
+                raise RuntimeError("Expected the unmodified and authenticated Trial 3 image")
+        else:
+            subprocess.run(["mcopy", "-i", fat, keep, "::/KEEP.TXT"], check=True)
+            subprocess.run(["mcopy", "-s", "-i", fat, mount / usb.DATA, "::/"], check=True)
         receipts = []
 
         def stage_fat():
@@ -167,32 +210,44 @@ def gate(out, base, update, public, qemu, code, vars, update_key=None, payload_s
             if subprocess.check_output(["mtype", "-i", fat, "::/KEEP.TXT"]) != keep.read_bytes():
                 raise RuntimeError("Unrelated USB file changed during update")
 
-        stage_fat()
-        shutil.copyfile(image, out / "thinkpad-trial-factory.img")
-        for step in ("factory", "update", "rollback"):
-            if step == "factory":
-                version = first
+        if not prior_image:
+            stage_fat()
+            shutil.copyfile(image, out / "thinkpad-trial-factory.img")
+        for step in ("prior" if prior_image else "factory", "update", "rollback"):
+            if step in ("prior", "factory"):
+                version = 3 if prior_image else first
             elif step == "update" and update_key is not None:
                 version = usb.manage(mount, "apply-pinned", update, update_key,
                                      usb.digest(usb.key(update_key)), payload_sha256)
             else:
                 version = usb.manage(mount, "apply" if step == "update" else "rollback", update)
-            stage_fat()
+            if step != "prior":
+                stage_fat()
             sha = boot(qemu, image, code, vars, out / step, version)
             receipts.append({"phase": step, "trial_version": version, "usb_image_sha256": sha,
                              "active_efi_sha256": usb.digest((mount / usb.BOOT).read_bytes())})
-            if step == "update" and version == 3:
-                shutil.copyfile(image, out / "thinkpad-trial-3-ready.img")
+            if step == "update" and version in (3, 4):
+                if version == 3:
+                    shutil.copyfile(image, out / "thinkpad-trial-3-ready.img")
                 boot(qemu, image, code, vars, out / "firmware-diagnostic", version, "diagnostic")
                 boot(qemu, image, code, vars, out / "firmware-escape", version, "escape")
-        expected = 3 if update_key else 2
-        if [r["trial_version"] for r in receipts] != [1, expected, 1] or (
-                receipts[0]["active_efi_sha256"] != receipts[2]["active_efi_sha256"]):
-            raise RuntimeError("Expected baseline, updated build, and baseline restored")
+                if version == 4:
+                    boot(qemu, image, code, vars, out / "desktop-input", version, "desktop-input")
+                    boot(qemu, image, code, vars, out / "no-8042", version, "no-8042")
+        expected = usb.HEADER.unpack(usb.read(update / "manifest.bin", usb.HEADER.size))[1]
+        if expected not in (2, 3, 4):
+            raise RuntimeError("The gate has no behavioral contract for this package")
+        base_sha = usb.digest(usb.bundle(base, public_bytes)[2])
+        prior_version = 3 if prior_image else first
+        if [r["trial_version"] for r in receipts] != [prior_version, expected, first] or (
+                base_sha != receipts[2]["active_efi_sha256"]):
+            raise RuntimeError("Expected prior build, updated build, and factory build restored")
         (out / "receipt.json").write_text(json.dumps({
             "status": "PASS", "phases": receipts, "removable_usb": True, "physical_thinkpad": False,
             "unrelated_fat_file_preserved": True, "guest_usb_writes_disabled": True,
-            "firmware_input_and_exit_verified": expected == 3,
+            "firmware_input_and_exit_verified": expected in (3, 4),
+            "desktop_keyboard_pointer_and_heartbeat_verified": expected == 4,
+            "desktop_without_8042_heartbeat_verified": expected == 4,
         }, indent=2) + "\n")
 
 
@@ -203,10 +258,11 @@ def main():
     p.add_argument("--qemu", default="qemu-system-x86_64")
     p.add_argument("--update-key", type=Path)
     p.add_argument("--payload-sha256")
+    p.add_argument("--prior-image", type=Path, help="Exact shipped Trial 3 ready image")
     a = p.parse_args()
     gate(a.out.resolve(), a.base.resolve(), a.update.resolve(), a.public.resolve(),
-         a.qemu, a.code.resolve(), a.vars.resolve(), a.update_key, a.payload_sha256)
-    print("PASS: factory USB cold boot, signed in-place update, USB cold boot, rollback and cold boot.")
+         a.qemu, a.code.resolve(), a.vars.resolve(), a.update_key, a.payload_sha256, a.prior_image)
+    print("PASS: prior USB cold boot, signed in-place update, USB cold boot, factory rollback and cold boot.")
 
 
 if __name__ == "__main__":

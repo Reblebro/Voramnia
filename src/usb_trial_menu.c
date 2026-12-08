@@ -73,7 +73,7 @@ int usb_trial_menu(struct system_table *s) {
     struct boot_services *b = s->boot;
     if (!b->fn[BS_CREATE_EVENT] || !b->fn[BS_SET_TIMER] ||
         !b->fn[BS_WAIT_FOR_EVENT] || !b->fn[BS_CLOSE_EVENT]) return 1;
-    say(s, L"\r\nVoramnia USB Trial 3 - no disk writes\r\n");
+    say(s, L"\r\nVoramnia USB Trial 4 - no disk writes\r\n");
     say(s, L"ENTER: boot  D: input diagnostics  ESC: exit to firmware\r\n");
     say(s, L"Starting in 6 seconds if no key is pressed.\r\n");
     enum choice choice = read_choice(s, in, 6, BOOT_MENU);

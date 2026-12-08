@@ -50,13 +50,19 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  if(valid_memory){value("VORAMNIA: FREE PAGES ",mem.free_pages);uint64_t a=phys_alloc(&mem,1,1);value("VORAMNIA: RESERVED TEST PAGE ",a);if(own_paging&&a&&vm_lookup(&vm,a,0,0)){volatile uint64_t*p=(volatile uint64_t*)(uintptr_t)a;*p=0x564f52414d4e4941ULL;if(*p!=0x564f52414d4e4941ULL)halt();*p=0;log("VORAMNIA: PAGE WRITE VERIFIED\r\n");if(!phys_free(&mem,a,1)||phys_free(&mem,a,1)||mem.free_pages!=mem.total_pages)halt();log("VORAMNIA: PAGE RELEASE VERIFIED\r\n");}}else log("VORAMNIA: MEMORY MAP REJECTED\r\n");
  value("VORAMNIA: ACPI RSDP VALID ",b->acpi.rsdp_valid);value("VORAMNIA: ACPI FADT VALID ",b->acpi.fadt_valid);
  uint32_t original=inl(0xcf8);outl(0xcf8,0x80000000u);if(inl(0xcf8)==0x80000000u){pci_scan(&pci,pci_port,0);value("VORAMNIA: PCI DEVICES ",pci.total);for(unsigned i=0;i<pci.count;i++){struct pci_device*p=&pci.devices[i];log("PCI ");hex(((uint64_t)p->bus<<16)|((uint64_t)p->slot<<8)|p->func);log(" ID ");hex(((uint64_t)p->vendor<<16)|p->device);log(" CLASS ");hex(((uint64_t)p->baseclass<<16)|((uint64_t)p->subclass<<8)|p->prog_if);log("\r\n");}}else log("VORAMNIA: PCI LEGACY CONFIG UNAVAILABLE\r\n");outl(0xcf8,original);
+#ifdef VORAMNIA_USB_TRIAL
+ if(b->acpi.has_8042){
+  int enabled=ps2_keyboard_enable();
+  log(enabled?"VORAMNIA: PS2 KEYBOARD SCANNING ACK\r\n":"VORAMNIA: PS2 KEYBOARD SCANNING UNCONFIRMED\r\n");
+ }
+#endif
  int mouse_ok=b->acpi.has_8042&&ps2_mouse_init();log(mouse_ok?"VORAMNIA: PS2 MOUSE READY\r\n":"VORAMNIA: PS2 MOUSE UNAVAILABLE\r\n");desktop_init(&d,b->width,b->height);
  struct state_io storage;int disk=own_paging&&virtio_state_init(&pci,pci_port,0,&storage);if(disk){struct state_layout layout;int r=state_load(&storage,&layout);if(r>=0)log("VORAMNIA: STATE DISK READY\r\n");if(r==1){state_apply(&d,&layout);value("VORAMNIA: RESTORED GENERATION ",layout.generation);value("VORAMNIA: RESTORED X ",d.preferred[0].x);value("VORAMNIA: RESTORED Y ",d.preferred[0].y);}if(r<0)disk=0;}
  if(disk){uint64_t generation=0;int r=state_note_load(&storage,&d.note,&generation);if(r>=0){d.notes_storage=1;d.notes_status=r?NOTE_SAVED:NOTE_EMPTY;if(r==1){value("VORAMNIA: NOTE RESTORED GENERATION ",generation);value("VORAMNIA: NOTE RESTORED LENGTH ",d.note.length);}}}
 #ifndef VORAMNIA_VM_STORAGE
  log("VORAMNIA: HARDWARE PREVIEW STORAGE DISABLED\r\n");
 #ifdef VORAMNIA_USB_TRIAL
- log("VORAMNIA: THINKPAD USB TRIAL 3\r\n");
+ log("VORAMNIA: THINKPAD USB TRIAL 4\r\n");
 #endif
 #endif
  d.hardware.valid=1;d.hardware.ram_mib=valid_memory?(unsigned)(mem.free_pages/256>UINT32_MAX?UINT32_MAX:mem.free_pages/256):0;
@@ -70,9 +76,49 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
   if(p->baseclass==3)d.hardware.display++;
  }
  draw_desktop(b,&d);log("VORAMNIA: DESKTOP READY\r\n");
+#ifdef VORAMNIA_USB_TRIAL
+ /* This short hardware diagnostic deliberately does not start or sleep on
+    the unverified local APIC timer. IRQ and VM timer behavior is unchanged. */
+ const int clock=0;
+ unsigned trial_status=TRIAL_LOOP|(b->acpi.has_8042?TRIAL_8042:0), iterations=0, last=0, pulse_reported=0;
+ draw_trial_status(b,&d,trial_status);
+ log(b->acpi.has_8042?"VORAMNIA: INPUT LOOP READY\r\n":"VORAMNIA: INPUT LOOP READY WITHOUT 8042\r\n");
+ uint32_t ca,cb,cc,cd;
+ __asm__ volatile("cpuid":"=a"(ca),"=b"(cb),"=c"(cc),"=d"(cd):"a"(1),"c"(0));
+ const int has_tsc=(cd&(1u<<4))!=0;
+ if(has_tsc){uint32_t lo,hi;__asm__ volatile("rdtsc":"=a"(lo),"=d"(hi));last=hi;}
+#else
  int clock=own_paging&&timer_start(&b->acpi);if(clock){__asm__ volatile("sti":::"memory");log("VORAMNIA: TIMER ARMED\r\n");for(unsigned tries=0;tries<16;tries++){__asm__ volatile("cli":::"memory");uint64_t before=timer_ticks();__asm__ volatile("sti; hlt; cli":::"memory");uint64_t after=timer_ticks();__asm__ volatile("sti":::"memory");if(after>before){value("VORAMNIA: IDLE TICKS BEFORE ",before);value("VORAMNIA: IDLE TICKS AFTER ",after);log("VORAMNIA: HALT WAKE VERIFIED\r\n");break;}}}else log("VORAMNIA: TIMER FALLBACK\r\n");
  if(b->acpi.fadt_valid&&!b->acpi.has_8042){log("VORAMNIA: NO 8042; HALTING INPUT LOOP\r\n");if(!clock)halt();while(!timer_ticks())__asm__ volatile("hlt");log("VORAMNIA: TIMER IRQ VERIFIED\r\n");for(;;)__asm__ volatile("hlt");}
- unsigned reported=0;for(;;){if(clock&&!reported&&timer_ticks()){reported=1;log("VORAMNIA: TIMER IRQ VERIFIED\r\n");}unsigned st=inb(0x64);if(st==0xff||!(st&1)){if(clock)__asm__ volatile("hlt":::"memory");else __asm__ volatile("pause");continue;}unsigned sc=inb(0x60);if(st&0xc0){if(st&0x20)mouse.count=0;else kb.extended=kb.skip=0;continue;}if(st&0x20){int dx,dy;unsigned buttons;if(!mouse_ok||!mouse_byte(&mouse,sc,&dx,&dy,&buttons))continue;copy_desktop(&old,&d);desktop_mouse(&d,dx,dy,buttons);}else{enum action a=SAVE;unsigned char ch=0;if(d.notes_open){if(!keyboard_editor_byte(&kb,sc,&a,&ch))continue;}else if(!keyboard_byte(&kb,sc,&a))continue;copy_desktop(&old,&d);
+#endif
+ unsigned reported=0;for(;;){if(clock&&!reported&&timer_ticks()){reported=1;log("VORAMNIA: TIMER IRQ VERIFIED\r\n");}
+#ifdef VORAMNIA_USB_TRIAL
+ if((++iterations&4095u)==0 && has_tsc){
+  uint32_t lo,hi;__asm__ volatile("rdtsc":"=a"(lo),"=d"(hi));
+  if(hi!=last){
+   last=hi;
+   trial_status^=TRIAL_PULSE;
+   draw_trial_status(b,&d,trial_status);
+   if(!pulse_reported){pulse_reported=1;log("VORAMNIA: INPUT LOOP HEARTBEAT\r\n");}
+  }
+ }
+ if(!b->acpi.has_8042){__asm__ volatile("pause");continue;}
+#endif
+ unsigned st=inb(0x64);if(st==0xff||!(st&1)){if(clock)__asm__ volatile("hlt":::"memory");else __asm__ volatile("pause");continue;}unsigned sc=inb(0x60);if(st&0xc0){if(st&0x20)mouse.count=0;else kb.extended=kb.skip=0;continue;}if(st&0x20){int dx,dy;unsigned buttons;if(!mouse_ok||!mouse_byte(&mouse,sc,&dx,&dy,&buttons))continue;
+#ifdef VORAMNIA_USB_TRIAL
+ if((dx||dy)&&!(trial_status&TRIAL_MOUSE)){
+  trial_status|=TRIAL_MOUSE;draw_trial_status(b,&d,trial_status);
+  log("VORAMNIA: DESKTOP POINTER MOVED\r\n");
+ }
+#endif
+ copy_desktop(&old,&d);desktop_mouse(&d,dx,dy,buttons);}else{enum action a=SAVE;unsigned char ch=0;if(d.notes_open){if(!keyboard_editor_byte(&kb,sc,&a,&ch))continue;}else if(!keyboard_byte(&kb,sc,&a))continue;
+#ifdef VORAMNIA_USB_TRIAL
+ if(!(trial_status&TRIAL_KEY)){
+  trial_status|=TRIAL_KEY;draw_trial_status(b,&d,trial_status);
+  log("VORAMNIA: DESKTOP KEY ACCEPTED\r\n");
+ }
+#endif
+ copy_desktop(&old,&d);
  if(ch){if(!desktop_note_char(&d,ch))continue;}
  else if(a==SAVE&&d.notes_open){uint64_t g;if(d.notes_storage&&state_note_save(&storage,&d.note,&g)==1){d.notes_status=NOTE_SAVED;value("VORAMNIA: NOTE SAVED GENERATION ",g);value("VORAMNIA: NOTE SAVED LENGTH ",d.note.length);}else d.notes_status=d.notes_storage?NOTE_SAVE_FAILED:NOTE_VOLATILE;}
  else if(a==SAVE){uint64_t g;if(disk&&state_save(&storage,&d,&g)==1){value("VORAMNIA: SAVED GENERATION ",g);value("VORAMNIA: SAVED X ",d.preferred[0].x);value("VORAMNIA: SAVED Y ",d.preferred[0].y);}else log("VORAMNIA: SAVE FAILED\r\n");continue;}else desktop_action(&d,a);}

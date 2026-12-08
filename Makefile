@@ -44,6 +44,7 @@ test: all
 	python3 tests/test_signed_vm_update.py
 	python3 tests/test_thinkpad_inventory.py
 	python3 tests/test_thinkpad_usb.py
+	python3 tests/test_thinkpad_trial4.py
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_state.c src/state.c src/desktop.c -o build/test_state
 	./build/test_state
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_notes.c src/state.c src/desktop.c src/input.c src/graphics.c -o build/test_notes
