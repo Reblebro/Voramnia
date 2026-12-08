@@ -108,7 +108,7 @@ def regular(path):
     if not path.is_file() or path.is_symlink(): raise ValueError('requires a regular nonsymlink file: '+str(path))
     return path.resolve()
 
-def run_boot(a,q,image,code,vars_,disk,run,expected):
+def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True):
     run.mkdir(); log=run/'serial.log'; stderr=run/'qemu.stderr'; deadline=time.monotonic()+a.timeout
     with tempfile.TemporaryDirectory(prefix='vora-') as temp:
         t=pathlib.Path(temp); nv=t/'vars.fd';shutil.copyfile(vars_,nv); sock=t/'qmp.sock'
@@ -139,7 +139,7 @@ def run_boot(a,q,image,code,vars_,disk,run,expected):
                 else:
                     got=tuple(last_value(s,'RESTORED '+k) for k in ('GENERATION','X','Y'))
                     if got!=expected:raise RuntimeError(f'wrong restored state: {got}')
-                    if pixels(run/'before.ppm')!=pixels(run.parent/'boot-1'/'after.ppm'):raise RuntimeError('restored framebuffer differs from committed layout')
+                    if compare_framebuffer and pixels(run/'before.ppm')!=pixels(run.parent/'boot-1'/'after.ppm'):raise RuntimeError('restored framebuffer differs from committed layout')
                 time.sleep(.5);s=log.read_text(errors='replace')
                 if any(x in s for x in BAD) or vm.poll() is not None:raise RuntimeError('late guest failure')
                 m.call('quit');vm.wait(timeout=10)

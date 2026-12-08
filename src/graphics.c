@@ -57,7 +57,7 @@ static void settings_draw(const struct desktop*d){
  }else{
   text(x+20,y+80,"UPDATE POLICY",2,0xbfc4d9);
   text(x+20,y+100,"MANUAL ONLY",2,0x80d9c0);
-  text(x+20,y+128,"INSTALLED BUILD: DESKTOP SOVEREIGNTY",1,0xe5e8f6);
+  text(x+20,y+128,"INSTALLED BUILD: OWNER PREVIEW 10",1,0xe5e8f6);
   text(x+20,y+144,"AUTOMATIC CHECKS / DOWNLOADS / INSTALLS: OFF",1,0xbfc4d9);
   text(x+20,y+160,"NETWORK UPDATER NOT AVAILABLE IN THIS BUILD",1,0xbfc4d9);
   text(x+20,y+176,"DOWNLOAD / INSTALL / ROLLBACK: NOT AVAILABLE",1,0xbfc4d9);

@@ -43,7 +43,16 @@ jobs:
           make VM_STORAGE=1 all
           cmp evidence/voramnia.img build/voramnia.img
           cmp evidence/BOOTX64.EFI build/EFI/BOOT/BOOTX64.EFI
-          (cd evidence && sha256sum voramnia.img BOOTX64.EFI > SHA256SUMS)
+          # Build the pinned, independently verified pre-update checkpoint.
+          BASELINE=dcc8706628a6b7d73c972c18920f2d79556c1565a6fd4fdf6f7f05fb1b701498
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$BASELINE"
+          test "$(git rev-parse FETCH_HEAD)" = "$BASELINE"
+          mkdir -p baseline-src
+          git archive "$BASELINE" | tar -x -C baseline-src
+          make -C baseline-src VM_STORAGE=1 all
+          cp baseline-src/build/voramnia.img evidence/previous.img
+          printf '%s\n' "$BASELINE" > evidence/previous-commit.txt
+          (cd evidence && sha256sum voramnia.img BOOTX64.EFI previous.img previous-commit.txt > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -54,7 +63,7 @@ jobs:
     needs: build
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - name: Fetch exact public review source with matching Git object format
         env:
@@ -81,11 +90,13 @@ jobs:
           (cd evidence && sha256sum -c SHA256SUMS)
           dpkg-query -W qemu-system-x86 ovmf | tee evidence/firmware-versions.txt
           python3 tools/sovereignty_gate.py --image evidence/voramnia.img --out guest-evidence
+          python3 tools/owner_update_gate.py --previous evidence/previous.img --candidate evidence/voramnia.img --out update-evidence
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: guest-evidence-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             guest-evidence/
+            update-evidence/
             evidence/firmware-versions.txt
           retention-days: 7
