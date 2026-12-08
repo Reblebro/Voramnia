@@ -10,7 +10,7 @@ uint64_t graphics_writes(void){return writes;}
 static uint32_t chan(uint32_t v,uint32_t m){unsigned s=0;while(!(m&1)){m>>=1;s++;}return (uint32_t)(((uint64_t)v*m+127)/255)<<s;}
 static uint32_t pixel(uint32_t c){uint32_t r=c>>16&255,g=c>>8&255,b=c&255;if(fb->format==0)return r|(g<<8)|(b<<16);if(fb->format==1)return c;return chan(r,fb->red)|chan(g,fb->green)|chan(b,fb->blue);}
 static void rect(int x,int y,int w,int h,uint32_t c){if(x<cx0){w+=x-cx0;x=cx0;}if(y<cy0){h+=y-cy0;y=cy0;}if(x+w>cx1)w=cx1-x;if(y+h>cy1)h=cy1-y;if(w<=0||h<=0)return;writes+=(uint64_t)w*h;uint32_t p=pixel(c);volatile uint32_t*base=(volatile uint32_t*)(uintptr_t)fb->framebuffer;for(int j=0;j<h;j++){volatile uint32_t*q=base+(size_t)(y+j)*fb->stride+x;for(int i=0;i<w;i++)q[i]=p;}}
-static void text(int x,int y,const char*s,int z,uint32_t c){for(;*s;s++,x+=6*z){int k=*s>='A'&&*s<='Z'?*s-'A':*s>='0'&&*s<='9'?*s-'0'+26:-1;if(k>=0){for(int j=0;j<7;j++)for(int i=0;i<5;i++)if(letters[k][j]&(16>>i))rect(x+i*z,y+j*z,z,z,c);}else if(*s=='.')rect(x+2*z,y+6*z,z,z,c);else if(*s=='-')rect(x+z,y+3*z,3*z,z,c);else if(*s==':'){rect(x+2*z,y+2*z,z,z,c);rect(x+2*z,y+5*z,z,z,c);}else if(*s=='/')for(int i=0;i<5;i++)rect(x+(4-i)*z,y+(i+1)*z,z,z,c);}}
+static void text(int x,int y,const char*s,int z,uint32_t c){for(;*s;s++,x+=6*z){int k=*s>='A'&&*s<='Z'?*s-'A':*s>='0'&&*s<='9'?*s-'0'+26:-1;if(k>=0){for(int j=0;j<7;j++)for(int i=0;i<5;i++)if(letters[k][j]&(16>>i))rect(x+i*z,y+j*z,z,z,c);}else if(*s=='.')rect(x+2*z,y+6*z,z,z,c);else if(*s==','){rect(x+2*z,y+5*z,z,2*z,c);rect(x+z,y+6*z,z,z,c);}else if(*s=='-')rect(x+z,y+3*z,3*z,z,c);else if(*s==':'){rect(x+2*z,y+2*z,z,z,c);rect(x+2*z,y+5*z,z,z,c);}else if(*s=='/')for(int i=0;i<5;i++)rect(x+(4-i)*z,y+(i+1)*z,z,z,c);}}
 static void number(int x,int y,unsigned n,uint32_t c){char s[12];int i=0;do{s[i++]=(char)('0'+n%10);n/=10;}while(n);for(int j=0;j<i/2;j++){char t=s[j];s[j]=s[i-j-1];s[i-j-1]=t;}s[i]=0;text(x,y,s,2,c);}
 static const char*names[ICON_COUNT]={"NAROTH","AETHER","NEXIO","PARALLAX","SCALE"};
 static const uint32_t colors[ICON_COUNT]={0xa78bfa,0x57c5e8,0x70e0b1,0xf1ad69,0xded8f5};
@@ -58,9 +58,9 @@ static void settings_draw(const struct desktop*d){
   text(x+20,y+80,"UPDATE POLICY",2,0xbfc4d9);
   text(x+20,y+100,"MANUAL ONLY",2,0x80d9c0);
   #ifdef VORAMNIA_VM_STORAGE
-  text(x+20,y+128,"INSTALLED BUILD: OWNER PREVIEW 11 VM",1,0xe5e8f6);
+  text(x+20,y+128,"INSTALLED BUILD: OWNER PREVIEW 12 VM",1,0xe5e8f6);
 #else
-  text(x+20,y+128,"HARDWARE PREVIEW 11: STORAGE DISABLED",1,0xe5e8f6);
+  text(x+20,y+128,"HARDWARE PREVIEW 12: STORAGE DISABLED",1,0xe5e8f6);
 #endif
   text(x+20,y+144,"AUTOMATIC CHECKS / DOWNLOADS / INSTALLS: OFF",1,0xbfc4d9);
   text(x+20,y+160,"NETWORK UPDATER NOT AVAILABLE IN THIS BUILD",1,0xbfc4d9);
@@ -71,7 +71,24 @@ static void settings_draw(const struct desktop*d){
  }
  text(x+20,y+260,"TAB SWITCH PAGE / ESC CLOSE",1,0xbfc4d9);
 }
-static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(0,0,w,TOP_H,0x101525);rect(0,TOP_H-1,w,1,0x454065);text(16,12,"VORAMNIA SOVEREIGNTY",2,0xe8e5ff);rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);for(int i=0;i<ICON_COUNT;i++)if(i!=d->selected)icon_draw(d,i);icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);if(d->settings_open)settings_draw(d);if(d->mouse_visible){for(int j=0;j<15;j++){int n=j<10?j/2+2:2;rect(d->mx,d->my+j,n,1,0x101525);if(n>2)rect(d->mx+1,d->my+j,n-2,1,0xffffff);}}}
+static void notes_draw(const struct desktop*d){
+ int x=(d->w-NOTES_W)/2,y=(d->h-NOTES_H)/2;
+ rect(x,y,NOTES_W,NOTES_H,0x111827);rect(x,y,NOTES_W,32,0x1b2438);text(x+12,y+9,"OWNER NOTES",2,0xe5e8f6);
+ text(x+12,y+42,"F2 SAVE / F5 OR ESC CLOSE / 240 CHARACTERS",1,0xbfc4d9);
+ rect(x+12,y+60,456,196,0x0b101c);
+ unsigned row=0,col=0;
+ for(unsigned i=0;i<d->note.length;i++){if(d->note.text[i]=='\n'){row++;col=0;}else if(++col==36){row++;col=0;}}
+ unsigned first=row>=11?row-10:0;row=col=0;
+ for(unsigned i=0;i<d->note.length;i++){
+  char c=d->note.text[i];if(c=='\n'){row++;col=0;continue;}
+  if(row>=first){char glyph[2]={c,0};text(x+20+(int)col*12,y+69+(int)(row-first)*16,glyph,2,0xe5e8f6);}
+  if(++col==36){row++;col=0;}
+ }
+ rect(x+20+(int)col*12,y+69+(int)(row-first)*16,2,14,0x80d9c0);
+ const char*status=d->notes_status==NOTE_SAVED?"SAVED":d->notes_status==NOTE_DIRTY?"UNSAVED":d->notes_status==NOTE_SAVE_FAILED?"SAVE FAILED":!d->notes_storage?"VOLATILE - NO STORAGE":"EMPTY";
+ text(x+12,y+272,status,2,0xbfc4d9);
+}
+static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(0,0,w,TOP_H,0x101525);rect(0,TOP_H-1,w,1,0x454065);text(16,12,"VORAMNIA SOVEREIGNTY",2,0xe8e5ff);rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W,4,NOTES_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W+8,12,"NOTES",2,0xe5e8f6);for(int i=0;i<ICON_COUNT;i++)if(i!=d->selected)icon_draw(d,i);icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);if(d->settings_open)settings_draw(d);if(d->notes_open)notes_draw(d);if(d->mouse_visible){for(int j=0;j<15;j++){int n=j<10?j/2+2:2;rect(d->mx,d->my+j,n,1,0x101525);if(n>2)rect(d->mx+1,d->my+j,n-2,1,0xffffff);}}}
 static void region(const struct desktop*d,int x,int y,int w,int h){cx0=x<0?0:x;cy0=y<0?0:y;cx1=x+w>d->w?d->w:x+w;cy1=y+h>d->h?d->h:y+h;if(cx0<cx1&&cy0<cy1)scene(d);}
 void draw_desktop(const struct boot_info*b,const struct desktop*d){fb=b;writes=0;region(d,0,0,d->w,d->h);}
-void redraw_desktop(const struct boot_info*b,const struct desktop*old,const struct desktop*d){if(old->w!=d->w||old->h!=d->h){draw_desktop(b,d);return;}fb=b;writes=0;if(old->settings_open!=d->settings_open||(d->settings_open&&(old->settings_page!=d->settings_page||old->update_check_result!=d->update_check_result||old->step!=d->step)))region(d,(d->w-SETTINGS_W)/2,(d->h-SETTINGS_H)/2,SETTINGS_W,SETTINGS_H);for(int i=0;i<ICON_COUNT;i++){int moved=old->icons[i].x!=d->icons[i].x||old->icons[i].y!=d->icons[i].y;int sel=(i==old->selected)!=(i==d->selected);if(moved||sel){region(d,old->icons[i].x,old->icons[i].y,ICON_W,ICON_H);if(moved)region(d,d->icons[i].x,d->icons[i].y,ICON_W,ICON_H);}}if(old->selected!=d->selected||old->step!=d->step||old->icons[old->selected].x!=d->icons[d->selected].x||old->icons[old->selected].y!=d->icons[d->selected].y)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);if(old->mouse_visible!=d->mouse_visible||old->mx!=d->mx||old->my!=d->my){if(old->mouse_visible)region(d,old->mx,old->my,8,15);if(d->mouse_visible)region(d,d->mx,d->my,8,15);}}
+void redraw_desktop(const struct boot_info*b,const struct desktop*old,const struct desktop*d){if(old->w!=d->w||old->h!=d->h){draw_desktop(b,d);return;}fb=b;writes=0;if(old->notes_open!=d->notes_open||(d->notes_open&&(old->note.length!=d->note.length||old->notes_status!=d->notes_status)))region(d,(d->w-NOTES_W)/2,(d->h-NOTES_H)/2,NOTES_W,NOTES_H);if(old->settings_open!=d->settings_open||(d->settings_open&&(old->settings_page!=d->settings_page||old->update_check_result!=d->update_check_result||old->step!=d->step)))region(d,(d->w-SETTINGS_W)/2,(d->h-SETTINGS_H)/2,SETTINGS_W,SETTINGS_H);for(int i=0;i<ICON_COUNT;i++){int moved=old->icons[i].x!=d->icons[i].x||old->icons[i].y!=d->icons[i].y;int sel=(i==old->selected)!=(i==d->selected);if(moved||sel){region(d,old->icons[i].x,old->icons[i].y,ICON_W,ICON_H);if(moved)region(d,d->icons[i].x,d->icons[i].y,ICON_W,ICON_H);}}if(old->selected!=d->selected||old->step!=d->step||old->icons[old->selected].x!=d->icons[d->selected].x||old->icons[old->selected].y!=d->icons[d->selected].y)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);if(old->mouse_visible!=d->mouse_visible||old->mx!=d->mx||old->my!=d->my){if(old->mouse_visible)region(d,old->mx,old->my,8,15);if(d->mouse_visible)region(d,d->mx,d->my,8,15);}}

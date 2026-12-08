@@ -2,6 +2,12 @@
 #define VORAMNIA_DESKTOP_H
 #include <stdint.h>
 #include "update_policy.h"
+#define NOTE_CAPACITY 240
+#define NOTES_W 480
+#define NOTES_H 300
+#define NOTES_BUTTON_W 92
+enum note_status { NOTE_EMPTY, NOTE_SAVED, NOTE_DIRTY, NOTE_SAVE_FAILED, NOTE_VOLATILE };
+struct note { unsigned length; char text[NOTE_CAPACITY+1]; };
 #define ICON_COUNT 5
 #define ICON_W 112
 #define ICON_H 82
@@ -21,11 +27,12 @@ enum settings_page { SETTINGS_UPDATES, SETTINGS_DESKTOP, SETTINGS_APPS, SETTINGS
 #define SETTINGS_CHECK_W 204
 #define SETTINGS_CHECK_H 28
 struct icon { int x,y; };
-struct desktop { int w,h,selected,step; struct icon icons[ICON_COUNT],preferred[ICON_COUNT]; int mx,my,drag,grab_x,grab_y; unsigned buttons,mouse_visible,settings_open,settings_page; enum update_decision update_check_result; };
-enum action { LEFT, RIGHT, UP, DOWN, NEXT, PREVIOUS, STEP, RESET, SAVE, SETTINGS, CLOSE_SETTINGS, CHECK_UPDATES };
+struct desktop { int w,h,selected,step; struct icon icons[ICON_COUNT],preferred[ICON_COUNT]; int mx,my,drag,grab_x,grab_y; unsigned buttons,mouse_visible,settings_open,settings_page; enum update_decision update_check_result; unsigned notes_open,notes_storage; enum note_status notes_status; struct note note; };
+enum action { LEFT, RIGHT, UP, DOWN, NEXT, PREVIOUS, STEP, RESET, SAVE, SETTINGS, CLOSE_SETTINGS, CHECK_UPDATES, NOTES };
 void desktop_init(struct desktop*,int,int);
 void desktop_action(struct desktop*,enum action);
 void desktop_place(struct desktop*,int,int,int);
 void desktop_resize(struct desktop*,int,int);
+int desktop_note_char(struct desktop*,unsigned char);
 void desktop_mouse(struct desktop*,int,int,unsigned);
 #endif
