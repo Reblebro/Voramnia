@@ -112,30 +112,29 @@ def run(args):
                 qmp.key("apostrophe")
                 frame_until(qmp,out,"notes-apostrophe",lambda f:
                     sample(f,nx+36,ny+69)==(229,232,246))
-                qmp.key("esc")
-                ready=frame_until(qmp,out,"notes-closed",lambda f: sample(f,nx+2,ny+5)!=(27,36,56))
+                qmp.call("send-key",keys=[{"type":"qcode","data":"shift"},{"type":"qcode","data":"3"}])
+                wrote=frame_until(qmp,out,"notes-symbol",lambda f:
+                    sample(f,nx+46,ny+69)==(229,232,246))
+                wx,wy=(w-500)//2,(h-264)//2
+                panel=lambda f: sample(f,wx+8,wy+8)==(51,43,80)
+                badge=lambda f: crop(f,278,10,130,7)
                 qmp.key("f4")
-                frame_until(qmp,out,"clock-warning",lambda f:
-                    crop(f,300,h-14,256,12)!=crop(ready,300,h-14,256,12) and
-                    crop(f,278,10,130,7)==crop(ready,278,10,130,7))
+                frame_until(qmp,out,"wifi-window-over-notes",lambda f: panel(f) and badge(f)==badge(wrote))
                 qmp.key("esc")
-                frame_until(qmp,out,"clock-canceled",lambda f:
-                    crop(f,300,h-14,256,12)==crop(ready,300,h-14,256,12))
+                restored=frame_until(qmp,out,"wifi-window-close-restores-notes",lambda f:
+                    not panel(f) and sample(f,nx+46,ny+69)==(229,232,246))
                 qmp.key("f4")
-                frame_until(qmp,out,"clock-confirm-again",lambda f:
-                    crop(f,300,h-14,256,12)!=crop(ready,300,h-14,256,12))
+                frame_until(qmp,out,"wifi-window-repeat",lambda f: panel(f))
                 qmp.key("w")
-                result=frame_until(qmp,out,"clock-no-card",lambda f:
-                    crop(f,278,10,130,7)!=crop(ready,278,10,130,7) and
-                    crop(f,300,h-14,256,12)==crop(ready,300,h-14,256,12))
-                qmp.key("f4")
-                frame_until(qmp,out,"clock-reopened",lambda f:
-                    crop(f,300,h-14,256,12)!=crop(ready,300,h-14,256,12) and
-                    crop(f,278,10,130,7)==crop(result,278,10,130,7))
+                result=frame_until(qmp,out,"clock-no-card",lambda f: panel(f) and badge(f)!=badge(restored))
                 qmp.key("esc")
-                frame_until(qmp,out,"clock-result-preserved",lambda f:
-                    crop(f,300,h-14,256,12)==crop(ready,300,h-14,256,12) and
-                    crop(f,278,10,130,7)==crop(result,278,10,130,7))
+                frame_until(qmp,out,"wifi-result-close",lambda f: not panel(f) and badge(f)==badge(result))
+                qmp.key("f4")
+                frame_until(qmp,out,"wifi-result-reopened",lambda f: panel(f) and badge(f)==badge(result))
+                qmp.key("esc")
+                frame_until(qmp,out,"wifi-result-preserved",lambda f: not panel(f) and badge(f)==badge(result))
+                qmp.key("esc")
+                frame_until(qmp,out,"notes-closed",lambda f: sample(f,nx+2,ny+5)!=(27,36,56))
                 qmp.key("f8")
                 time.sleep(.20)
                 if b"EXIT_BOOT_SERVICES OK" in serial.read_bytes():
@@ -156,11 +155,11 @@ def run(args):
     if before!=filehash(args.image):
         raise RuntimeError("Boot image unexpectedly changed")
     data={"physical_thinkpad":False,"i8042":False,"boot_services_input":True,
-          "usb_keyboard_selection_and_notes":True,"notes_apostrophe_visible":True,"usb_pointer_motion_and_click":True,
-          "wifi_clock_confirm_cancel_and_no_card":True,"native_handoff":True,"boot_media_unchanged":True,
+          "usb_keyboard_selection_and_notes":True,"notes_apostrophe_and_hash_visible":True,"usb_pointer_motion_and_click":True,
+          "wifi_window_open_close_persist_and_no_card":True,"native_handoff":True,"boot_media_unchanged":True,
           "entry":"explicit R" if args.explicit else "automatic no-8042 fallback"}
     (out/"receipt.json").write_text(json.dumps(data,indent=2)+"\n")
-    print("PASS: no-PS/2 USB HID keyboard and click, rendered apostrophe, opt-in clock test without a card, F8+N native boot, unchanged image.")
+    print("PASS: no-PS/2 USB HID keyboard and click, rendered punctuation, Wi-Fi diagnostics window and clock test without a card, F8+N native boot, unchanged image.")
 
 
 if __name__=="__main__":

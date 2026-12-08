@@ -1,4 +1,5 @@
 #include "graphics.h"
+#include "notes_font.h"
 #ifdef VORAMNIA_USB_TRIAL
 #include "report_qr.h"
 #endif
@@ -15,7 +16,7 @@ static unsigned composite_stride;
 void graphics_firmware_buffer(uint32_t*buffer,unsigned stride){
  composite=buffer;composite_stride=stride;
 }
-#define TRIAL_TAG "8"
+#define TRIAL_TAG "9"
 #else
 #define TRIAL_TAG "5"
 #endif
@@ -150,6 +151,15 @@ static void settings_draw(const struct desktop*d){
  }
  text(x+20,y+260,"TAB SWITCH PAGE / ESC CLOSE",1,0xbfc4d9);
 }
+static void note_glyph(int x,int y,unsigned char c){
+ const uint8_t*glyph;
+ if(c>='A'&&c<='Z')glyph=letters[c-'A'];
+ else if(c>='0'&&c<='9')glyph=letters[c-'0'+26];
+ else if(c>='a'&&c<='z')glyph=notes_lower[c-'a'];
+ else glyph=notes_symbol[(c>=32&&c<=126?c:'?')-32];
+ for(unsigned row=0;row<7;row++)for(unsigned col=0;col<5;col++)
+  if(glyph[row]&(16u>>col))rect(x+(int)col*2,y+(int)row*2,2,2,0xe5e8f6);
+}
 static void notes_draw(const struct desktop*d){
  int x=(d->w-NOTES_W)/2,y=(d->h-NOTES_H)/2;
  rect(x,y,NOTES_W,NOTES_H,0x111827);rect(x,y,NOTES_W,32,0x1b2438);text(x+12,y+9,"OWNER NOTES",2,0xe5e8f6);
@@ -160,7 +170,7 @@ static void notes_draw(const struct desktop*d){
  unsigned first=row>=11?row-10:0;row=col=0;
  for(unsigned i=0;i<d->note.length;i++){
   char c=d->note.text[i];if(c=='\n'){row++;col=0;continue;}
-  if(row>=first){char glyph[2]={c,0};text(x+20+(int)col*12,y+69+(int)(row-first)*16,glyph,2,0xe5e8f6);}
+  if(row>=first)note_glyph(x+20+(int)col*12,y+69+(int)(row-first)*16,(unsigned char)c);
   if(++col==36){row++;col=0;}
  }
  rect(x+20+(int)col*12,y+69+(int)(row-first)*16,2,14,0x80d9c0);
@@ -247,6 +257,38 @@ static const char*wifi_label(void){
   firmware_status&FW_8265_CSR?"8265 REGISTERS READ":firmware_status&FW_8265?"8265 WI-FI FOUND":"NO EFI WI-FI";
  }
 }
+static void wifi_window(const struct desktop*d){
+ const int x=(d->w-WIFI_W)/2,y=(d->h-WIFI_H)/2;
+ const unsigned clock=(firmware_status&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT;
+ const unsigned inspect=(firmware_status&FW_INSPECT_MASK)>>FW_INSPECT_SHIFT;
+ const unsigned state=clock?clock:inspect;
+ rect(x,y,WIFI_W,WIFI_H,0x9c8bec);
+ rect(x+1,y+1,WIFI_W-2,WIFI_H-2,0x161f31);
+ rect(x+1,y+1,WIFI_W-2,WIFI_TITLE_H-1,0x332b50);
+ text(x+20,y+15,"WI-FI DIAGNOSTICS",2,0xf2eeff);
+ rect(x+WIFI_W-WIFI_CLOSE_W+4,y+7,WIFI_CLOSE_W-11,30,0x493c69);
+ text(x+WIFI_W-WIFI_CLOSE_W+13,y+15,"X",2,0xf2eeff);
+ text(x+22,y+59,"TRIAL 9    NO NETWORK CONNECTION",1,0xc9c6df);
+ rect(x+21,y+79,WIFI_W-42,78,0x0c1523);
+ text(x+34,y+90,clock?"CLOCK TEST RESULT":"DETECTED HARDWARE",1,0xafbdd9);
+ text(x+34,y+112,wifi_label(),2,state==IWL_CLOCK_READY?0x80d9c0:0xe5e8f6);
+ const char*detail="THIS CHECK DOES NOT SCAN OR TRANSMIT";
+ switch(state){
+ case IWL_CLOCK_DRIVER_BOUND:detail="FIRMWARE HAS A DRIVER ON THE CARD";break;
+ case IWL_CLOCK_MASTER_ENABLED:detail="PCI BUS MASTERING IS ALREADY ENABLED";break;
+ case IWL_CLOCK_CLAIM_FAILED:detail="FIRMWARE REFUSED THE PCI CLAIM";break;
+ case IWL_CLOCK_MAC_BUSY:detail="THE CARD HAS A MAC ACCESS REQUEST";break;
+ case IWL_CLOCK_CLEANUP:detail="RESTART BEFORE TRYING AGAIN";break;
+ case IWL_CLOCK_READY:detail="CLOCK RESPONDED / RADIO FIRMWARE NOT LOADED";break;
+ case IWL_CLOCK_OWNER_UNKNOWN:detail="COULD NOT CHECK FIRMWARE OWNERSHIP";break;
+ default:break;
+ }
+ text(x+34,y+139,detail,1,0xafbdd9);
+ rect(x+WIFI_RUN_X,y+WIFI_RUN_Y,WIFI_RUN_W,WIFI_RUN_H,clock?0x273347:0x394a78);
+ text(x+WIFI_RUN_X+11,y+WIFI_RUN_Y+12,clock?"TEST COMPLETE":"RUN CLOCK TEST",2,clock?0xbfc4d9:0xf3f4ff);
+ text(x+22,y+236,"W RUNS THE TEST ONCE / ESC CLOSES THIS WINDOW",1,0xc9c6df);
+}
+
 #endif
 static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(0,0,w,TOP_H,0x101525);rect(0,TOP_H-1,w,1,0x454065);
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
@@ -269,8 +311,7 @@ static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
  if(firmware_status&FW_DESKTOP)
   text(300,h-13,firmware_status&FW_NATIVE_PROMPT?"INPUT MAY STOP / N TO CONTINUE / ESC CANCEL":
-   firmware_status&FW_NET_PROMPT?
-    (firmware_status&FW_CLOCK_MASK?"RESULT ABOVE / ESC CLOSE":"START 8265 CLOCK CHECK / W RUN / ESC CANCEL"):
+   firmware_status&FW_NET_OPEN?"WI-FI DIAGNOSTICS / ESC CLOSE":
    "F3 SETTINGS / F4 WI-FI TEST / F5 NOTES / F8",1,0xbfc4d9);
  else
 #endif
@@ -283,6 +324,9 @@ static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(
 #endif
  if(d->settings_open)settings_draw(d);
  if(d->notes_open)notes_draw(d);
+#ifdef VORAMNIA_FIRMWARE_DESKTOP
+ if(firmware_status&FW_NET_OPEN)wifi_window(d);
+#endif
  if(d->mouse_visible){for(int j=0;j<15;j++){int n=j<10?j/2+2:2;rect(d->mx,d->my+j,n,1,0x101525);if(n>2)rect(d->mx+1,d->my+j,n-2,1,0xffffff);}}}
 static void region(const struct desktop*d,int x,int y,int w,int h){
  cx0=x<0?0:x;cy0=y<0?0:y;cx1=x+w>d->w?d->w:x+w;cy1=y+h>d->h?d->h:y+h;
@@ -316,10 +360,13 @@ void draw_trial_status(const struct boot_info*b,const struct desktop*d,unsigned 
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
 void draw_firmware_status(const struct boot_info*b,const struct desktop*d,unsigned flags){
  if(flags==firmware_status)return;
- const unsigned prompt=(flags^firmware_status)&(FW_NATIVE_PROMPT|FW_NET_PROMPT);
+ const unsigned changed=flags^firmware_status;
+ const unsigned prompt=changed&(FW_NATIVE_PROMPT|FW_NET_OPEN);
  firmware_status=flags;fb=b;
  region(d,0,0,d->w,TOP_H);
  if(prompt)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);
+ if((changed&FW_NET_OPEN)||((flags&FW_NET_OPEN)&&(changed&(FW_CLOCK_MASK|FW_INSPECT_MASK))))
+  region(d,(d->w-WIFI_W)/2,(d->h-WIFI_H)/2,WIFI_W,WIFI_H);
 }
 #endif
 void draw_desktop(const struct boot_info*b,const struct desktop*d){fb=b;writes=0;region(d,0,0,d->w,d->h);}

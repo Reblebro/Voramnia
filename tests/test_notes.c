@@ -33,5 +33,16 @@ int main(void){
  while(d.note.length<NOTE_CAPACITY)assert(desktop_note_char(&d,'\n'));
  assert(!desktop_note_char(&d,'X'));assert(!desktop_note_char(&d,1));
  draw_desktop(&b,&d);old=d;desktop_action(&d,CLOSE_SETTINGS);redraw_desktop(&b,&old,&d);draw_desktop(&f,&d);assert(!memcmp(p,q,bytes));
- free(p);free(q);puts("PASS: Notes keyboard input, bounded editor, framebuffer equivalence, 513 torn writes, 512 corruptions, independent layout sectors.");
+ desktop_action(&d,NOTES);d.note.length=0;d.note.text[0]=0;
+ for(unsigned c=33;c<=126;c++)assert(desktop_note_char(&d,(unsigned char)c));
+ draw_desktop(&b,&d);
+ for(unsigned n=0;n<94;n++){
+  int x=(640-NOTES_W)/2+20+(int)(n%36)*12;
+  int y=(480-NOTES_H)/2+69+(int)(n/36)*16;
+  unsigned ink=0;
+  for(int row=0;row<14;row++)for(int col=0;col<10;col++)
+   ink+=p[(y+row)*640+x+col]==0xe5e8f6;
+  assert(ink>0);
+ }
+ free(p);free(q);puts("PASS: Notes keyboard input, all 94 printable non-space ASCII glyphs, bounded editor, framebuffer equivalence, 513 torn writes, 512 corruptions, independent layout sectors.");
 }

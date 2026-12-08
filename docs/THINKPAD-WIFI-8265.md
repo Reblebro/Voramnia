@@ -126,3 +126,14 @@ address returned by EFI, refuses short or out-of-range mappings, and
 retains pages if a live device has not been proven idle or Unmap fails.
 This helper is not wired to a radio. It does not provide physical access,
 enable DMA, or change the signed Trial 8 artifact.
+
+### Trial 9 physical result to collect
+
+Trial 9 delivers the granular status in a centered diagnostic window.
+On the same ThinkPad, run the clock test once and record the exact
+result, not just whether the top-bar key worked. For firmware ownership,
+a refused lease, or already enabled bus mastering, the safe path is to
+design a quiescent handoff rather than force a pre-boot takeover.
+A ready clock would permit moving toward controlled DMA and ALIVE.
+Neither scenario is a Wi-Fi connection, and trial images do not scan or
+request a password.

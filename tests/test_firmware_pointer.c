@@ -6,7 +6,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-static unsigned tick, console_reads, last_flags;
+static unsigned tick, console_reads, last_flags, clock_calls;
 static int mx, my, selected_settings, pressed;
 static struct handle_tag {int unused;} handles[5];
 struct rel_sample {int32_t x,y,z;uint8_t left,right;};
@@ -25,6 +25,11 @@ static status read_zero(struct rel_mock*m,struct rel_sample*d){
 }
 static status read_motion(struct rel_mock*m,struct rel_sample*d){
  (void)m;
+ if(tick==39||tick==40||tick==41||tick==42){
+  *d=(struct rel_sample){.x=tick==39?109:tick==41?250:0,
+    .y=tick==39?-175:tick==41?110:0,.left=tick==39||tick==41};
+  return 0;
+ }
  if(tick!=3&&tick!=4&&tick!=5)return 1;
  *d=(struct rel_sample){.x=tick==3?7:0,.y=tick==3?11:0,.left=tick==4};
  return 0;
@@ -63,9 +68,12 @@ static status on_handle(handle h,const struct guid*g,void**p){
 static status free_fake(void*p){(void)p;return 0;}
 static status read_key(struct text_in*m,struct key*k){
  (void)m;
- if(tick==34||tick==36)*k=(struct key){.scan=18};
- else if(tick==35)*k=(struct key){.scan=23};
- else if(tick==37)*k=(struct key){.unicode='n'};
+ if(tick==34)*k=(struct key){.scan=14};
+ else if(tick==35)*k=(struct key){.unicode='\t'};
+ else if(tick==36||tick==37)*k=(struct key){.unicode='w'};
+ else if(tick==43||tick==45)*k=(struct key){.scan=18};
+ else if(tick==38||tick==44)*k=(struct key){.scan=23};
+ else if(tick==46)*k=(struct key){.unicode='n'};
  else return 1;
  return 0;
 }
@@ -83,10 +91,13 @@ static status delay(size_t n){
   assert(mx==191&&my==191&&!selected_settings);
   assert(pressed==(tick==32));
  }
- if(tick==34||tick==36)assert(last_flags&FW_NATIVE_PROMPT);
- if(tick==35)assert(!(last_flags&FW_NATIVE_PROMPT));
+ if((tick>=34&&tick<=37)||tick==39||tick==40)assert(last_flags&FW_NET_OPEN);
+ if(tick==38||tick==41||tick==42)assert(!(last_flags&FW_NET_OPEN));
+ if(tick>=36)assert(clock_calls==1);
+ if(tick==43||tick==45)assert(last_flags&FW_NATIVE_PROMPT);
+ if(tick==44)assert(!(last_flags&FW_NATIVE_PROMPT));
  tick++;
- assert(tick<=37);
+ assert(tick<=46);
  return 0;
 }
 void graphics_firmware_buffer(uint32_t*b,unsigned stride){(void)b;(void)stride;}
@@ -100,7 +111,7 @@ void efi_usb_mouse_open(struct system_table*s,struct efi_usb_mouse*m){(void)s;m-
 int efi_usb_mouse_poll(struct efi_usb_mouse*m,int*x,int*y,unsigned*b){(void)m;(void)x;(void)y;(void)b;return 0;}
 void efi_usb_mouse_close(struct efi_usb_mouse*m){assert(!m->io);}
 enum iwl8265_probe_state efi_iwl8265_probe(struct system_table*s){(void)s;return 0;}
-enum iwl8265_clock_result efi_iwl8265_clock_test(handle h,struct system_table*s){(void)h;(void)s;return IWL_CLOCK_NOT_FOUND;}
+enum iwl8265_clock_result efi_iwl8265_clock_test(handle h,struct system_table*s){(void)h;(void)s;clock_calls++;return IWL_CLOCK_NOT_FOUND;}
 enum iwl8265_clock_result efi_iwl8265_inspect(struct system_table*s){(void)s;return IWL_CLOCK_NOT_FOUND;}
 int main(void){
  struct boot_services bs={0};
@@ -109,6 +120,6 @@ int main(void){
  struct system_table sys={.cin=handles,.conin=&in,.boot=&bs};
  struct boot_info b={.width=640,.height=480};
  efi_input_desktop(handles,&sys,&b);
- assert(tick==37&&console_reads==0);
- puts("PASS: stale absolute corner and duplicate handles, independent relative movement/click, touch release, and confirmed native handoff");
+ assert(tick==46&&console_reads==0&&clock_calls==1);
+ puts("PASS: stale absolute corner and duplicate handles, independent relative movement/click, touch release, one-shot Wi-Fi window by keyboard or pointer, and confirmed native handoff");
 }

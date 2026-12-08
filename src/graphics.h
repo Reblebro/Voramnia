@@ -3,7 +3,9 @@
 #include "uefi.h"
 #include "desktop.h"
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
-enum { FW_DESKTOP=1, FW_KEY=2, FW_POINTER=4, FW_WLAN=8, FW_8265=16, FW_8265_CSR=32, FW_CLICK=64, FW_NATIVE_PROMPT=128, FW_NET_PROMPT=256, FW_CLOCK_SHIFT=10, FW_CLOCK_MASK=15<<FW_CLOCK_SHIFT, FW_INSPECT_SHIFT=14, FW_INSPECT_MASK=15<<FW_INSPECT_SHIFT };
+enum { FW_DESKTOP=1, FW_KEY=2, FW_POINTER=4, FW_WLAN=8, FW_8265=16, FW_8265_CSR=32, FW_CLICK=64, FW_NATIVE_PROMPT=128, FW_NET_OPEN=256, FW_CLOCK_SHIFT=10, FW_CLOCK_MASK=15<<FW_CLOCK_SHIFT, FW_INSPECT_SHIFT=14, FW_INSPECT_MASK=15<<FW_INSPECT_SHIFT };
+enum { WIFI_W=500, WIFI_H=264, WIFI_RUN_X=22, WIFI_RUN_Y=180,
+       WIFI_RUN_W=222, WIFI_RUN_H=38, WIFI_CLOSE_W=40, WIFI_TITLE_H=44 };
 /* Supply width*height non-display memory, or null to disable. */
 void graphics_firmware_buffer(uint32_t*,unsigned);
 void draw_firmware_status(const struct boot_info*,const struct desktop*,unsigned);

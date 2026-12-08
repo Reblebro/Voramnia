@@ -285,3 +285,24 @@ firmware desktop, press F4 then W, and report the exact top-bar 8265
 message. The new test verifies register access and clock readiness,
 not Wi-Fi or internet. Details and test bounds are in
 [ThinkPad Wi-Fi bring-up](THINKPAD-WIFI-8265.md).
+
+## Trial 9: Wi-Fi window and complete printable ASCII in Notes
+
+The owner confirmed the Trial 8 display no longer flashed on the
+ThinkPad, but requested a visible F4 window and more Notes characters.
+F4 (or clicking the Wi-Fi status) now opens a centered window. It can
+open over Notes without deleting text. The owner can run the guarded
+clock check by W or button, close with Esc or X, and reopen the result
+without repeating the clock access. The window shows distinct firmware,
+PCI, and MAC outcomes rather than conflating those with a connection.
+It explicitly has no network connection; no credentials, scans, or
+source data are collected.
+
+Notes now preserves lowercase and has glyphs for all 95 printable
+ASCII characters, including space and commonly used symbols. Common
+curly apostrophes/quotes and long dashes enter as their ASCII equivalents.
+Notes remains volatile. Pixel tests verify ink for each of the 94
+non-space characters. QEMU checks typed apostrophe and hash, F4 over
+an open note, the preserved result, and the still-confirmed F8 handoff.
+The Trial 8-to-9 signed USB update retains the installed Pop!_OS and
+uses the existing verified USB path, not a new disk image.

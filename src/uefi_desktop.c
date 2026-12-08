@@ -27,7 +27,8 @@ enum efi_desktop_key efi_desktop_apply_key(struct desktop*d,uint16_t scan,uint16
  if(d->notes_open&&!scan){
   if(ch=='\r')ch='\n';
   if(ch==0x2018||ch==0x2019)ch=39;
-  if(ch>='a'&&ch<='z')ch-='a'-'A';
+  if(ch==0x201c||ch==0x201d)ch=34;
+  if(ch==0x2013||ch==0x2014)ch='-';
   if(ch<=127&&desktop_note_char(d,(unsigned char)ch))return EFI_DESK_APPLIED;
   return EFI_DESK_IGNORED;
  }
@@ -192,11 +193,34 @@ static void reset_absolute(struct pointer_set*set){
  for(unsigned i=0;i<set->used;i++)set->list[i].track.moving=set->list[i].track.contact=0;
  set->console.track.contact=set->console.track.moving=0;
 }
-static void apply_pointer(int dx,int dy,unsigned buttons,unsigned*flags){
+static void run_wifi_check(handle image,struct system_table*s,unsigned*flags){
+ if(*flags&FW_CLOCK_MASK)return;
+ enum iwl8265_clock_result r=(*flags&FW_WLAN)?IWL_CLOCK_WLAN_BOUND:efi_iwl8265_clock_test(image,s);
+ *flags|=(unsigned)r<<FW_CLOCK_SHIFT;
+}
+static int coord(int initial,int delta,int limit){
+ int v=initial+delta;
+ return v<0?0:v>=limit?limit-1:v;
+}
+static void apply_pointer(handle image,struct system_table*s,int dx,int dy,unsigned buttons,unsigned*flags){
  if(!dx&&!dy&&buttons==view.buttons)return;
  const int x=view.mx,y=view.my;
+ const int mx=coord(x,dx,view.w),my=coord(y,dy,view.h);
+ const int pressed=(buttons&1)&&!(view.buttons&1);
  if(buttons&~view.buttons)*flags|=FW_CLICK;
- desktop_mouse(&view,dx,dy,buttons);
+ const int badge=pressed&&mx>=272&&mx<410&&my>=7&&my<33;
+ if((*flags&FW_NET_OPEN)||badge){
+  view.mx=mx;view.my=my;view.mouse_visible=1;view.buttons=buttons;view.drag=-1;
+  if(badge){
+   *flags&=~FW_NATIVE_PROMPT;
+   *flags^=FW_NET_OPEN;
+  }else if(pressed){
+   int px=mx-(view.w-WIFI_W)/2,py=my-(view.h-WIFI_H)/2;
+   if(px>=WIFI_W-WIFI_CLOSE_W&&px<WIFI_W&&py>=0&&py<WIFI_TITLE_H)*flags&=~FW_NET_OPEN;
+   else if(px>=WIFI_RUN_X&&px<WIFI_RUN_X+WIFI_RUN_W&&py>=WIFI_RUN_Y&&py<WIFI_RUN_Y+WIFI_RUN_H)
+    run_wifi_check(image,s,flags);
+  }
+ }else desktop_mouse(&view,dx,dy,buttons);
  if(view.mx!=x||view.my!=y)*flags|=FW_POINTER;
 }
 void efi_input_desktop(handle image,struct system_table*s,const struct boot_info*b){
@@ -215,10 +239,10 @@ void efi_input_desktop(handle image,struct system_table*s,const struct boot_info
  if(wifi==IWL_REGISTERS_READ)flags|=FW_8265_CSR;
  if(wifi>=IWL_FOUND&&!(flags&FW_WLAN))flags|=(unsigned)efi_iwl8265_inspect(s)<<FW_INSPECT_SHIFT;
  if(s->conout&&s->conout->output){
-  if(direct.io)s->conout->output(s->conout,L"Voramnia Trial 8: USB boot mouse interface ready.\r\n");
-  if(rel.used||rel.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 8: firmware relative pointer interface found.\r\n");
-  if(abs.used||abs.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 8: firmware absolute pointer interface found.\r\n");
-  s->conout->output(s->conout,L"Voramnia Trial 8: entering firmware input desktop.\r\n");
+  if(direct.io)s->conout->output(s->conout,L"Voramnia Trial 9: USB boot mouse interface ready.\r\n");
+  if(rel.used||rel.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 9: firmware relative pointer interface found.\r\n");
+  if(abs.used||abs.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 9: firmware absolute pointer interface found.\r\n");
+  s->conout->output(s->conout,L"Voramnia Trial 9: entering firmware input desktop.\r\n");
  }
  /* Allocate only ordinary Boot Services memory; do not use GOP's framebuffer
   * as a scratch surface. Cap this at 64 MiB and leave a no-allocation path. */
@@ -238,21 +262,18 @@ void efi_input_desktop(handle image,struct system_table*s,const struct boot_info
   if(in&&in->read){
    struct key key={0};
    if(in->read(in,&key)==0){
-    const unsigned prompt=flags&(FW_NATIVE_PROMPT|FW_NET_PROMPT);
-    flags&=~(FW_NATIVE_PROMPT|FW_NET_PROMPT);
-    if(prompt==FW_NATIVE_PROMPT&&!key.scan&&(key.unicode=='n'||key.unicode=='N')){
-     if(((flags&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT)!=IWL_CLOCK_CLEANUP)break;
-    }else if(prompt==FW_NET_PROMPT&&!key.scan&&(key.unicode=='w'||key.unicode=='W')){
-     if(!((flags&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT)){
-      enum iwl8265_clock_result result=(flags&FW_WLAN)?IWL_CLOCK_WLAN_BOUND:efi_iwl8265_clock_test(image,s);
-      flags|=(unsigned)result<<FW_CLOCK_SHIFT;
-     }
-    }else if(key.scan==SCAN_F4&&!view.notes_open){
-     /* Reopen the panel to make it clear F4 works. W never repeats a
-      * clock operation once a result was captured on this boot. */
-     flags|=FW_NET_PROMPT;
+    if(key.scan==SCAN_F4){
+     flags=(flags&~FW_NATIVE_PROMPT)^FW_NET_OPEN;
      flags|=FW_KEY;
-    }else if(!prompt||key.scan!=SCAN_ESCAPE){
+     view.drag=-1;
+    }else if(flags&FW_NET_OPEN){
+     if(key.scan==SCAN_ESCAPE)flags&=~FW_NET_OPEN;
+     else if(!key.scan&&(key.unicode=='w'||key.unicode=='W'))run_wifi_check(image,s,&flags);
+    }else if(flags&FW_NATIVE_PROMPT){
+     flags&=~FW_NATIVE_PROMPT;
+     if(!key.scan&&(key.unicode=='n'||key.unicode=='N')&&
+        ((flags&FW_CLOCK_MASK)>>FW_CLOCK_SHIFT)!=IWL_CLOCK_CLEANUP)break;
+    }else{
      enum efi_desktop_key result=efi_desktop_apply_key(&view,key.scan,key.unicode);
      if(result==EFI_DESK_NATIVE)flags|=FW_NATIVE_PROMPT|FW_KEY;
      if(result==EFI_DESK_APPLIED)flags|=FW_KEY;
@@ -263,13 +284,13 @@ void efi_input_desktop(handle image,struct system_table*s,const struct boot_info
   unsigned buttons=relative_frame(&rel,&direct,&usb_buttons,&dx,&dy);
   if(dx||dy||buttons!=relative_buttons){
    relative_recent=24;
-   if(absolute_drag)apply_pointer(0,0,0,&flags);
+   if(absolute_drag)apply_pointer(image,s,0,0,0,&flags);
    absolute_drag=0;
    reset_absolute(&abs);
-   apply_pointer(dx,dy,buttons,&flags);
+   apply_pointer(image,s,dx,dy,buttons,&flags);
   }else if(!buttons&&!relative_recent){
    unsigned result=absolute_frame(&abs,&absolute_drag,&dx,&dy);
-   if(result)apply_pointer(dx,dy,absolute_drag?1u:0u,&flags);
+   if(result)apply_pointer(image,s,dx,dy,absolute_drag?1u:0u,&flags);
   }
   relative_buttons=buttons;
   if(relative_recent)relative_recent--;
