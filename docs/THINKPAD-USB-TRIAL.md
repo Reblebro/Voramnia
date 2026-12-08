@@ -226,3 +226,33 @@ handoff to the untouched native desktop path. The signed in-place
 upgrade and factory rollback use the same virtual USB. The real
 ThinkPad firmware keyboard and touchpad behavior still need a hardware
 check. The current Pop!_OS installation remains the fallback.
+
+## Trial 7: separate pointer movement from button reports
+
+On the X1 Yoga Gen 3, the owner verified Trial 6 could read the keyboard
+in the firmware desktop: Settings changed and F8 reached the Trial 6
+boot report. Touchpad/TrackPoint clicks were received, but the cursor
+stayed at an edge and clicks only opened Settings. The subsequent native
+report still showed both inputs waiting. F8 starts a fresh native
+workspace; firmware desktop changes are not persistent. This is not
+evidence that native input or Wi-Fi is working.
+
+Trial 7 reads individual EFI relative pointers before the virtual
+console, deduplicates identical interfaces, and polls the independent
+USB mouse fallback without blocking it behind absolute reports. Absolute
+reports with no contact, invalid coordinates, or only a fixed contact
+point do not reposition the cursor. Consecutive valid contact positions
+can establish an active absolute drag; releasing does not jump to a
+stale coordinate. Recent relative input takes priority. The top bar
+distinguishes actual on-screen movement from a button event. F8 opens
+a warning instead of leaving the firmware desktop; N confirms and Esc
+cancels. These changes are before ExitBootServices, not native drivers.
+
+Verification: the host UEFI loop test covers a fixed corner that would
+open Settings, independent motion and click, duplicate handles, absolute
+contact and release, and the native confirmation/cancel path. QEMU
+without an 8042 verifies USB keyboard, pointer, Notes, and explicit
+native handoff. The guided signed update is restricted to Trial 6 on a
+verified USB volume; neither networking nor internal storage changes
+are part of this build. Physical Trial 7 acceptance still requires
+separate touchpad and TrackPoint movement/click checks.

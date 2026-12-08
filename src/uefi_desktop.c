@@ -9,6 +9,19 @@ int efi_pointer_pixel(uint64_t val,uint64_t min,uint64_t max,int pixels,int*out)
  *out=(int)((val-min)*(uint64_t)(pixels-1)/(max-min));
  return 1;
 }
+unsigned efi_absolute_sample(struct efi_absolute_track*t,int x,int y,unsigned contact){
+ if(!contact){
+  unsigned release=t->moving?EFI_ABS_RELEASE:0;
+  t->contact=t->moving=0;
+  return release;
+ }
+ if(!t->contact){t->x=x;t->y=y;t->contact=1;return 0;}
+ if(t->x==x&&t->y==y)return 0;
+ t->x=x;t->y=y;
+ if(t->moving)return EFI_ABS_MOVE;
+ t->moving=1;
+ return EFI_ABS_MOVE|EFI_ABS_PRESS;
+}
 enum efi_desktop_key efi_desktop_apply_key(struct desktop*d,uint16_t scan,uint16_t ch){
  if(scan==SCAN_F8)return EFI_DESK_NATIVE;
  if(d->notes_open&&!scan){
@@ -72,7 +85,11 @@ typedef status (*find_handles)(unsigned,const struct guid*,void*,size_t*,handle*
 typedef status (*get_protocol)(handle,const struct guid*,void**);
 typedef status (*free_pool_fn)(void*);
 enum { POINTER_MAX=12 };
-struct pointer_set {void*list[POINTER_MAX];unsigned used;};
+struct pointer_entry {void*protocol; unsigned buttons; struct efi_absolute_track track;};
+struct pointer_set {
+ struct pointer_entry list[POINTER_MAX],console;
+ unsigned used;
+};
 static struct guid rel_id={0x31878c87,0x0b75,0x11d5,{0x9a,0x4f,0,0x90,0x27,0x3f,0xc1,0x4d}};
 static struct guid abs_id={0x8d59d32b,0xc655,0x4ae9,{0x9b,0x15,0xf2,0x59,0x04,0x99,0x2a,0x43}};
 static struct guid wifi1={0x0da55bc9,0x45f8,0x4bb4,{0x87,0x19,0x52,0x24,0xf1,0x8a,0x4d,0x45}};
@@ -90,44 +107,95 @@ static void* resolve_protocol(struct system_table*s,struct guid*id){
 static void fetch_pointers(struct system_table*s,struct guid*id,struct pointer_set*set){
  struct boot_services*b=s->boot;
  set->used=0;
+ set->console=(struct pointer_entry){0};
  if(!b->fn[36]||!b->fn[16]||!b->fn[6]){
-  void*p=resolve_protocol(s,id);
-  if(p)set->list[set->used++]=p;
+  set->console.protocol=resolve_protocol(s,id);
   return;
  }
  size_t count=0;handle*handles=0;
  if(((find_handles)b->fn[36])(2,id,0,&count,&handles)!=0||!handles)return;
- for(size_t i=0;i<count&&i<POINTER_MAX;i++){
+ for(size_t i=0;i<count&&i<128;i++){
   void*p=0;
-  if(((get_protocol)b->fn[16])(handles[i],id,&p)==0&&p)
-   set->list[set->used++]=p;
+  if(((get_protocol)b->fn[16])(handles[i],id,&p)!=0||!p)continue;
+  if(handles[i]==s->cin||handles[i]==s->cout){set->console.protocol=p;continue;}
+  if(set->used==POINTER_MAX)continue;
+  unsigned j=0;
+  while(j<set->used&&set->list[j].protocol!=p)j++;
+  if(j==set->used)set->list[set->used++]=(struct pointer_entry){.protocol=p};
  }
+ for(unsigned i=0;i<set->used;i++)
+  if(set->list[i].protocol==set->console.protocol)set->console.protocol=0;
  ((free_pool_fn)b->fn[6])(handles);
 }
-static int pointer_event(const struct pointer_set*rel,const struct pointer_set*abs,int*dx,int*dy,unsigned*buttons){
- for(unsigned i=0;i<abs->used;i++){
-  struct absolute_pointer*a=abs->list[i];
-  if(!a->get||!a->mode)continue;
-  struct absolute_state data;
-  if(a->get(a,&data)==0){
-   int x,y;
-   if(efi_pointer_pixel(data.x,a->mode->minx,a->mode->maxx,view.w,&x)&&
-      efi_pointer_pixel(data.y,a->mode->miny,a->mode->maxy,view.h,&y)){
-    *dx=x-view.mx;*dy=y-view.my;*buttons=data.buttons&3;
-    if(*dx||*dy||*buttons!=view.buttons)return 1;
-   }
+static int bounded_delta(int32_t v){return v<-32768?-32768:v>32768?32768:v;}
+static int read_relative(struct pointer_entry*e,int*dx,int*dy){
+ struct relative_pointer*r=e->protocol;
+ struct relative_state data={0};
+ if(!r||!r->get||r->get(r,&data)!=0)return 0;
+ *dx+=bounded_delta(data.x);*dy+=bounded_delta(data.y);
+ e->buttons=(unsigned)!!data.left|((unsigned)!!data.right<<1);
+ return 1;
+}
+static unsigned relative_frame(struct pointer_set*set,struct efi_usb_mouse*usb,
+                               unsigned*usb_buttons,int*dx,int*dy){
+ int found=0;
+ unsigned buttons=0;
+ for(unsigned i=0;i<set->used;i++){
+  found|=read_relative(&set->list[i],dx,dy);
+  buttons|=set->list[i].buttons;
+ }
+ /* A console splitter may truncate small deltas or combine several devices.
+  * Read the unscaled physical interfaces first, avoid consuming one twice. */
+ if(found)set->console.buttons=0;
+ else read_relative(&set->console,dx,dy);
+ int x,y;unsigned state;
+ if(efi_usb_mouse_poll(usb,&x,&y,&state)){*dx+=x;*dy+=y;*usb_buttons=state;}
+ return buttons|set->console.buttons|*usb_buttons;
+}
+static unsigned read_absolute(struct pointer_entry*e,int*dx,int*dy,int*valid){
+ struct absolute_pointer*a=e->protocol;
+ struct absolute_state data={0};
+ if(!a||!a->get||!a->mode||a->get(a,&data)!=0)return 0;
+ *valid=1;
+ int x=0,y=0;
+ unsigned contact=(data.buttons&1)!=0 &&
+  data.x>=a->mode->minx&&data.x<=a->mode->maxx&&
+  data.y>=a->mode->miny&&data.y<=a->mode->maxy&&
+  efi_pointer_pixel(data.x,a->mode->minx,a->mode->maxx,view.w,&x)&&
+  efi_pointer_pixel(data.y,a->mode->miny,a->mode->maxy,view.h,&y);
+ unsigned result=efi_absolute_sample(&e->track,x,y,contact);
+ if(result&EFI_ABS_MOVE){*dx=x-view.mx;*dy=y-view.my;}
+ return result;
+}
+static unsigned absolute_frame(struct pointer_set*set,struct pointer_entry**active,
+                               int*dx,int*dy){
+ int seen=0;
+ unsigned result=0;
+ for(unsigned i=0;i<=set->used;i++){
+  if(i==set->used&&seen&&*active!=&set->console)break;
+  struct pointer_entry*e=i<set->used?&set->list[i]:&set->console;
+  int x=0,y=0;
+  unsigned value=read_absolute(e,&x,&y,&seen);
+  if(*active==e){
+   if(value&EFI_ABS_RELEASE)*active=0;
+   result=value;
+   *dx=x;*dy=y;
+  }else if(!*active&&!result&&(value&EFI_ABS_MOVE)){
+   *active=e;result=value|EFI_ABS_PRESS;*dx=x;*dy=y;
   }
  }
- for(unsigned i=0;i<rel->used;i++){
-  struct relative_pointer*r=rel->list[i];
-  if(!r->get)continue;
-  struct relative_state data;
-  if(r->get(r,&data)==0){
-   *dx=data.x;*dy=data.y;*buttons=!!data.left|(!!data.right<<1);
-   if(*dx||*dy||*buttons!=view.buttons)return 1;
-  }
- }
- return 0;
+ return result;
+}
+static void reset_absolute(struct pointer_set*set){
+ for(unsigned i=0;i<set->used;i++)set->list[i].track.moving=set->list[i].track.contact=0;
+ set->console.track.contact=set->console.track.moving=0;
+}
+static void apply_pointer(int dx,int dy,unsigned buttons,unsigned*flags){
+ if(!dx&&!dy&&buttons==view.buttons)return;
+ const int x=view.mx,y=view.my;
+ if(buttons&~view.buttons)*flags|=FW_CLICK;
+ desktop_mouse(&view,dx,dy,buttons);
+ if(view.mx!=x||view.my!=y)*flags|=FW_POINTER;
 }
 void efi_input_desktop(struct system_table*s,const struct boot_info*b){
  struct text_in*in=s->conin;
@@ -138,38 +206,52 @@ void efi_input_desktop(struct system_table*s,const struct boot_info*b){
  fetch_pointers(s,&abs_id,&abs);
  struct efi_usb_mouse direct;
  efi_usb_mouse_open(s,&direct);
- if((!in||!in->read)&&!rel.used&&!abs.used&&!direct.io)return;
+ if((!in||!in->read)&&!rel.used&&!rel.console.protocol&&!abs.used&&!abs.console.protocol&&!direct.io)return;
  unsigned flags=FW_DESKTOP|(resolve_protocol(s,&wifi2)||resolve_protocol(s,&wifi1)?FW_WLAN:0);
  enum iwl8265_probe_state wifi=efi_iwl8265_probe(s);
  if(wifi>=IWL_FOUND)flags|=FW_8265;
  if(wifi==IWL_REGISTERS_READ)flags|=FW_8265_CSR;
  if(s->conout&&s->conout->output){
-  if(direct.io)s->conout->output(s->conout,L"Voramnia Trial 6: USB boot mouse interface ready.\r\n");
-  if(rel.used)s->conout->output(s->conout,L"Voramnia Trial 6: firmware relative pointer interface found.\r\n");
-  if(abs.used)s->conout->output(s->conout,L"Voramnia Trial 6: firmware absolute pointer interface found.\r\n");
-  s->conout->output(s->conout,L"Voramnia Trial 6: entering firmware input desktop.\r\n");
+  if(direct.io)s->conout->output(s->conout,L"Voramnia Trial 7: USB boot mouse interface ready.\r\n");
+  if(rel.used||rel.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 7: firmware relative pointer interface found.\r\n");
+  if(abs.used||abs.console.protocol)s->conout->output(s->conout,L"Voramnia Trial 7: firmware absolute pointer interface found.\r\n");
+  s->conout->output(s->conout,L"Voramnia Trial 7: entering firmware input desktop.\r\n");
  }
  desktop_init(&view,b->width,b->height);
  draw_firmware_status(b,&view,flags);
  draw_desktop(b,&view);
+ struct pointer_entry*absolute_drag=0;
+ unsigned relative_recent=0,relative_buttons=0,usb_buttons=0;
  for(;;){
   snapshot();
   if(in&&in->read){
-   struct key key;
+   struct key key={0};
    if(in->read(in,&key)==0){
-    enum efi_desktop_key result=efi_desktop_apply_key(&view,key.scan,key.unicode);
-    if(result==EFI_DESK_NATIVE)break;
-    if(result==EFI_DESK_APPLIED)flags|=FW_KEY;
+    if((flags&FW_NATIVE_PROMPT)&&!key.scan&&(key.unicode=='n'||key.unicode=='N'))
+     break;
+    const int canceled=!!(flags&FW_NATIVE_PROMPT);
+    flags&=~FW_NATIVE_PROMPT;
+    if(!canceled||key.scan!=SCAN_ESCAPE){
+     enum efi_desktop_key result=efi_desktop_apply_key(&view,key.scan,key.unicode);
+     if(result==EFI_DESK_NATIVE)flags|=FW_NATIVE_PROMPT|FW_KEY;
+     if(result==EFI_DESK_APPLIED)flags|=FW_KEY;
+    }
    }
   }
-  int dx,dy;unsigned buttons;
-  int got=pointer_event(&rel,&abs,&dx,&dy,&buttons);
-  if(!got||!(dx||dy||buttons!=view.buttons))
-   got=efi_usb_mouse_poll(&direct,&dx,&dy,&buttons);
-  if(got&&(dx||dy||buttons!=view.buttons)){
-   desktop_mouse(&view,dx,dy,buttons);
-   flags|=FW_POINTER;
+  int dx=0,dy=0;
+  unsigned buttons=relative_frame(&rel,&direct,&usb_buttons,&dx,&dy);
+  if(dx||dy||buttons!=relative_buttons){
+   relative_recent=24;
+   if(absolute_drag)apply_pointer(0,0,0,&flags);
+   absolute_drag=0;
+   reset_absolute(&abs);
+   apply_pointer(dx,dy,buttons,&flags);
+  }else if(!buttons&&!relative_recent){
+   unsigned result=absolute_frame(&abs,&absolute_drag,&dx,&dy);
+   if(result)apply_pointer(dx,dy,absolute_drag?1u:0u,&flags);
   }
+  relative_buttons=buttons;
+  if(relative_recent)relative_recent--;
   redraw_desktop(b,&previous,&view);
   draw_firmware_status(b,&view,flags);
   if(delay(5000)!=0)break;

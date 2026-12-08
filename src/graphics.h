@@ -3,7 +3,7 @@
 #include "uefi.h"
 #include "desktop.h"
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
-enum { FW_DESKTOP=1, FW_KEY=2, FW_POINTER=4, FW_WLAN=8, FW_8265=16, FW_8265_CSR=32 };
+enum { FW_DESKTOP=1, FW_KEY=2, FW_POINTER=4, FW_WLAN=8, FW_8265=16, FW_8265_CSR=32, FW_CLICK=64, FW_NATIVE_PROMPT=128 };
 void draw_firmware_status(const struct boot_info*,const struct desktop*,unsigned);
 #endif
 void draw_desktop(const struct boot_info*,const struct desktop*);

@@ -9,7 +9,7 @@ static const uint8_t letters[36][7]={
 static const struct boot_info* fb;
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
 static unsigned firmware_status;
-#define TRIAL_TAG "6"
+#define TRIAL_TAG "7"
 #else
 #define TRIAL_TAG "5"
 #endif
@@ -212,7 +212,8 @@ static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(
   rect(272,7,138,26,0x1b2438);
   text(278,10,firmware_status&FW_WLAN?"EFI WI-FI FOUND":firmware_status&FW_8265_CSR?"8265 REGISTERS READ":firmware_status&FW_8265?"8265 WI-FI FOUND":"NO EFI WI-FI",1,0xbfc4d9);
   text(278,22,firmware_status&FW_KEY?"KEY OK":"KEY WAIT",1,firmware_status&FW_KEY?0x70e0b1:0xbfc4d9);
-  text(340,22,firmware_status&FW_POINTER?"MOUSE OK":"MOUSE WAIT",1,firmware_status&FW_POINTER?0x70e0b1:0xbfc4d9);
+  text(340,22,firmware_status&FW_POINTER?"MOTION OK":"MOTION WAIT",1,firmware_status&FW_POINTER?0x70e0b1:0xbfc4d9);
+  if(d->w>=800)text(414,22,firmware_status&FW_CLICK?"CLICK OK":"CLICK WAIT",1,firmware_status&FW_CLICK?0x70e0b1:0xbfc4d9);
  }else
 #endif
  {
@@ -224,7 +225,8 @@ static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(
  rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W,4,NOTES_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W+8,12,"NOTES",2,0xe5e8f6);for(int i=0;i<ICON_COUNT;i++)if(i!=d->selected)icon_draw(d,i);icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
  if(firmware_status&FW_DESKTOP)
-  text(300,h-13,"F3 SETTINGS / F5 NOTES / F8 NATIVE BOOT",1,0xbfc4d9);
+  text(300,h-13,firmware_status&FW_NATIVE_PROMPT?
+   "INPUT MAY STOP / N TO CONTINUE / ESC CANCEL":"F3 SETTINGS / F5 NOTES / F8 NATIVE TEST",1,0xbfc4d9);
  else
 #endif
  text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);
@@ -253,8 +255,10 @@ void draw_trial_status(const struct boot_info*b,const struct desktop*d,unsigned 
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
 void draw_firmware_status(const struct boot_info*b,const struct desktop*d,unsigned flags){
  if(flags==firmware_status)return;
+ const unsigned prompt=(flags^firmware_status)&FW_NATIVE_PROMPT;
  firmware_status=flags;fb=b;
  region(d,0,0,d->w,TOP_H);
+ if(prompt)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);
 }
 #endif
 void draw_desktop(const struct boot_info*b,const struct desktop*d){fb=b;writes=0;region(d,0,0,d->w,d->h);}

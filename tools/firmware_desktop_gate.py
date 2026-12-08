@@ -110,6 +110,10 @@ def run(args):
                 frame_until(qmp,out,"notes-typed",lambda f:
                     crop(f,nx+19,ny+65,30,24)!=crop(blank,nx+19,ny+65,30,24))
                 qmp.key("f8")
+                time.sleep(.20)
+                if b"EXIT_BOOT_SERVICES OK" in serial.read_bytes():
+                    raise RuntimeError("F8 left the input workspace without confirmation")
+                qmp.key("n")
                 serial_contains(proc,serial,b"EXIT_BOOT_SERVICES OK")
                 serial_contains(proc,serial,b"INPUT LOOP READY WITHOUT 8042")
                 serial_contains(proc,serial,b"INPUT LOOP HEARTBEAT")
@@ -129,7 +133,7 @@ def run(args):
           "native_handoff":True,"boot_media_unchanged":True,
           "entry":"explicit R" if args.explicit else "automatic no-8042 fallback"}
     (out/"receipt.json").write_text(json.dumps(data,indent=2)+"\n")
-    print("PASS: no-PS/2 USB HID keyboard and click, Notes, F8 native boot, unchanged image.")
+    print("PASS: no-PS/2 USB HID keyboard and click, Notes, F8+N native boot, unchanged image.")
 
 
 if __name__=="__main__":

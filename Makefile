@@ -96,6 +96,8 @@ test: all
 	python3 tests/test_thinkpad_input_report.py
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_efi_desktop.c src/uefi_desktop.c src/desktop.c src/iwl8265_probe.c -o build/test_efi_desktop
 	./build/test_efi_desktop
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fshort-wchar -DVORAMNIA_FIRMWARE_DESKTOP -Isrc tests/test_firmware_pointer.c src/uefi_desktop.c src/desktop.c -o build/test_firmware_pointer
+	./build/test_firmware_pointer
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_fw.c src/iwl8265_fw.c -o build/test_iwl8265_fw
 	./build/test_iwl8265_fw
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_report_qr.c src/report_qr.c -o build/test_report_qr
