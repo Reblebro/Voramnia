@@ -3,6 +3,11 @@
 #include "uefi.h"
 #include "iwl8265_native.h"
 #include "dmar_guard.h"
+/* Caller owns this object for the whole transaction. Do not retain EFI pointers. */
+struct dmar_native_probe {const struct vm*vm;const struct dmar_guard*guard;};
+enum dmar_identity dmar_native_prepare(const struct boot_info*,struct vm*,int,
+                                      struct dmar_native_probe*);
+int dmar_native_read(void*,uint64_t,unsigned,uint32_t*);
 struct dmar_preflight_report {
  enum iwl_native_result pci;
  enum dmar_identity dma;

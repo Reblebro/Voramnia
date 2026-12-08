@@ -3,6 +3,7 @@
 #include "dmar_guard.h"
 #include "iwl8265_boot_core.h"
 #include "memory.h"
+/* Verify the exact RAM view without reading or writing it. */
 typedef void* (*iwl_dma_cpu_view)(void*,uint64_t,size_t);
 struct iwl8265_native_dma {
  struct physmem*mem;

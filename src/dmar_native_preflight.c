@@ -1,5 +1,4 @@
 #include "dmar_native_preflight.h"
-struct probe {const struct vm*v;const struct dmar_guard*d;};
 static uint64_t le(const uint8_t*p,unsigned n){
  uint64_t x=0;for(unsigned i=0;i<n;i++)x|=(uint64_t)p[i]<<(i*8);return x;
 }
@@ -30,16 +29,31 @@ static int map_unit(const struct boot_info*b,struct vm*v,uint64_t a){
  }
  return vm_map(v,a,4096,VM_UC)&&ro_page(v,a);
 }
-static int read_unit(void*ctx,uint64_t a,unsigned off,uint32_t*out){
- const struct probe*p=ctx;
+int dmar_native_read(void*ctx,uint64_t a,unsigned off,uint32_t*out){
+ const struct dmar_native_probe*p=ctx;
+ if(!p||!p->guard||!p->vm||!out||p->guard->units>DMAR_MAX_UNITS)return 0;
  if(off!=0&&off!=8&&off!=0x1c&&off!=0x64)return 0;
  unsigned known=0;
- for(unsigned i=0;i<p->d->units;i++)if(p->d->regs[i]==a)known=1;
+ for(unsigned i=0;i<p->guard->units;i++)if(p->guard->regs[i]==a)known=1;
  uint64_t phys=0,access=0;
- if(!known||!vm_lookup(p->v,a+off,&phys,&access)||phys!=a+off||
+ if(!known||!vm_lookup(p->vm,a+off,&phys,&access)||phys!=a+off||
     (access&(VM_W|VM_UC))!=VM_UC)return 0;
  *out=*(volatile const uint32_t*)(uintptr_t)(a+off);
  return *out!=UINT32_MAX;
+}
+enum dmar_identity dmar_native_prepare(const struct boot_info*b,struct vm*v,int own_paging,
+                                      struct dmar_native_probe*out){
+ if(!out)return DMAR_UNKNOWN;
+ *out=(struct dmar_native_probe){0};
+ if(!b||!v||!b->acpi.wlan_dmar.valid||!b->acpi.wlan_dmar.units||
+    b->acpi.wlan_dmar.units>DMAR_MAX_UNITS)return DMAR_UNKNOWN;
+ const struct dmar_guard*d=&b->acpi.wlan_dmar;
+ if(d->require_translation)return DMAR_POLICY;
+ if(!own_paging)return DMAR_UNKNOWN;
+ for(unsigned i=0;i<d->units;i++)if(!map_unit(b,v,d->regs[i]))return DMAR_UNKNOWN;
+ out->vm=v;
+ out->guard=d;
+ return dmar_guard_identity(d,dmar_native_read,out);
 }
 void dmar_native_preflight(const struct boot_info*b,struct vm*v,const struct pci_inventory*inv,
                            pci_read pci,int config_ok,int own_paging,struct dmar_preflight_report*out){
@@ -49,11 +63,8 @@ void dmar_native_preflight(const struct boot_info*b,struct vm*v,const struct pci
  const struct dmar_guard*d=&b->acpi.wlan_dmar;
  if(!d->valid||d->units>DMAR_MAX_UNITS)return;
  out->units=d->units;
- if(d->require_translation){out->dma=DMAR_POLICY;return;}
- if(!own_paging)return;
- for(unsigned i=0;i<d->units;i++)if(!map_unit(b,v,d->regs[i]))return;
- struct probe p={v,d};
- out->dma=dmar_guard_identity(d,read_unit,&p);
+ struct dmar_native_probe p;
+ out->dma=dmar_native_prepare(b,v,own_paging,&p);
 }
 void dmar_preflight_text(const struct dmar_preflight_report*s,char out[DMAR_REPORT_LEN]){
  static const char fmt[]="VORA-DMA1 T=13 P=00 D=00 N=00 B=00";

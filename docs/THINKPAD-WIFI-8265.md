@@ -376,3 +376,28 @@ with a register model only and remain out of the owner bundle until
 the physical mapping and trusted bus-master binding are complete.
 
 Reference: [Linux legacy 8000-series upload and master stop](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c).
+
+### Native INIT preparation (development checkpoint, not a release)
+
+The read-only Trial 13 result is not a DMA permission token. A future opt-in
+INIT child must repeat native PCI, D0, and DMAR checks on the same boot.
+`iwl8265_platform_prepare` wires the verified platform callbacks without
+enabling PCI memory decode, bus mastering, the radio, or host interrupts:
+
+- Both 4 KiB Flow Handler BAR pages must be free of prior mappings and RAM,
+  reserved, or EFI runtime overlap before the kernel maps either page UC.
+- VT-d observations come from read-only identity mappings; prepare and expose
+  can re-read each unit instead of reusing the UI's previous conclusion.
+- The staging and RX reservation must fit one non-runtime conventional
+  EFI WB range below 4 GiB, be allocator-owned and avoid reserved DMA
+  regions. The CPU mapping is checked across the entire extent, including
+  both sides of 2 MiB boundaries, not just the first address.
+- The current tests refuse active or unknown remapping, preexisting BAR
+  aliases, an unsafe second BAR page, mismatched page types and permissions.
+  They don't emulate the 8265 itself; the physical USB still runs Trial 13.
+
+Still required before trying INIT on real hardware: the bounded 8265
+ownership/NIC-access state machine, exact PCI Command transitions at the
+DMA handoff, and a verified shutdown before releasing or reusing DMA memory.
+The INIT test must not start ordinary TX queues or associate with an access
+point. If quiescence cannot be shown, keep buffers reserved until power-off.

@@ -111,6 +111,21 @@ int main(void){
  assert(!iwl_native_map_clock_page(&seed,&vm,descs,sizeof descs,40)); /* Runtime overlap. */
  reset();assert(vm_map(&vm,seed.base,4096,VM_UC));
  assert(!iwl_native_map_clock_page(&seed,&vm,descs,sizeof descs,40)); /* Other mapping. */
+ reset();assert(iwl_native_map_flow_pages(&seed,&vm,descs,sizeof descs,40));
+ uint64_t pa=0,access=0;
+ assert(vm_lookup(&vm,seed.base+8191,&pa,&access)&&pa==seed.base+8191&&(access&VM_UC)==VM_UC);
+ reset();put(descs,4,7);put(descs+8,8,seed.base+4096);put(descs+24,8,1);
+ assert(!iwl_native_map_flow_pages(&seed,&vm,descs,sizeof descs,40)); /* Page two overlaps RAM. */
+ assert(!vm_lookup(&vm,seed.base,0,0)); /* Never partially map an unsafe pair. */
+ put(descs,4,11);put(descs+32,8,1ULL<<63);
+ assert(!iwl_native_map_flow_pages(&seed,&vm,descs,sizeof descs,40)); /* Runtime MMIO. */
+ put(descs+32,8,0);assert(iwl_native_map_flow_pages(&seed,&vm,descs,sizeof descs,40));
+ reset();assert(vm_map(&vm,seed.base+4096,4096,VM_UC));
+ assert(!iwl_native_map_flow_pages(&seed,&vm,descs,sizeof descs,40)); /* Existing page two. */
+ assert(!vm_lookup(&vm,seed.base,0,0));
+ reset();seed.length=4096;
+ assert(!iwl_native_map_flow_pages(&seed,&vm,descs,sizeof descs,40));
+ assert(iwl_native_map_clock_page(&seed,&vm,descs,sizeof descs,40));
  reset();inventory.count=inventory.total=0;assert(observe()==IWL_NATIVE_MISSING);
  reset();inventory.total=257;assert(observe()==IWL_NATIVE_AMBIGUOUS);
  reset();inventory.devices[1]=inventory.devices[0];inventory.count=inventory.total=2;

@@ -76,22 +76,36 @@ enum iwl_native_result iwl_native_validate(const struct iwl_native_seed*s,const 
  return caps_ok(s,rd,ctx,cmd);
 }
 
-int iwl_native_map_clock_page(const struct iwl_native_seed*s,struct vm*v,const void*map,size_t len,size_t stride){
- if(!s||!s->found||!bar_values(s)||!v||!v->used||!map||stride<40||!len||
-    len%stride||len/stride>8192||vm_lookup(v,s->base,0,0))return 0;
- /* A BAR may be absent altogether from the EFI memory map. If it is listed,
-  * require ordinary MMIO only; never use firmware runtime, RAM or reserved pages. */
+static int native_map_bar(const struct iwl_native_seed*s,struct vm*v,const void*map,
+                          size_t len,size_t stride,uint64_t bytes){
+ if(!s||!s->found||!bar_values(s)||s->length<bytes||!v||!v->used||!map||
+    stride<40||!len||len%stride||len/stride>8192)return 0;
+ /* Check every page before installing any mapping, including the Flow Handler
+  * on page two. Never borrow another mapping even when it already looks UC. */
+ for(uint64_t at=s->base;at<s->base+bytes;at+=4096)
+  if(vm_lookup(v,at,0,0))return 0;
  const uint8_t*m=map;
  for(size_t i=0;i<len;i+=stride){
   const uint8_t*d=m+i;
   uint64_t start=le(d+8,8),count=le(d+24,8),attr=le(d+32,8);
   if(!count)continue;
   if((start&4095)||count>(UINT64_MAX-start)/4096)return 0;
-  if(s->base<start+count*4096&&start<s->base+4096&&
+  if(s->base<start+count*4096&&start<s->base+bytes&&
      (le(d,4)!=11||(attr&(1ull<<63))))return 0;
  }
- uint64_t addr=0,flags=0;
- return vm_map(v,s->base,4096,VM_UC)&&
-        vm_lookup(v,s->base,&addr,&flags)&&addr==s->base&&(flags&VM_UC)==VM_UC&&
-        vm_lookup(v,s->base+4095,&addr,&flags)&&addr==s->base+4095&&(flags&VM_UC)==VM_UC;
+ if(!vm_map(v,s->base,bytes,VM_UC))return 0;
+ for(uint64_t at=s->base;at<s->base+bytes;at+=4096){
+  uint64_t addr=0,flags=0;
+  if(!vm_lookup(v,at,&addr,&flags)||addr!=at||(flags&(VM_W|VM_UC))!=(VM_W|VM_UC))
+   return 0;
+ }
+ return 1;
+}
+int iwl_native_map_clock_page(const struct iwl_native_seed*s,struct vm*v,const void*map,
+                              size_t len,size_t stride){
+ return native_map_bar(s,v,map,len,stride,4096);
+}
+int iwl_native_map_flow_pages(const struct iwl_native_seed*s,struct vm*v,const void*map,
+                              size_t len,size_t stride){
+ return native_map_bar(s,v,map,len,stride,8192);
 }

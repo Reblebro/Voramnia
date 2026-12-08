@@ -97,7 +97,7 @@ ifeq ($(NATIVE_8265_TRIAL),1)
 SOURCES += native_wifi_trial native_wifi_time iwl8265_native_clock iwl8265_probe
 endif
 ifeq ($(DMA_8265_PREFLIGHT),1)
-SOURCES += dmar_native_preflight dmar_guard
+SOURCES += dmar_native_preflight dmar_guard iwl8265_native_platform
 endif
 OBJECTS := $(LAB_OBJECTS) $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
@@ -173,6 +173,8 @@ test: all
 	./build/test_iwl8265_boot
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_dmar_guard.c src/dmar_guard.c -o build/test_dmar_guard
 	./build/test_dmar_guard
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_NATIVE_8265_LAB -DVORAMNIA_8265_DMA_PREFLIGHT -Isrc tests/test_iwl8265_native_platform.c src/iwl8265_native_platform.c src/iwl8265_native.c src/vm.c -o build/test_iwl8265_native_platform
+	./build/test_iwl8265_native_platform
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_legacy_rx.c src/iwl8265_legacy_rx.c -o build/test_iwl8265_legacy_rx
 	./build/test_iwl8265_legacy_rx
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_fh_transport.c src/iwl8265_fh_transport.c src/iwl8265_legacy_rx.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_fh_transport
