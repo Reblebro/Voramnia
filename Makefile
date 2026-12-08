@@ -160,8 +160,12 @@ test: all
 	./build/test_iwl8265_rx
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_uefi_pci_dma.c src/uefi_pci_dma.c -o build/test_uefi_pci_dma
 	./build/test_uefi_pci_dma
-	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_boot.c src/iwl8265_boot.c src/iwl8265_rx.c src/iwl8265_upload.c src/iwl8265_fw.c src/uefi_pci_dma.c src/update_manifest.c -o build/test_iwl8265_boot
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_boot.c src/iwl8265_boot.c src/iwl8265_boot_core.c src/iwl8265_native_dma.c src/iwl8265_legacy_rx.c src/dmar_guard.c src/memory.c src/iwl8265_rx.c src/iwl8265_upload.c src/iwl8265_fw.c src/uefi_pci_dma.c src/update_manifest.c -o build/test_iwl8265_boot
 	./build/test_iwl8265_boot
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_dmar_guard.c src/dmar_guard.c -o build/test_dmar_guard
+	./build/test_dmar_guard
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_legacy_rx.c src/iwl8265_legacy_rx.c -o build/test_iwl8265_legacy_rx
+	./build/test_iwl8265_legacy_rx
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_report_qr.c src/report_qr.c -o build/test_report_qr
 	./build/test_report_qr > build/test_report_qr.pgm
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_state.c src/state.c src/desktop.c -o build/test_state

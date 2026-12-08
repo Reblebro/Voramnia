@@ -316,3 +316,33 @@ unless the owner photographs it.
 
 References: [ACPI PM timer](https://uefi.org/specs/ACPI/6.5/04_ACPI_Hardware_Specification.html)
 and [CPUID timing calculation in Linux](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/tsc.c).
+
+### Native firmware-startup checkpoint (not an owner build)
+
+The INIT-only upload state machine now accepts either an EFI buffer
+provider or a native one. The new provider checks the platform DMA
+remapping description, excludes firmware-reserved ranges, reserves
+one dedicated extent below 4 GiB for the RX queue and staging buffer,
+and verifies remapping state again before exposing it. With an opted-in
+DMA-protection platform, active remapping or a protected range, the
+prototype refuses rather than disabling anything. An identity-address
+check is not an IOMMU isolation domain. No firmware remapping registers
+are written, and a failed hardware shutdown must retain the extent
+instead of putting it back into the allocator.
+
+The legacy receive helper programs only channel 0, fences its descriptor
+and status buffers before the doorbell, and polls for idle with a bounded
+shutdown. RX idle is not proof that the upload service channel, firmware
+processors, or PCI mastering have stopped. The native kernel still
+needs real VT-d register/CPU mapping callbacks and a complete device
+transport with verified stop behavior. No pieces of this startup path
+are linked into Trial 12. Do not disable platform protections to test it.
+
+Off-device tests use the exact pinned API-36 bytes, cover all eleven
+INIT chunks and a synthetic completed ALIVE, and verify that remapping
+changes, corrupt tables, disallowed allocations, stale acknowledgments,
+and uncertain shutdown all refuse or retain buffers. No firmware
+binary is copied into the repository or attached to an owner update.
+
+References: [Intel VT-d architecture](https://cdrdv2-public.intel.com/831418/vt-directed-io-spec.pdf),
+[legacy 8265 RX setup in Linux](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/rx.c).
