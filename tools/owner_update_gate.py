@@ -32,12 +32,12 @@ def main():
             root=pathlib.Path(tmp)/'owner'
             owner.initialize(root,old,ha)
             disk=root/'state.img'
-            def boot(index,selected,expected,compare=True):
+            def boot(index,selected,expected,compare=True,note_mode=None,note_reference=None):
                 with owner.workspace(root):
                     current,_=owner.load_record(root)
                     if current!=selected:raise RuntimeError('wrong selected system')
                     image=owner.verify_image(root,current)
-                    result=run_boot(a,q,image,code,vars_,disk,a.out/f'boot-{index}',expected,compare)
+                    result=run_boot(a,q,image,code,vars_,disk,a.out/f'boot-{index}',expected,compare,note_mode,note_reference)
                     if digest(image)!=current:raise RuntimeError('system image mutated')
                 receipt['guest_boots']+=1
                 return result
@@ -45,16 +45,22 @@ def main():
             saved=digest(disk);receipt['phases'].append({'phase':'initial','layout':layout,'state_sha256':saved})
             owner.update(root,new,hb)
             if owner.load_record(root)!=(hb,ha) or digest(disk)!=saved:raise RuntimeError('update altered owner state')
-            if boot(2,hb,layout,False)!=layout or digest(disk)!=saved:raise RuntimeError('candidate did not preserve state')
-            receipt['phases'].append({'phase':'updated','layout':layout,'state_sha256':saved})
+            if boot(2,hb,layout,False,'write')!=layout:raise RuntimeError('candidate did not preserve layout')
+            saved=digest(disk)
+            receipt['phases'].append({'phase':'updated_with_note','layout':layout,'state_sha256':saved})
             owner.rollback(root)
             if owner.load_record(root)!=(ha,hb) or digest(disk)!=saved:raise RuntimeError('rollback altered owner state')
             if boot(3,ha,layout)!=layout or digest(disk)!=saved:raise RuntimeError('rollback did not preserve state')
             receipt['phases'].append({'phase':'rolled_back','layout':layout,'state_sha256':saved})
+            owner.update(root,new,hb)
+            if owner.load_record(root)!=(hb,ha) or digest(disk)!=saved:raise RuntimeError('reapply changed state')
+            if boot(4,hb,layout,False,'restore',a.out/'boot-2'/'notes-saved.ppm')!=layout or digest(disk)!=saved:
+                raise RuntimeError('note or layout lost after rollback and reapply')
+            receipt['phases'].append({'phase':'reapplied_with_note','layout':layout,'state_sha256':saved})
             shutil.copyfile(disk,a.out/'state.img')
         if digest(old)!=ha or digest(new)!=hb:raise RuntimeError('source image mutated')
         receipt['status']='PASS'
-        print('PASS: distinct old/new/old guest boots, owner update and rollback, persistent layout.')
+        print('PASS: old/new/old/new guest boots; manual update, rollback, reapply and persistent layout/note.')
     except Exception as e:
         receipt['error']=repr(e);raise
     finally:

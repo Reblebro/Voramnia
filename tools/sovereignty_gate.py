@@ -104,11 +104,65 @@ def settings_witness(m,vm,log,deadline,run):
     if pixels(prior)!=pixels(run/'before.ppm'):raise RuntimeError('closing Settings did not restore desktop')
     return receipts
 
+NOTE_FIXTURE=b'ABC 1\nE'
+
+def note_record(disk):
+    """Independently decode the synthetic acceptance note, not guest assertions."""
+    with disk.open('rb') as f:
+        f.seek(3*512);raw=f.read(1024)
+    if len(raw)!=1024:raise RuntimeError('truncated note journal')
+    records=[]
+    for start in (0,512):
+        p=raw[start:start+512]
+        if p[:8]!=b'VORANT01' or zlib.crc32(p[:508])!=struct.unpack_from('<I',p,508)[0]:continue
+        generation,length=struct.unpack_from('<QI',p,8)
+        if generation and length<=240:records.append((generation,p[20:20+length]))
+    if not records:raise RuntimeError('no valid note record')
+    if len(records)==2 and records[0][0]==records[1][0]:raise RuntimeError('ambiguous note generation')
+    return max(records,key=lambda x:x[0])
+
+def note_witness(m,vm,log,deadline,run,disk,mode,reference=None):
+    baseline=log.read_text(errors='replace').count('VORAMNIA: INPUT APPLIED')
+    before=digest(disk)
+    with disk.open('rb') as f:layout=f.read(3*512)
+    desktop=run/'notes-desktop.ppm';m.call('screendump',filename=str(desktop))
+    def key(k,opened,length):
+        nonlocal baseline
+        m.key(k);baseline+=1
+        s=wait(vm,log,deadline,lambda v:v.count('VORAMNIA: INPUT APPLIED')>=baseline)
+        if (last_value(s,'NOTES OPEN'),last_value(s,'NOTES LENGTH'))!=(opened,length):
+            raise RuntimeError('unexpected note editor state')
+        return s
+    if mode=='write':
+        key('f5',1,0)
+        for k,length in [('a',1),('b',2),('c',3),('spc',4),('1',5),('ret',6),('d',7),('backspace',6),('e',7)]:
+            key(k,1,length)
+        if digest(disk)!=before:raise RuntimeError('unsaved note changed storage')
+        s=key('f2',1,7)
+        if (last_value(s,'NOTE SAVED GENERATION'),last_value(s,'NOTE SAVED LENGTH'))!=(1,7):
+            raise RuntimeError('wrong note save receipt')
+    elif mode=='restore':
+        s=log.read_text(errors='replace')
+        if (last_value(s,'NOTE RESTORED GENERATION'),last_value(s,'NOTE RESTORED LENGTH'))!=(1,7):
+            raise RuntimeError('wrong restored note receipt')
+        key('f5',1,7)
+    else:raise ValueError('unsupported note test mode')
+    if note_record(disk)!=(1,NOTE_FIXTURE):raise RuntimeError('stored note differs from typed fixture')
+    shot=run/'notes-saved.ppm';m.call('screendump',filename=str(shot));visual_change(desktop,shot)
+    if reference is not None and pixels(shot)!=pixels(reference):raise RuntimeError('restored note framebuffer differs')
+    key('esc',0,7)
+    closed=run/'notes-closed.ppm';m.call('screendump',filename=str(closed))
+    if pixels(closed)!=pixels(desktop):raise RuntimeError('closing Notes did not restore desktop')
+    with disk.open('rb') as f:
+        if f.read(3*512)!=layout:raise RuntimeError('note editor changed layout sectors')
+    if mode=='restore' and digest(disk)!=before:raise RuntimeError('reading note changed storage')
+    return {'mode':mode,'generation':1,'length':7,'state_sha256':digest(disk)}
+
 def regular(path):
     if not path.is_file() or path.is_symlink(): raise ValueError('requires a regular nonsymlink file: '+str(path))
     return path.resolve()
 
-def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True):
+def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True,note_mode=None,note_reference=None):
     run.mkdir(); log=run/'serial.log'; stderr=run/'qemu.stderr'; deadline=time.monotonic()+a.timeout
     with tempfile.TemporaryDirectory(prefix='vora-') as temp:
         t=pathlib.Path(temp); nv=t/'vars.fd';shutil.copyfile(vars_,nv); sock=t/'qmp.sock'
@@ -140,13 +194,14 @@ def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True):
                     got=tuple(last_value(s,'RESTORED '+k) for k in ('GENERATION','X','Y'))
                     if got!=expected:raise RuntimeError(f'wrong restored state: {got}')
                     if compare_framebuffer and pixels(run/'before.ppm')!=pixels(run.parent/'boot-1'/'after.ppm'):raise RuntimeError('restored framebuffer differs from committed layout')
+                if note_mode:result['note']=note_witness(m,vm,log,deadline,run,disk,note_mode,note_reference)
                 time.sleep(.5);s=log.read_text(errors='replace')
                 if any(x in s for x in BAD) or vm.poll() is not None:raise RuntimeError('late guest failure')
                 m.call('quit');vm.wait(timeout=10)
                 if vm.returncode!=0:raise RuntimeError('nonzero controlled QEMU exit')
                 after=digest(disk);result['after_disk']=after
                 if run.name=='boot-1' and before==after:raise RuntimeError('state media never changed')
-                if run.name!='boot-1' and before!=after:raise RuntimeError('unexpected state media change on read-only restoration')
+                if run.name!='boot-1' and note_mode!='write' and before!=after:raise RuntimeError('unexpected state media change on read-only restoration')
                 result['layout']=expected;result['status']='PASS';return expected
             except Exception as e:
                 result['error']=repr(e);raise
@@ -169,7 +224,7 @@ def main():
     receipt={'status':'FAIL','image_sha256':initial,'code_sha256':digest(code),'vars_sha256':digest(vars_),'qemu':subprocess.check_output([q,'--version'],text=True).splitlines()[0],'guest_boots':0}
     try:
         for i in range(1,4):
-            expected=run_boot(a,q,image,code,vars_,disk,a.out/f'boot-{i}',expected);count+=1
+            expected=run_boot(a,q,image,code,vars_,disk,a.out/f'boot-{i}',expected,note_mode='write' if i==1 else 'restore',note_reference=None if i==1 else a.out/'boot-1'/'notes-saved.ppm');count+=1
             if digest(image)!=initial:raise RuntimeError('system image was mutated')
         receipt['status']='PASS';receipt['layout']=expected
     except Exception as e:receipt['error']=repr(e);raise
