@@ -23,6 +23,8 @@ static void settings_test(void){
  o=d;desktop_action(&d,STEP);assert(d.step==16);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
  o=d;desktop_action(&d,NEXT);assert(d.settings_page==SETTINGS_APPS);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
  desktop_action(&d,STEP);assert(d.step==16);
+ d.hardware.valid=1;d.hardware.ram_mib=8192;d.hardware.pci_count=d.hardware.pci_total=12;d.hardware.nvme=1;d.hardware.usb=2;d.hardware.network=1;d.hardware.paging=d.hardware.acpi=1;
+ o=d;desktop_action(&d,NEXT);assert(d.settings_page==SETTINGS_HARDWARE);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
  desktop_mouse(&d,0,0,0);o=d;desktop_mouse(&d,(w-SETTINGS_W)/2+SETTINGS_TAB_X+8-d.mx,(h-SETTINGS_H)/2+SETTINGS_TAB_Y+8-d.my,1);assert(d.settings_page==SETTINGS_UPDATES);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
  o=d;desktop_action(&d,CLOSE_SETTINGS);assert(d.step==16&&!d.settings_open);redraw_desktop(&b,&o,&d);draw_desktop(&c,&d);assert(!memcmp(p,q,bytes));
  free(p);free(q);puts("PASS: integrated settings, manual check unavailable state, modal input and incremental framebuffer equivalence.");

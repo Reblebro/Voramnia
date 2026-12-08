@@ -4,7 +4,7 @@ static void project(struct desktop*d,int i){d->icons[i].x=clamp(d->preferred[i].
 void desktop_place(struct desktop*d,int i,int x,int y){if(i<0||i>=ICON_COUNT)return;d->preferred[i].x=clamp(x,0,d->w-ICON_W);d->preferred[i].y=clamp(y,TOP_H,d->h-BOTTOM_H-ICON_H);project(d,i);}
 void desktop_resize(struct desktop*d,int w,int h){if(w<640||h<480||w>16384||h>16384)return;d->w=w;d->h=h;for(int i=0;i<ICON_COUNT;i++)project(d,i);d->mx=clamp(d->mx,0,w-1);d->my=clamp(d->my,0,h-1);d->drag=-1;}
 static void default_layout(struct desktop*d){int rows=(d->h-TOP_H-BOTTOM_H-16)/(ICON_H+12);if(rows<1)rows=1;for(int i=0;i<ICON_COUNT;i++)desktop_place(d,i,24+(i/rows)*(ICON_W+12),TOP_H+16+(i%rows)*(ICON_H+12));}
-void desktop_init(struct desktop*d,int w,int h){d->w=w;d->h=h;d->selected=0;d->step=1;d->mx=w/2;d->my=h/2;d->drag=-1;d->grab_x=d->grab_y=0;d->buttons=d->mouse_visible=d->settings_open=0;d->update_check_result=UPDATE_IDLE;d->settings_page=SETTINGS_UPDATES;d->notes_open=d->notes_storage=d->note.length=0;d->notes_status=NOTE_EMPTY;for(unsigned i=0;i<=NOTE_CAPACITY;i++)d->note.text[i]=0;default_layout(d);}
+void desktop_init(struct desktop*d,int w,int h){d->w=w;d->h=h;d->selected=0;d->step=1;d->mx=w/2;d->my=h/2;d->drag=-1;d->grab_x=d->grab_y=0;d->buttons=d->mouse_visible=d->settings_open=0;d->update_check_result=UPDATE_IDLE;d->settings_page=SETTINGS_UPDATES;d->notes_open=d->notes_storage=d->note.length=0;d->notes_status=NOTE_EMPTY;for(unsigned i=0;i<=NOTE_CAPACITY;i++)d->note.text[i]=0;unsigned char*hbytes=(unsigned char*)&d->hardware;for(unsigned i=0;i<sizeof d->hardware;i++)hbytes[i]=0;default_layout(d);}
 int desktop_note_char(struct desktop*d,unsigned char c){
  if(!d->notes_open)return 0;
  if(c==8){if(!d->note.length)return 0;d->note.text[--d->note.length]=0;}

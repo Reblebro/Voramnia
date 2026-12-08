@@ -81,15 +81,16 @@ def wait(vm,log,deadline,predicate):
         time.sleep(.1)
     raise TimeoutError('guest milestone deadline')
 
-def settings_witness(m,vm,log,deadline,run):
+def settings_witness(m,vm,log,deadline,run,hardware_page=False):
     """Prove real Settings interaction without moving icons or writing media."""
     baseline=log.read_text(errors='replace').count('VORAMNIA: INPUT APPLIED')
     prior=run/'before.ppm'; receipts=[]
     # Enum values are part of this revision's desktop/policy test contract.
     # F3 opens Updates, F4 returns unavailable, Tab advances page, Esc closes.
-    for i,(key,opened,page,decision) in enumerate([
-            ('f3',1,0,0),('f4',1,0,2),('tab',1,1,2),
-            ('tab',1,2,2),('esc',0,2,0)],1):
+    actions=[('f3',1,0,0),('f4',1,0,2),('tab',1,1,2),('tab',1,2,2)]
+    if hardware_page:actions.extend([('tab',1,3,2),('esc',0,3,0)])
+    else:actions.append(('esc',0,2,0))
+    for i,(key,opened,page,decision) in enumerate(actions,1):
         m.key(key)
         s=wait(vm,log,deadline,lambda v:v.count('VORAMNIA: INPUT APPLIED')>=baseline+i)
         actual=tuple(last_value(s,k) for k in ('SETTINGS OPEN','SETTINGS PAGE','UPDATE DECISION'))
@@ -179,7 +180,7 @@ def run_boot(a,q,image,code,vars_,disk,run,expected,compare_framebuffer=True,not
                 m.call('screendump',filename=str(run/'before.ppm'));pixels(run/'before.ppm')
                 if expected is None:
                     # Desktop default icon 0 is (24,56) on every supported viewport.
-                    result['settings']=settings_witness(m,vm,log,deadline,run)
+                    result['settings']=settings_witness(m,vm,log,deadline,run,hardware_page=note_mode is not None)
                     if digest(disk)!=before:raise RuntimeError('Settings unexpectedly wrote state media')
                     baseline=log.read_text(errors='replace').count('VORAMNIA: INPUT APPLIED')
                     for i,key in enumerate(['right','down','right']):

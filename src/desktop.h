@@ -17,17 +17,21 @@ struct note { unsigned length; char text[NOTE_CAPACITY+1]; };
 #define SETTINGS_H 280
 #define SETTINGS_TAB_X 12
 #define SETTINGS_TAB_Y 36
-#define SETTINGS_TAB_W 144
+#define SETTINGS_TAB_W 114
 #define SETTINGS_TAB_H 24
 #define SETTINGS_STEP_Y 132
 #define SETTINGS_STEP_W 240
-enum settings_page { SETTINGS_UPDATES, SETTINGS_DESKTOP, SETTINGS_APPS, SETTINGS_PAGE_COUNT };
+enum settings_page { SETTINGS_UPDATES, SETTINGS_DESKTOP, SETTINGS_APPS, SETTINGS_HARDWARE, SETTINGS_PAGE_COUNT };
 #define SETTINGS_BUTTON_W 136
 #define SETTINGS_CHECK_Y 200
 #define SETTINGS_CHECK_W 204
 #define SETTINGS_CHECK_H 28
+struct hardware_report {
+ unsigned valid,ram_mib,pci_total,pci_count,nvme,sata,usb,network,display;
+ unsigned paging,acpi,ps2_advertised,mouse_ready,layout_storage;
+};
 struct icon { int x,y; };
-struct desktop { int w,h,selected,step; struct icon icons[ICON_COUNT],preferred[ICON_COUNT]; int mx,my,drag,grab_x,grab_y; unsigned buttons,mouse_visible,settings_open,settings_page; enum update_decision update_check_result; unsigned notes_open,notes_storage; enum note_status notes_status; struct note note; };
+struct desktop { int w,h,selected,step; struct icon icons[ICON_COUNT],preferred[ICON_COUNT]; int mx,my,drag,grab_x,grab_y; unsigned buttons,mouse_visible,settings_open,settings_page; enum update_decision update_check_result; unsigned notes_open,notes_storage; enum note_status notes_status; struct note note; struct hardware_report hardware; };
 enum action { LEFT, RIGHT, UP, DOWN, NEXT, PREVIOUS, STEP, RESET, SAVE, SETTINGS, CLOSE_SETTINGS, CHECK_UPDATES, NOTES };
 void desktop_init(struct desktop*,int,int);
 void desktop_action(struct desktop*,enum action);

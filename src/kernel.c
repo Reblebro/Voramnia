@@ -56,6 +56,16 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
 #ifndef VORAMNIA_VM_STORAGE
  log("VORAMNIA: HARDWARE PREVIEW STORAGE DISABLED\r\n");
 #endif
+ d.hardware.valid=1;d.hardware.ram_mib=valid_memory?(unsigned)(mem.free_pages/256>UINT32_MAX?UINT32_MAX:mem.free_pages/256):0;
+ d.hardware.paging=own_paging;d.hardware.acpi=b->acpi.rsdp_valid;d.hardware.ps2_advertised=b->acpi.has_8042;d.hardware.mouse_ready=mouse_ok;d.hardware.layout_storage=disk;
+ d.hardware.pci_total=pci.total;d.hardware.pci_count=pci.count;
+ for(unsigned i=0;i<pci.count;i++){const struct pci_device*p=&pci.devices[i];
+  if(p->baseclass==1&&p->subclass==8&&p->prog_if==2)d.hardware.nvme++;
+  if(p->baseclass==1&&p->subclass==6)d.hardware.sata++;
+  if(p->baseclass==0x0c&&p->subclass==3)d.hardware.usb++;
+  if(p->baseclass==2)d.hardware.network++;
+  if(p->baseclass==3)d.hardware.display++;
+ }
  draw_desktop(b,&d);log("VORAMNIA: DESKTOP READY\r\n");
  int clock=own_paging&&timer_start(&b->acpi);if(clock){__asm__ volatile("sti":::"memory");log("VORAMNIA: TIMER ARMED\r\n");for(unsigned tries=0;tries<16;tries++){__asm__ volatile("cli":::"memory");uint64_t before=timer_ticks();__asm__ volatile("sti; hlt; cli":::"memory");uint64_t after=timer_ticks();__asm__ volatile("sti":::"memory");if(after>before){value("VORAMNIA: IDLE TICKS BEFORE ",before);value("VORAMNIA: IDLE TICKS AFTER ",after);log("VORAMNIA: HALT WAKE VERIFIED\r\n");break;}}}else log("VORAMNIA: TIMER FALLBACK\r\n");
  if(b->acpi.fadt_valid&&!b->acpi.has_8042){log("VORAMNIA: NO 8042; HALTING INPUT LOOP\r\n");if(!clock)halt();while(!timer_ticks())__asm__ volatile("hlt");log("VORAMNIA: TIMER IRQ VERIFIED\r\n");for(;;)__asm__ volatile("hlt");}

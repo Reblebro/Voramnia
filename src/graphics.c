@@ -32,7 +32,7 @@ static void settings_draw(const struct desktop*d){
  rect(x,y,SETTINGS_W,SETTINGS_H,0x111827);rect(x,y,SETTINGS_W,1,0x52658b);
  rect(x,y,SETTINGS_W,32,0x1b2438);text(x+12,y+9,"SETTINGS",2,0xe5e8f6);
  rect(x+SETTINGS_W-32,y,32,32,0x303b58);text(x+SETTINGS_W-21,y+9,"X",2,0xffffff);
- const char* tabs[SETTINGS_PAGE_COUNT]={"UPDATES","DESKTOP","APPLICATIONS"};
+ const char* tabs[SETTINGS_PAGE_COUNT]={"UPDATES","DESKTOP","APPLICATIONS","HARDWARE"};
  for(unsigned i=0;i<SETTINGS_PAGE_COUNT;i++){
   int tx=x+SETTINGS_TAB_X+(int)i*SETTINGS_TAB_W;
   rect(tx,y+SETTINGS_TAB_Y,SETTINGS_TAB_W-4,SETTINGS_TAB_H,i==d->settings_page?0x394765:0x1b2438);
@@ -54,13 +54,33 @@ static void settings_draw(const struct desktop*d){
   text(x+20,y+178,"XAPK / SPLIT PACKAGES: NOT IMPLEMENTED",1,0xbfc4d9);
   text(x+20,y+200,"EXTERNAL APPLICATION EXECUTION: NOT AVAILABLE",1,0xe5e8f6);
   text(x+20,y+220,"NO FILE BROWSER OR IMPORT SERVICE IN THIS BUILD",1,0xbfc4d9);
+ }else if(d->settings_page==SETTINGS_HARDWARE){
+  const struct hardware_report*r=&d->hardware;
+  text(x+20,y+78,"HARDWARE DIAGNOSTICS",2,0xe5e8f6);
+  if(!r->valid){text(x+20,y+108,"HARDWARE REPORT NOT COLLECTED",1,0xbfc4d9);}
+  else{
+   text(x+20,y+104,"FRAMEBUFFER",1,0xbfc4d9);number(x+120,y+100,(unsigned)d->w,0xe5e8f6);text(x+190,y+104,"X",1,0xbfc4d9);number(x+208,y+100,(unsigned)d->h,0xe5e8f6);
+   text(x+20,y+124,"ALLOCATABLE FREE MIB",1,0xbfc4d9);number(x+170,y+120,r->ram_mib,0xe5e8f6);
+   text(x+20,y+144,"PCI ENUMERATED",1,0xbfc4d9);number(x+140,y+140,r->pci_count,0xe5e8f6);text(x+200,y+144,"OF",1,0xbfc4d9);number(x+225,y+140,r->pci_total,0xe5e8f6);
+   text(x+20,y+164,"NVME",1,0xbfc4d9);number(x+70,y+160,r->nvme,0xe5e8f6);
+   text(x+150,y+164,"SATA",1,0xbfc4d9);number(x+200,y+160,r->sata,0xe5e8f6);
+   text(x+280,y+164,"USB",1,0xbfc4d9);number(x+330,y+160,r->usb,0xe5e8f6);
+   text(x+20,y+184,"NETWORK",1,0xbfc4d9);number(x+80,y+180,r->network,0xe5e8f6);
+   text(x+150,y+184,"DISPLAY",1,0xbfc4d9);number(x+210,y+180,r->display,0xe5e8f6);
+   text(x+20,y+204,r->paging?"OWN PAGING: YES":"OWN PAGING: NO",1,0xbfc4d9);
+   text(x+235,y+204,r->acpi?"ACPI ROOT: YES":"ACPI ROOT: NO",1,0xbfc4d9);
+   text(x+20,y+218,r->ps2_advertised?"8042 FIRMWARE: YES":"8042 FIRMWARE: NO",1,0xbfc4d9);
+   text(x+235,y+218,r->mouse_ready?"PS2 MOUSE: READY":"PS2 MOUSE: UNAVAILABLE",1,0xbfc4d9);
+   text(x+20,y+232,r->layout_storage?"VM LAYOUT STORAGE: READY":"WRITABLE STORAGE: UNAVAILABLE",1,0xbfc4d9);
+   text(x+20,y+246,"DEVICE COUNTS DO NOT INDICATE DRIVER SUPPORT",1,0x80d9c0);
+  }
  }else{
   text(x+20,y+80,"UPDATE POLICY",2,0xbfc4d9);
   text(x+20,y+100,"MANUAL ONLY",2,0x80d9c0);
   #ifdef VORAMNIA_VM_STORAGE
-  text(x+20,y+128,"INSTALLED BUILD: OWNER PREVIEW 12 VM",1,0xe5e8f6);
+  text(x+20,y+128,"INSTALLED BUILD: OWNER PREVIEW 14 VM",1,0xe5e8f6);
 #else
-  text(x+20,y+128,"HARDWARE PREVIEW 12: STORAGE DISABLED",1,0xe5e8f6);
+  text(x+20,y+128,"HARDWARE PREVIEW 14: STORAGE DISABLED",1,0xe5e8f6);
 #endif
   text(x+20,y+144,"AUTOMATIC CHECKS / DOWNLOADS / INSTALLS: OFF",1,0xbfc4d9);
   text(x+20,y+160,"NETWORK UPDATER NOT AVAILABLE IN THIS BUILD",1,0xbfc4d9);
