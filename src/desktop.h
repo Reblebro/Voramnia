@@ -32,8 +32,8 @@ struct hardware_report {
  unsigned paging,acpi,ps2_advertised,mouse_ready,layout_storage;
 };
 struct icon { int x,y; };
-struct desktop { int w,h,selected,step; struct icon icons[ICON_COUNT],preferred[ICON_COUNT]; int mx,my,drag,grab_x,grab_y; unsigned buttons,mouse_visible,settings_open,settings_page; enum update_decision update_check_result; unsigned update_check_pending; struct offline_report offline; unsigned notes_open,notes_storage; enum note_status notes_status; struct note note; struct hardware_report hardware; };
-enum action { LEFT, RIGHT, UP, DOWN, NEXT, PREVIOUS, STEP, RESET, SAVE, SETTINGS, CLOSE_SETTINGS, CHECK_UPDATES, NOTES };
+struct desktop { int w,h,selected,step; struct icon icons[ICON_COUNT],preferred[ICON_COUNT]; int mx,my,drag,grab_x,grab_y; unsigned buttons,mouse_visible,settings_open,settings_page; enum update_decision update_check_result; unsigned update_check_pending,update_request_pending,update_request_result; struct offline_report offline; unsigned notes_open,notes_storage; enum note_status notes_status; struct note note; struct hardware_report hardware; };
+enum action { LEFT, RIGHT, UP, DOWN, NEXT, PREVIOUS, STEP, RESET, SAVE, SETTINGS, CLOSE_SETTINGS, CHECK_UPDATES, NOTES, REQUEST_UPDATE, CANCEL_UPDATE };
 void desktop_init(struct desktop*,int,int);
 void desktop_action(struct desktop*,enum action);
 void desktop_place(struct desktop*,int,int,int);

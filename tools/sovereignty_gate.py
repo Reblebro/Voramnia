@@ -231,7 +231,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix='vora-mailbox-gate-') as tmp:
             root=pathlib.Path(tmp)/'owner'
             owner_vm.initialize(root,image,initial)
-            offline_mailbox.stage(root,a.offline_payload,(0,0,17))
+            offline_mailbox.stage(root,a.offline_payload,(0,0,20))
             shutil.copyfile(root/'state.img',disk)
     else:state_image(disk)
     receipt={'status':'FAIL','image_sha256':initial,'code_sha256':digest(code),'vars_sha256':digest(vars_),'qemu':subprocess.check_output([q,'--version'],text=True).splitlines()[0],'guest_boots':0}

@@ -78,4 +78,9 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
    if(d.offline.status!=OFFLINE_ABSENT)d.update_check_result=UPDATE_NOT_READY;
   }else d.offline.status=OFFLINE_ABSENT;
  }
- redraw_desktop(b,&old,&d);value("VORAMNIA: REDRAW PIXELS ",graphics_writes());value("VORAMNIA: ICON X ",d.icons[0].x);value("VORAMNIA: ICON Y ",d.icons[0].y);value("VORAMNIA: SETTINGS OPEN ",d.settings_open);value("VORAMNIA: SETTINGS PAGE ",d.settings_page);value("VORAMNIA: UPDATE DECISION ",d.update_check_result);value("VORAMNIA: OFFLINE STATUS ",d.offline.status);value("VORAMNIA: NOTES OPEN ",d.notes_open);value("VORAMNIA: NOTES LENGTH ",d.note.length);log("VORAMNIA: INPUT APPLIED\r\n");}}
+ if(d.update_request_pending){
+  unsigned op=d.update_request_pending;d.update_request_pending=0;
+  int ok=disk&&(op==1?offline_request(&storage,(struct update_version){0,0,OWNER_PREVIEW_PATCH},&d.offline):offline_cancel(&storage));
+  d.update_request_result=ok?(op==1?1u:2u):3u;
+ }
+ redraw_desktop(b,&old,&d);value("VORAMNIA: REDRAW PIXELS ",graphics_writes());value("VORAMNIA: ICON X ",d.icons[0].x);value("VORAMNIA: ICON Y ",d.icons[0].y);value("VORAMNIA: SETTINGS OPEN ",d.settings_open);value("VORAMNIA: SETTINGS PAGE ",d.settings_page);value("VORAMNIA: UPDATE DECISION ",d.update_check_result);value("VORAMNIA: OFFLINE STATUS ",d.offline.status);value("VORAMNIA: UPDATE REQUEST ",d.update_request_result);value("VORAMNIA: NOTES OPEN ",d.notes_open);value("VORAMNIA: NOTES LENGTH ",d.note.length);log("VORAMNIA: INPUT APPLIED\r\n");}}

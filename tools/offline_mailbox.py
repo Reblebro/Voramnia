@@ -26,7 +26,7 @@ def stage(root,source,version):
                 raise ValueError('not a Voramnia state image')
             # Invalidate the old mailbox first; write new metadata last.
             def sync():f.flush();os.fsync(f.fileno())
-            f.seek(5*SECTOR);f.write(bytes(SECTOR));sync()
+            f.seek(5*SECTOR);f.write(bytes(2*SECTOR));sync()
             f.seek(8*SECTOR);f.write(payload);f.write(bytes((-len(payload))%SECTOR));sync()
             f.seek(5*SECTOR);f.write(manifest+bytes(SECTOR-len(manifest)));sync()
 
