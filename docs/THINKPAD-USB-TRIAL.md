@@ -387,3 +387,16 @@ installs only over verified Trial 16 on the external Voramnia USB. It does
 not change drive partitions or the internal disk. Use F12 to boot the USB
 and T then Y to opt in. The same Trial 10 desktop remains the default and
 the kit’s `thinkpad_restore10.py` can recover it if the chooser fails.
+
+### Trial 18 signed USB installer
+
+This installer packages the already tested Lab 18 image. The title of the
+one-boot diagnostic screen is still “VORAMNIA LAB 18”. The kit is for
+fault isolation, not a verified Wi-Fi connection. From its extracted
+folder in Pop!_OS, run `python3 thinkpad_trial18.py`. The installer pins
+the exact signed Trial 17 boot file and checks it again under the same
+lock as replacing the USB boot file. It uses the existing Intel firmware
+after verifying its hash. It never changes partitions or the internal
+disk. F12 boots the external Voramnia USB; T then Y opts in. The exact
+Trial 10 desktop remains the default and can be restored with
+`python3 thinkpad_restore10.py` from the kit if the chooser won't load.

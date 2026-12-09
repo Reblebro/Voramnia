@@ -5,6 +5,7 @@ import base64
 import ctypes
 import lzma
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -79,9 +80,12 @@ def choose_firmware(root, chosen, fetch, tell):
 
 
 def run(kit, status_only, chosen, *, key_hash, efi_hash, prior=13, target=14,
-        ask=input, tell=print, fetch=urlopen):
-    if (prior, target) not in ((13, 14), (14, 15), (15, 16), (16, 17)):
+        ask=input, tell=print, fetch=urlopen, prior_efi_hash=None):
+    if (prior, target) not in ((13, 14), (14, 15), (15, 16), (16, 17), (17, 18)):
         raise ValueError("Unsupported 8265 trial update.")
+    if target >= 18 and not re.fullmatch(r"[0-9a-f]{64}", prior_efi_hash or ""):
+        raise ValueError("This update needs the pinned signed predecessor.")
+    expected = (prior, prior_efi_hash) if prior_efi_hash else None
     mount = locate_trial_usb()
     medium = mount.stat().st_dev
     version = usb.manage(mount, "status")
@@ -95,6 +99,8 @@ def run(kit, status_only, chosen, *, key_hash, efi_hash, prior=13, target=14,
         return False
     if version != prior:
         raise ValueError(f"This installer expects signed Trial {prior} to be active. No update applied.")
+    if expected is not None:
+        usb.manage(mount, "status", expected_active=expected)
     public = kit / f"TRIAL-{target}-KEY.DER"
     payload = kit / f"{target:02d}-update"
     key = usb.key(public)
@@ -116,7 +122,7 @@ def run(kit, status_only, chosen, *, key_hash, efi_hash, prior=13, target=14,
         verified(usb.read(root / DEST, SIZE))
     if locate_trial_usb() != mount or mount.stat().st_dev != medium or usb.manage(mount, "status") != prior:
         raise ValueError("The USB changed after staging its firmware. The boot file was not updated.")
-    installed = usb.manage(mount, "apply-pinned", payload, public, key_hash, efi_hash)
+    installed = usb.manage(mount, "apply-pinned", payload, public, key_hash, efi_hash, expected_active=expected)
     if installed != target or usb.manage(mount, "status") != target:
         raise ValueError(f"Trial {target} could not be confirmed; do not reboot into the USB yet.")
     verified(usb.read(root / DEST, SIZE))
@@ -124,7 +130,7 @@ def run(kit, status_only, chosen, *, key_hash, efi_hash, prior=13, target=14,
     return True
 
 
-def main(key=None, efi=None, *, prior=13, target=14):
+def main(key=None, efi=None, *, prior=13, target=14, prior_efi_hash=None):
     if key is None or efi is None:
         from trial14_pin import KEY as key, EFI as efi
     parser = argparse.ArgumentParser(description=f"Apply signed Voramnia Trial {target} to the USB.")
@@ -137,7 +143,7 @@ def main(key=None, efi=None, *, prior=13, target=14):
         if not args.status and not sys.stdin.isatty():
             raise ValueError("Use an interactive terminal so you can confirm the USB.")
         run(Path(__file__).resolve().parent, args.status, args.firmware,
-            key_hash=key, efi_hash=efi, prior=prior, target=target)
+            key_hash=key, efi_hash=efi, prior=prior, target=target, prior_efi_hash=prior_efi_hash)
     except (OSError, ValueError, subprocess.SubprocessError, KeyError, EOFError, lzma.LZMAError) as err:
         parser.exit(1, f"Voramnia USB: {err}\n")
 

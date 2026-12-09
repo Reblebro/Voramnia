@@ -606,3 +606,8 @@ is the first attempt, or the attempt that later failed. 00 is unknown.
 High bit 80 means a valid AER comparison and its seven known fault classes;
 40–5F without bit 80 is paired adapter Device Status only. No unique
 identifiers or raw packet headers are printed in this output.
+
+The signed Trial 18 kit contains the byte-identical VM-tested Lab 18 payload.
+It deliberately makes no additional PCIe, IOMMU, or radio changes; the
+hardware test is to distinguish the failing phase. Packaging does not
+claim a ThinkPad pass or a working Wi-Fi connection.

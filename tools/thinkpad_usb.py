@@ -225,7 +225,7 @@ def identify_active(root, sha, primary, trial_key):
     raise ValueError("Active EFI does not match an authenticated USB version")
 
 
-def manage(mount, action, candidate=None, new_key=None, fingerprint=None, payload_hash=None):
+def manage(mount, action, candidate=None, new_key=None, fingerprint=None, payload_hash=None, *, expected_active=None):
     root = folder(mount / DATA)
     with lock(root):
         marker = read(root / "FACTORY.TXT", 128).decode("ascii").splitlines()
@@ -251,6 +251,9 @@ def manage(mount, action, candidate=None, new_key=None, fingerprint=None, payloa
         owner_key = root / "OWNER.DER"
         issuer = key(owner_key) if os.path.lexists(owner_key) else trusted
         active = identify_active(root, active_sha, issuer, trusted)
+        # Recheck under the same lock that will replace the active boot file.
+        if expected_active is not None and active[:2] != expected_active:
+            raise ValueError("Active EFI is not the exact signed predecessor. No update applied.")
         if action == "status":
             return active[0]
         if action == "enroll":
