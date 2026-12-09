@@ -511,3 +511,38 @@ writes on a denial, approved existing forwarding without a write, and
 the earlier verified open/restore behavior. The screen test exercises
 a real Lab 35 terminal report. This does not establish what condition
 failed on the physical ThinkPad or that a network can be joined.
+
+## Lab 36: distinguish a fixed WLAN slot from a hot-plug slot
+
+The owner's Lab 35 report was
+`VORA-INIT6 T=35 P=10 D=01 L=19 A=04 R=01 C=00 X=11 F=00 E=00 H=00 J=0000000003`.
+The first refusal is the root port reporting Slot Implemented while
+its bridge bus-master bit is off. Lab 35's preflight refused without
+starting the card. This reports a slot, not whether that slot supports
+hot-plug or currently has any slot controls enabled. Those are separate
+fields in the [PCI register layout](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/pci_regs.h#L485-L595).
+
+The additional `NATIVE_8265_FIXED_SLOT_LAB=1` mode only admits the
+isolated, live `8086:9d10` rev f1 to `8086:24fd` rev 78 route at
+`00:1c.0` to `02:00.0`. It also checks the identified PCIe root-port
+capability, no Hot-Plug or Hot-Plug Surprise, no power/latch or
+indicator mechanisms, no slot event enables or other mutating slot
+control, and a present, fault-free slot. Historical presence/link
+change status can be read without clearing it, but the snapshot must
+stay unchanged. Existing PCI command, D0, interrupt, single-device,
+link, DMA and fault gates still apply. The slot snapshot must match
+before and after the existing bridge Command write and while the
+route is in use. A changed snapshot prevents further normal use;
+cleanup still checks exact identity and placement before restoring
+the one owned bridge bit. No slot configuration, slot status, link
+control, power control, firmware policy, or interrupt settings are
+written. The regular USB build and Lab 35 behavior are unchanged.
+
+The fixture proves the narrower rule admits a modeled eligible slot
+and rejects real hot-plug, power/interlock, events, unreadable state,
+absent devices, active faults, a different bridge revision, a shared
+bus, and changed state. Status changes at or after the Command write
+demonstrate refusal and restoration. Lab 36 still requires the physical
+ThinkPad test. If it passes the gates it can attempt the already
+implemented passive scan, but no Wi-Fi join or internet support is
+part of this build.

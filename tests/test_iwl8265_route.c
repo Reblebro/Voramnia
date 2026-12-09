@@ -5,7 +5,7 @@
 
 static struct mock {
  uint32_t root[64],ep[64];
- unsigned sibling,changed,writes,fail_after_write,bad_link;
+ unsigned sibling,changed,writes,fail_after_write,bad_link,slot_changes_on_enable;
 } m;
 static struct pci_inventory inventory;
 static const struct pcie_target card={0x24fd8086,0x02800078,2,0,0};
@@ -22,6 +22,7 @@ static int change(void*ctx,const struct pcie_target*d,uint16_t from,uint16_t to)
  assert((uint16_t)m.root[1]==from);
  m.writes++;
  m.root[1]=(m.root[1]&0xffff0000u)|to;
+ if(m.slot_changes_on_enable&&(to&4))m.root[0x58/4]^=1u<<24;
  return !m.fail_after_write||m.writes>1;
 }
 static const struct iwl8265_route_io io={&m,read,change};
@@ -45,6 +46,14 @@ static int open(struct iwl8265_route*r){
  *r=(struct iwl8265_route){0};
  return iwl8265_route_open(r,&io,&inventory,&card);
 }
+#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+static void fixed_slot_fixture(void){
+ fixture();
+ m.root[0x40/4]|=1u<<24;
+ m.root[0x54/4]=1u<<18; /* No hot-plug mechanisms. */
+ m.root[0x58/4]=0x004003c0u; /* Present, and inert indicator defaults. */
+}
+#endif
 static void rejected(enum iwl8265_route_detail expected){
  struct iwl8265_route r;
  struct iwl8265_route_io read_only=io;
@@ -97,13 +106,48 @@ int main(void){
  fixture();m.root[0x84/4]=3;rejected(IWL_ROUTE_POWER_STATE);
  fixture();m.root[0x90/4]|=1u<<16;rejected(IWL_ROUTE_MSI);
  fixture();m.root[0x90/4]=0x80000011;rejected(IWL_ROUTE_MSIX);
- fixture();m.root[0x40/4]|=1u<<24;rejected(IWL_ROUTE_SLOT);
+ fixture();m.root[0x40/4]|=1u<<24;
+#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+ rejected(IWL_ROUTE_SLOT_STATUS);
+#else
+ rejected(IWL_ROUTE_SLOT);
+#endif
  fixture();m.root[0x5c/4]=8;rejected(IWL_ROUTE_ROOT_EVENTS);
  fixture();m.root[0x50/4]|=1u<<27;rejected(IWL_ROUTE_LINK);
  fixture();m.root[0x3c/4]=1u<<8;rejected(IWL_ROUTE_INTX);
  fixture();m.root[6]|=1u<<16;rejected(IWL_ROUTE_BUS_RANGE);
  fixture();m.sibling=1;rejected(IWL_ROUTE_SIBLING);
  fixture();m.root[0x80/4]&=~255u;rejected(IWL_ROUTE_NO_PM);
+#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+ fixed_slot_fixture();
+ const struct iwl8265_route_io readonly={&m,read,0};
+ assert(!iwl8265_route_inspect(&readonly,&inventory,&card)&&!m.writes);
+ assert(open(&r)&&r.fixed_slot&&r.result==IWL_ROUTE_OPENED&&m.writes==1);
+ assert(iwl8265_route_ready(&r)&&iwl8265_route_close(&r)&&m.writes==2);
+ assert(m.root[0x58/4]==0x004003c0u&&m.root[0x54/4]==(1u<<18));
+ fixed_slot_fixture();m.root[0x54/4]|=0x40u;rejected(IWL_ROUTE_SLOT_HOTPLUG);
+ fixed_slot_fixture();m.root[0x54/4]|=0x20u;rejected(IWL_ROUTE_SLOT_HOTPLUG);
+ fixed_slot_fixture();m.root[0x54/4]|=2u;rejected(IWL_ROUTE_SLOT_HARDWARE);
+ fixed_slot_fixture();m.root[0x54/4]|=1u<<17;rejected(IWL_ROUTE_SLOT_HARDWARE);
+ fixed_slot_fixture();m.root[0x58/4]|=0x20u;rejected(IWL_ROUTE_SLOT_CONTROLS);
+ fixed_slot_fixture();m.root[0x58/4]|=0x1000u;rejected(IWL_ROUTE_SLOT_CONTROLS);
+ fixed_slot_fixture();m.root[0x58/4]&=~(1u<<22);rejected(IWL_ROUTE_SLOT_STATUS);
+ fixed_slot_fixture();m.root[0x58/4]|=1u<<17;rejected(IWL_ROUTE_SLOT_STATUS);
+ fixed_slot_fixture();m.sibling=1;rejected(IWL_ROUTE_SIBLING);
+ fixed_slot_fixture();m.root[0x3c/4]=1u<<8;rejected(IWL_ROUTE_INTX);
+ fixed_slot_fixture();m.root[0x5c/4]=8;rejected(IWL_ROUTE_ROOT_EVENTS);
+ fixed_slot_fixture();m.root[2]++;rejected(IWL_ROUTE_SLOT);
+ fixed_slot_fixture();m.root[0x54/4]=UINT32_MAX;rejected(IWL_ROUTE_READ);
+ fixed_slot_fixture();m.root[0x58/4]|=0x108u<<16;
+ assert(open(&r)&&iwl8265_route_ready(&r)&&iwl8265_route_close(&r)&&m.writes==2);
+ fixed_slot_fixture();m.slot_changes_on_enable=1;
+ assert(!open(&r)&&r.attempted&&r.result==IWL_ROUTE_CHANGED&&m.writes==1);
+ assert(iwl8265_route_close(&r)&&m.writes==2);
+ fixed_slot_fixture();assert(open(&r));m.root[0x58/4]^=1u<<22;
+ assert(!iwl8265_route_ready(&r)&&r.result==IWL_ROUTE_CHANGED&&m.writes==1);
+ assert(iwl8265_route_close(&r)&&m.writes==2);
+ puts("PASS: exact modeled ThinkPad fixed slot accepted; hot-plug, unsafe controls, faults and state changes refused");
+#endif
  puts("PASS: exact route rejection codes without writes, including modeled ThinkPad bridge");
  puts("PASS: root port BME, actual single-card isolation, readback, IRQ/PM gating, and guarded restoration");
  return 0;

@@ -13,7 +13,8 @@ enum iwl8265_route_detail {
  IWL_ROUTE_MEM_OFF,IWL_ROUTE_ENDPOINT_ON,IWL_ROUTE_IDENTITY,
  IWL_ROUTE_BAD_CAPS,IWL_ROUTE_POWER_STATE,IWL_ROUTE_MSI,IWL_ROUTE_MSIX,
  IWL_ROUTE_SLOT,IWL_ROUTE_ROOT_EVENTS,IWL_ROUTE_LINK,
- IWL_ROUTE_INTX,IWL_ROUTE_BUS_RANGE,IWL_ROUTE_SIBLING,IWL_ROUTE_NO_PM
+ IWL_ROUTE_INTX,IWL_ROUTE_BUS_RANGE,IWL_ROUTE_SIBLING,IWL_ROUTE_NO_PM,
+ IWL_ROUTE_SLOT_HOTPLUG,IWL_ROUTE_SLOT_HARDWARE,IWL_ROUTE_SLOT_CONTROLS,IWL_ROUTE_SLOT_STATUS
 };
 struct iwl8265_route {
  const struct iwl8265_route_io *io;
@@ -21,6 +22,10 @@ struct iwl8265_route {
  uint32_t buses;
  uint16_t original,active;
  uint8_t exp,attempted,owned,closed;
+#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+ uint8_t fixed_slot;
+ uint32_t slot_cap,slot_state;
+#endif
  enum iwl8265_route_result result;
  enum iwl8265_route_detail detail;
 };

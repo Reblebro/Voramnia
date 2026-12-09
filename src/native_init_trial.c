@@ -625,7 +625,9 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 #endif
 }
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
-#ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
+#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+ #define TRIAL_REVISION "36"
+#elif defined(VORAMNIA_8265_ROUTE_DETAIL_LAB)
  #define TRIAL_REVISION "35"
 #elif defined(VORAMNIA_8265_SURVEY_LAB)
  #define TRIAL_REVISION "34"

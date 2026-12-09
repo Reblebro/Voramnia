@@ -15,7 +15,39 @@ static int link_ready(const struct iwl8265_route*r,unsigned exp){
  /* 8265 is Gen1 x1. Reject training or no live status. */
  return (link&(0x3ffu|(1u<<11)))==0x11;
 }
-static enum iwl8265_route_detail route_caps(const struct iwl8265_route*r,unsigned *exp){
+#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+/* Scope this exception to the exact dedicated WLAN route observed on the
+ * owner's ThinkPad. A Slot Implemented flag is not a Hot-Plug Capable flag.
+ * Never write slot, power, hot-plug or interrupt registers. */
+static enum iwl8265_route_detail fixed_slot_snapshot(const struct iwl8265_route*r,
+                                      unsigned exp,uint32_t *cap,uint32_t *state){
+ if(r->root.id!=0x9d108086u||r->root.classrev!=0x060400f1u||r->root.slot!=0x1c||
+    r->root.function||r->root.bus||r->buses!=0x020200u||
+    r->endpoint.bus!=2||r->endpoint.slot||r->endpoint.function||
+    r->endpoint.classrev!=0x02800078u)return IWL_ROUTE_SLOT;
+ uint32_t live_exp=cfg(r,&r->root,exp);
+ if(live_exp==UINT32_MAX)return IWL_ROUTE_READ;
+ if((live_exp&0x01ff00ffu)!=0x01420010u)return IWL_ROUTE_SLOT;
+ *cap=cfg(r,&r->root,exp+0x14);
+ *state=cfg(r,&r->root,exp+0x18);
+ if(*cap==UINT32_MAX||*state==UINT32_MAX)return IWL_ROUTE_READ;
+ if(*cap&0x60u)return IWL_ROUTE_SLOT_HOTPLUG;
+ if(*cap&0x2001fu)return IWL_ROUTE_SLOT_HARDWARE;
+ /* Permit only the two inert indicator fields; no control writes. */
+ if(*state&0xfc3fu)return IWL_ROUTE_SLOT_CONTROLS;
+ /* Require installed presence. Only historical presence/DLL changes may
+    already be latched; they must stay unchanged, never acknowledged. */
+ const uint32_t status=*state>>16;
+ if(!(status&0x40u)||(status&~0x148u))return IWL_ROUTE_SLOT_STATUS;
+ return IWL_ROUTE_DETAIL_NONE;
+}
+static int slot_unchanged(const struct iwl8265_route *r){
+ if(!r->fixed_slot)return 1;
+ uint32_t cap=0,state=0;
+ return !fixed_slot_snapshot(r,r->exp,&cap,&state)&&cap==r->slot_cap&&state==r->slot_state;
+}
+#endif
+static enum iwl8265_route_detail route_caps(struct iwl8265_route*r,unsigned *exp){
  const unsigned quiet=!(r->original&MASTER);
  uint32_t command=cfg(r,&r->root,4);
  if((uint16_t)command==UINT16_MAX)return IWL_ROUTE_READ;
@@ -42,7 +74,15 @@ static enum iwl8265_route_detail route_caps(const struct iwl8265_route*r,unsigne
   case 0x10:
    if(*exp||p>0xe0||((v>>20)&15)!=4)return IWL_ROUTE_BAD_CAPS;
    if(quiet){
-    if(v&(1u<<24))return IWL_ROUTE_SLOT;
+    if(v&(1u<<24)){
+#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+     enum iwl8265_route_detail why=fixed_slot_snapshot(r,p,&r->slot_cap,&r->slot_state);
+     if(why)return why;
+     r->fixed_slot=1;
+#else
+     return IWL_ROUTE_SLOT;
+#endif
+    }
     const uint32_t controls=cfg(r,&r->root,p+0x1c);
     if(controls==UINT32_MAX)return IWL_ROUTE_READ;
     if(controls&15u)return IWL_ROUTE_ROOT_EVENTS;
@@ -111,9 +151,16 @@ int iwl8265_route_open(struct iwl8265_route*r,const struct iwl8265_route_io*io,
  r->detail=io&&io->change?inspect(r,io,inv,endpoint):IWL_ROUTE_READ;
  if(r->detail)return 0;
  if(r->original&MASTER){r->result=IWL_ROUTE_ALREADY_OPEN;return 1;}
+#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+ if(!slot_unchanged(r)){r->detail=IWL_ROUTE_SLOT_STATUS;return 0;}
+#endif
  r->attempted=1;
  if(!io->change(io->ctx,&r->root,r->original,r->active)||!identity(r)||
-    (uint16_t)cfg(r,&r->root,4)!=r->active){
+    (uint16_t)cfg(r,&r->root,4)!=r->active
+#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+    ||!slot_unchanged(r)
+#endif
+   ){
   r->result=IWL_ROUTE_CHANGED;
   return 0;
  }
@@ -123,7 +170,11 @@ int iwl8265_route_open(struct iwl8265_route*r,const struct iwl8265_route_io*io,
 int iwl8265_route_ready(struct iwl8265_route*r){
  if(!r||!r->io||r->closed||
     (r->result!=IWL_ROUTE_ALREADY_OPEN&&r->result!=IWL_ROUTE_OPENED))return 0;
- if(identity(r)&&(uint16_t)cfg(r,&r->root,4)==r->active&&link_ready(r,r->exp))return 1;
+ if(identity(r)&&(uint16_t)cfg(r,&r->root,4)==r->active&&link_ready(r,r->exp)
+#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+    &&slot_unchanged(r)
+#endif
+   )return 1;
  r->result=IWL_ROUTE_CHANGED;return 0;
 }
 

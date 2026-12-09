@@ -45,12 +45,14 @@ INIT_RUNTIME_PATTERN = re.compile(INIT_CAL_PATTERN.pattern.replace("T=32", "T=33
 RUNTIME_RESULTS = ("REGULAR FIRMWARE VERIFIED", "REGULAR COMMAND TIMEOUT", "REGULAR FIRMWARE NO REPLY", "REGULAR FIRMWARE FAILED")
 INIT_SURVEY_PATTERN = re.compile(INIT_RUNTIME_PATTERN.pattern.replace("T=33", "T=34"))
 INIT_ROUTE_DETAIL_PATTERN = re.compile(INIT_SURVEY_PATTERN.pattern.replace("T=34", "T=35"))
+INIT_FIXED_SLOT_PATTERN = re.compile(INIT_ROUTE_DETAIL_PATTERN.pattern.replace("T=35", "T=36"))
 ROUTE_DETAILS = ("NOT REPORTED", "UPSTREAM TOPOLOGY UNKNOWN", "UNSUPPORTED ROOT PORT", "PCI CONFIG READ FAILED",
                  "BRIDGE MEMORY DECODE OFF", "CARD BUS MASTER ALREADY ON", "PCI IDENTITY CHANGED",
                  "ROOT CAPABILITY INVALID", "ROOT PORT NOT IN D0", "ROOT MSI ENABLED", "ROOT MSI-X ENABLED",
                  "ROOT SLOT CONTROL PRESENT", "ROOT EVENTS ENABLED", "PCIE LINK NOT READY",
                  "LEGACY INTERRUPT NOT MASKED", "SHARED BRIDGE BUS RANGE", "ANOTHER DEVICE ON THIS BUS",
-                 "ROOT POWER CAPABILITY MISSING")
+                 "ROOT POWER CAPABILITY MISSING", "SLOT SUPPORTS HOT PLUG", "SLOT POWER OR LATCH HARDWARE",
+                 "SLOT CONTROLS STILL ACTIVE", "SLOT STATUS NOT SAFE")
 SURVEY_RESULTS = ("PASSIVE SURVEY COMPLETE", "SURVEY REJECTED", "SURVEY TIMEOUT")
 ROUTES = ("NOT CHECKED", "ALREADY FORWARDING", "ENABLED VERIFIED FORWARDING",
           "ROUTE REFUSED", "ROUTE CHANGED", "ROUTE RESTORE UNCERTAIN")
@@ -89,7 +91,8 @@ def decode(path):
 
 def decode_text(payload):
     deadline_trace = INIT_DEADLINE_PATTERN.fullmatch(payload)
-    detail_trace = INIT_ROUTE_DETAIL_PATTERN.fullmatch(payload)
+    fixed_slot_trace = INIT_FIXED_SLOT_PATTERN.fullmatch(payload)
+    detail_trace = fixed_slot_trace or INIT_ROUTE_DETAIL_PATTERN.fullmatch(payload)
     survey_trace = detail_trace or INIT_SURVEY_PATTERN.fullmatch(payload)
     runtime_trace = survey_trace or INIT_RUNTIME_PATTERN.fullmatch(payload)
     cal_trace = runtime_trace or INIT_CAL_PATTERN.fullmatch(payload)
@@ -124,14 +127,15 @@ def decode_text(payload):
                 or (result in (6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18) and (stage, chunks) != (13, 11))
                 or (result in (19, 20, 21, 22, 23, 24, 25) and (stage, chunks) != (13, 10))):
             raise ValueError("Inconsistent Trial 14 INIT report")
-        info = {"trial": 35 if detail_trace else 34 if survey_trace else 33 if runtime_trace else 32 if cal_trace else 31 if command_trace else 25 if deadline_trace else 24 if startup_trace else 22 if profile_trace else 21 if route_trace else 20 if rx20_trace else 19 if contain_trace else 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
+        info = {"trial": 36 if fixed_slot_trace else 35 if detail_trace else 34 if survey_trace else 33 if runtime_trace else 32 if cal_trace else 31 if command_trace else 25 if deadline_trace else 24 if startup_trace else 22 if profile_trace else 21 if route_trace else 20 if rx20_trace else 19 if contain_trace else 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
                 "stage": INIT_STAGES[stage], "result": (INIT_RESULTS + COMMAND_RESULTS + CAL_RESULTS + RUNTIME_RESULTS + SURVEY_RESULTS)[result],
                 "timer": TIMER[timer], "chunks": chunks, "raw_report": payload}
         if trace:
             sub, flags = more
             if detail_trace and stage == 19 and route == 3:
-                if not 0 < sub < len(ROUTE_DETAILS) or flags or result not in (4, 11) or chunks:
-                    raise ValueError("Inconsistent Lab 35 route rejection")
+                max_reason = len(ROUTE_DETAILS) - 1 if fixed_slot_trace else 17
+                if not 0 < sub <= max_reason or flags or result not in (4, 11) or chunks:
+                    raise ValueError("Inconsistent route rejection report")
                 info["upstream_rejection"] = ROUTE_DETAILS[sub]
                 sub = 0
             if (sub >= len(TRANSFER) or flags > 15 or ((sub or flags) and stage not in (12, 13))
