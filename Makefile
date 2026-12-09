@@ -185,6 +185,8 @@ test: all
 	./build/test_iwl8265_nvm
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_command.c src/iwl8265_command.c src/iwl8265_nvm.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_command
 	./build/test_iwl8265_command
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_init_rx.c src/iwl8265_init_rx.c src/iwl8265_command.c src/iwl8265_nvm.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_init_rx
+	./build/test_iwl8265_init_rx
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_rx.c src/iwl8265_rx.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_rx
 	./build/test_iwl8265_rx
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_uefi_pci_dma.c src/uefi_pci_dma.c -o build/test_uefi_pci_dma

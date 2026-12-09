@@ -155,3 +155,30 @@ multiple counter wraps and exact 15-second expiry. The actual firmware
 blob is authenticated and used for source data; the hardware replies
 are simulated. This timing correction cannot fix the earlier observed
 fresh fatal PCIe error and is not a release.
+
+## Lab 26: keep receiving after ALIVE without reusing DMA pages
+
+The original native trial publishes eight receive pages and stops at
+ALIVE. The earlier command-ring fixture supplied reply pages directly,
+so it did not prove it could keep reading after those eight pages were
+used. The new INIT-only receive model stages and verifies disjoint
+eight-page batches up to a hard limit of 128 pages. A completed slot is
+never reused. It accepts the completion index only between the last
+consumed page and the last published page, and rejects aliases between
+the receive reservation, command DMA, and private data buffers.
+
+In one host test, an ALIVE packet from a completed DMA page opens the
+command queue using an independently matched scheduler base. Seven
+cached read-only NVM replies then span three batches. Notifications,
+stale responses and bytes in pages not yet marked complete do not
+advance the outstanding request. The tests also reject a corrupt
+descriptor, regressing or out-of-range completion and bad DMA
+aliases, and exercise exhaustion without rollover. The real pinned
+Intel image supplies the profile; device replies remain synthetic.
+
+The [Linux legacy RX queue](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/rx.c#L116-L185)
+publishes the write index in groups of eight. This implementation is
+intentionally more limited: one finite, non-recycling INIT window.
+It does not post register writes, enable TX, collect live NVM,
+or change the physical boot trial. Safe device startup and the live
+scheduler are still prerequisites for using this path on the ThinkPad.
