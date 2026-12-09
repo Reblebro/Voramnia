@@ -1,4 +1,4 @@
-#include "iwl8265_cmd_bus.h"
+#include "iwl8265_init_session.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,7 +18,7 @@ static struct iwl8265_cmd_bus bus;
 static struct fake {
  uint32_t mmio[8192/4],prph[0x400/4],sram[IWL_CMD_SCD_END/4];
  unsigned held,good,contained,writes,kicks,sent,flush,to_cpu,stuck,uncertain,route_loss,abort_fails;
- unsigned stop_waits,rx_post_changes;
+ unsigned stop_waits,rx_post_changes,read_scd_count,fail_scd;
  uint32_t rprph,wprph,rsram,wsram;
 } f;
 static unsigned le16(const uint8_t*p){return p[0]|((unsigned)p[1]<<8);}
@@ -78,7 +78,12 @@ static int contain(void*ctx,uint64_t epoch){
 }
 static int raw_read(void*ctx,uint32_t a,uint32_t*v){
  switch(a){
- case 0x450:return read(ctx,IWL_CMD_PRPH,f.rprph,v);
+ case 0x450:
+  if(f.rprph==SCD_REG){
+   f.read_scd_count++;
+   if(f.fail_scd){f.good=0;return 0;}
+  }
+  return read(ctx,IWL_CMD_PRPH,f.rprph,v);
  case 0x41c:return read(ctx,IWL_CMD_SRAM,f.rsram,v);
  default:return read(ctx,IWL_CMD_MMIO,a,v);
  }
@@ -122,6 +127,176 @@ static void reply(unsigned bytes,unsigned empty){
  w32(p+((16+bytes+63)&~63u),0x55550000);
  f.prph[0x68/4]=f.kicks;w16(rx+IWL_RX_STATUS,r.next+1);
 }
+/* Integrated boot-to-board fixture uses the same raw BAR mock as the
+   individual scheduler tests, and the genuine pinned upload bytes. */
+enum session_case {
+ SESSION_GOOD, SESSION_BAD_BUS, SESSION_BAD_CPU, SESSION_WAIT_ALIVE, SESSION_DROP_REPLY,
+ SESSION_SCD_MISMATCH, SESSION_SCD_UNCERTAIN, SESSION_BAD_BOARD, SESSION_BAD_CLOCK,
+ SESSION_LATE_REPLY, SESSION_DOORBELL_UNKNOWN, SESSION_STUCK_QUEUE,
+ SESSION_STOP_FAILED, SESSION_RELEASE_FAILED
+};
+#define STAGE_BUS 0xe50000000ull
+static _Alignas(4096) uint8_t staging[IWL8265_CHUNK_MAX];
+static struct iwl8265_init_session session;
+static struct {
+ unsigned scenario,prepared,exposed,started,chunks,cpu,sections,rx_pages,answered,
+          waits,ticks,stopped,released,late;
+} integrated;
+static int ses_prepare(void*ctx,struct iwl8265_init_windows*w){
+ assert(ctx==&f&&!integrated.prepared++&&!f.writes);
+ *w=(struct iwl8265_init_windows){
+  {rx,RX_BUS,sizeof rx},{staging,STAGE_BUS,sizeof staging},
+  {tx,integrated.scenario==SESSION_BAD_BUS?RX_BUS:TX_BUS,sizeof tx},
+  {integrated.scenario==SESSION_BAD_CPU?staging:bc,BC_BUS,sizeof bc}
+ };
+ return 1;
+}
+static int ses_expose(void*ctx){
+ assert(ctx==&f&&integrated.prepared&&!integrated.exposed++&&!f.writes);return 1;
+}
+static int ses_release(void*ctx,int quiet){
+ assert(ctx==&f&&quiet&&!integrated.released++&&!f.contained);
+ assert(!integrated.exposed||integrated.stopped);
+ if(integrated.scenario==SESSION_RELEASE_FAILED)return 0;
+ integrated.exposed=0;
+ return 1;
+}
+static int ses_preflight(void*ctx){
+ assert(ctx==&f&&!integrated.prepared&&!f.writes);return 1;
+}
+static int ses_start(void*ctx,const struct iwl8265_rx_layout*layout){
+ assert(ctx==&f&&integrated.exposed&&!integrated.started++);
+ assert(layout->posted==8&&layout->descriptor_reg==RX_BUS>>8&&layout->status_reg==(RX_BUS+IWL_RX_STATUS)>>4);
+ const uint8_t*d=rx;
+ for(unsigned i=0;i<8;i++){
+  const uint32_t a=le16(d+4*i)|(uint32_t)le16(d+4*i+2)<<16;
+  assert(a==(RX_BUS+(i+1)*4096)>>8);
+ }
+ f.mmio[RX_POST/4]=layout->posted;
+ integrated.cpu=1;
+ return 1;
+}
+static int ses_transfer(void*ctx,const struct iwl8265_chunk*c,
+ const struct iwl8265_fh_write*w,uint32_t*ack){
+ assert(ctx==&f&&integrated.started&&c->cpu==integrated.cpu);
+ assert(c->ticket==++integrated.chunks&&w[2].value==(uint32_t)STAGE_BUS&&
+        !memcmp(staging,firmware+c->source,c->length));
+ *ack=c->ticket;
+ return 1;
+}
+static int ses_section(void*ctx,unsigned cpu,unsigned count){
+ assert(ctx==&f&&cpu==integrated.cpu&&count==++integrated.sections);return 1;
+}
+static int ses_cpu_done(void*ctx,unsigned cpu){
+ assert(ctx==&f&&cpu==integrated.cpu++&&integrated.sections==(cpu==1?5u:4u));
+ integrated.sections=0;return 1;
+}
+static int ses_wait_begin(void*ctx,unsigned us){
+ assert(ctx==&f&&integrated.cpu==3&&!f.held);
+ assert((!integrated.waits&&us==IWL_FW_ALIVE_US)||(integrated.waits&&us==IWL_INIT_REPLY_US));
+ integrated.ticks=integrated.late=0;integrated.waits++;return 1;
+}
+static enum iwl_wait_state ses_wait_poll(void*ctx,int force){
+ assert(ctx==&f&&force&&!f.held);
+ if(integrated.scenario==SESSION_BAD_CLOCK&&f.kicks==2&&integrated.ticks==1)return IWL_WAIT_CLOCK;
+ if(integrated.scenario==SESSION_LATE_REPLY&&f.kicks==7&&integrated.ticks==2&&integrated.late++)return IWL_WAIT_TIMEOUT;
+ const unsigned timeout=integrated.waits==1?IWL_FW_ALIVE_US:IWL_INIT_REPLY_US;
+ return integrated.ticks*IWL_FW_ALIVE_STEP>=timeout?IWL_WAIT_TIMEOUT:IWL_WAIT_READY;
+}
+static void ses_packet(unsigned bytes){
+ const unsigned cursor=integrated.rx_pages++;
+ assert(integrated.rx_pages<=f.mmio[RX_POST/4]);
+ uint8_t*p=rx+(size_t)(cursor+1)*4096;
+ if(!cursor){
+  p[0]=68;p[4]=1;p[7]=0x80;w16(p+8,0xcafe);w32(p+48,SCD);w32(p+128,0x55550000u);
+ }else{
+  const uint8_t*wire=tx+IWL_CMD_RING_BYTES+(size_t)(f.kicks-1)*IWL_CMD_STRIDE;
+  w32(p,12+bytes);memcpy(p+4,wire,4);w16(p+8,le16(wire+8));
+  w16(p+10,bytes);w16(p+12,le16(wire+6));w16(p+14,!bytes);
+  memset(p+16,0,bytes);
+  switch(le16(wire+6)){
+  case 1:w32(p+16,integrated.scenario==SESSION_BAD_BOARD?3:0xe39);break;
+  case 3:if(!le16(wire+8))w16(p+16,0x101);else w16(p+16+0x507*2-2048,1);break;
+  case 12:w32(p+16,0x33000000);w32(p+20,3);break;
+  }
+  w32(p+((16+bytes+63)&~63u),0x55550000u);
+  f.prph[0x68/4]=f.kicks;
+ }
+ w16(rx+IWL_RX_STATUS,integrated.rx_pages);
+}
+static int ses_sync(void*ctx,unsigned us){
+ assert(ctx==&f&&us==IWL_FW_ALIVE_STEP&&integrated.waits&&!f.held);
+ integrated.ticks++;
+ if(!f.kicks){
+  if(integrated.ticks==2&&integrated.scenario!=SESSION_WAIT_ALIVE)ses_packet(0);
+ }else if(f.kicks>integrated.answered&&integrated.ticks==2&&
+          !(integrated.scenario==SESSION_DROP_REPLY&&f.kicks==3)){
+  const unsigned lengths[]={4,2048,528,0,22,0,8};
+  assert(f.kicks==integrated.answered+1&&f.kicks<=sizeof lengths/sizeof lengths[0]);
+  ses_packet(lengths[integrated.answered++]);
+ }
+ return 1;
+}
+static int ses_stop(void*ctx){
+ assert(ctx==&f&&integrated.started&&!integrated.stopped++&&!f.held&&!f.contained);
+ assert(!f.mmio[TX7/4]);
+ return integrated.scenario!=SESSION_STOP_FAILED;
+}
+static void run_session(unsigned scenario,enum iwl_init_session_result expected){
+ const struct iwl8265_boot_ops boot={
+  .ctx=&f,.preflight=ses_preflight,.start_rx=ses_start,
+  .transfer=ses_transfer,.section=ses_section,.cpu_done=ses_cpu_done,
+  .sync_rx=ses_sync,.stop=ses_stop,.wait={ses_wait_begin,ses_wait_poll}
+ };
+ const struct iwl8265_init_memory memory={&f,ses_prepare,ses_expose,ses_release};
+ const struct iwl8265_init_ops ops={&boot,&bar,SCD-0x1000,SCD+0x1000,EPOCH};
+ struct iwl8265_scan_board result={.rx20=99,.nvm_version=88};
+ memset(&f,0,sizeof f);f.good=1;f.prph[0]=SCD;
+ f.uncertain=scenario==SESSION_DOORBELL_UNKNOWN;
+ f.fail_scd=scenario==SESSION_SCD_UNCERTAIN;
+ if(scenario==SESSION_SCD_MISMATCH)f.prph[0]=SCD+4;
+ f.stuck=scenario==SESSION_STUCK_QUEUE;
+ memset(&integrated,0,sizeof integrated);
+ memset(&session,0,sizeof session);
+ integrated.scenario=scenario;
+ const enum iwl_init_session_result got=iwl8265_init_session_run(&session,&memory,&ops,firmware,sizeof firmware,&result);
+ assert(got==expected);
+ if(expected==IWL_INIT_BOARD_READY)
+  assert(result.nvm_version==0xe39&&result.rx20==1&&result.bands==3&&result.lar&&result.tx_ant==3&&result.rx_ant==3);
+ else assert(!result.rx20&&!result.nvm_version&&!result.bands&&!result.lar&&!result.tx_ant&&!result.rx_ant);
+ if(expected==IWL_INIT_DMA_UNAVAILABLE)assert(!integrated.exposed&&!f.writes&&!integrated.started);
+ else assert(integrated.chunks==11);
+ if(expected==IWL_INIT_QUARANTINED){
+  assert(integrated.exposed);
+  if(scenario==SESSION_RELEASE_FAILED)assert(integrated.stopped&&integrated.released);
+  else assert(!integrated.released);
+  if(scenario!=SESSION_STOP_FAILED&&scenario!=SESSION_RELEASE_FAILED)assert(f.contained==1&&!integrated.stopped);
+ }else assert(integrated.released&&!integrated.exposed&&!f.contained);
+ if(scenario==SESSION_GOOD)assert(f.kicks==7&&integrated.answered==7&&f.read_scd_count>1&&integrated.stopped);
+ if(scenario==SESSION_WAIT_ALIVE)assert(!f.read_scd_count&&!f.kicks);
+ if(scenario==SESSION_DROP_REPLY)assert(f.kicks==3&&integrated.answered==2);
+ if(scenario==SESSION_LATE_REPLY)assert(f.kicks==7&&integrated.answered==7);
+ if(scenario==SESSION_DOORBELL_UNKNOWN)assert(f.kicks==1&&!integrated.answered);
+ for(size_t i=0;i<sizeof session.nvm;i++)assert(!session.nvm[i]);
+ assert(iwl8265_init_session_run(&session,&memory,&ops,firmware,sizeof firmware,&result)==IWL_INIT_REJECTED);
+}
+static void sessions(void){
+ run_session(SESSION_GOOD,IWL_INIT_BOARD_READY);
+ run_session(SESSION_BAD_BUS,IWL_INIT_DMA_UNAVAILABLE);
+ run_session(SESSION_BAD_CPU,IWL_INIT_DMA_UNAVAILABLE);
+ run_session(SESSION_WAIT_ALIVE,IWL_INIT_NO_ALIVE);
+ run_session(SESSION_DROP_REPLY,IWL_INIT_REPLY_TIMEOUT);
+ run_session(SESSION_SCD_MISMATCH,IWL_INIT_INVALID_ALIVE);
+ run_session(SESSION_SCD_UNCERTAIN,IWL_INIT_QUARANTINED);
+ run_session(SESSION_BAD_BOARD,IWL_INIT_INVALID_BOARD);
+ run_session(SESSION_BAD_CLOCK,IWL_INIT_COMMAND_FAILED);
+ run_session(SESSION_LATE_REPLY,IWL_INIT_REPLY_TIMEOUT);
+ run_session(SESSION_DOORBELL_UNKNOWN,IWL_INIT_QUARANTINED);
+ run_session(SESSION_STUCK_QUEUE,IWL_INIT_QUARANTINED);
+ run_session(SESSION_STOP_FAILED,IWL_INIT_QUARANTINED);
+ run_session(SESSION_RELEASE_FAILED,IWL_INIT_QUARANTINED);
+ puts("PASS: authentic INIT upload to validated board data on one owned queue; 13 fault paths and complete teardown");
+}
 int main(int argc,char**argv){
  if(argc==2){
   FILE*input=fopen(argv[1],"rb");
@@ -164,5 +339,6 @@ int main(int argc,char**argv){
  assert(iwl8265_cmd_hw_poll(&q)==IWL_NVM_ERROR&&!r.valid&&f.contained);
  fixture();assert(open_hw());f.stuck=f.abort_fails=1;
  assert(!iwl8265_cmd_hw_close(&q)&&q.phase==IWL_CMD_HW_FAILED&&q.contained==2&&f.contained==1&&f.stop_waits==100);
+ if(argc==2)sessions();
  puts("PASS: modeled command scheduler, seven NVM reads, receive publication, uncertain doorbell and guarded TX stop");
 }

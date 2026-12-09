@@ -30,6 +30,11 @@ int iwl8265_init_rx_publish(struct iwl8265_init_rx*,uint32_t*);
  * one-command-at-a-time NVM reader. 1 ready, 0 pending, -1 rejected. */
 int iwl8265_init_rx_open_commands(struct iwl8265_init_rx*,struct iwl8265_command*,
  const struct iwl8265_fw_profile*,uint32_t,uint32_t,uint32_t,const struct iwl8265_init_command_buffers*);
+/* Read SCD only after seeing positive INIT ALIVE in a completed page.
+ * The callback independently reads the owned peripheral register. */
+int iwl8265_init_rx_open_live_commands(struct iwl8265_init_rx*,struct iwl8265_command*,
+ const struct iwl8265_fw_profile*,uint32_t,uint32_t,const struct iwl8265_init_command_buffers*,
+ int (*read_scd)(void*,uint32_t*),void*);
 /* Process each synchronized completed DMA page exactly once. */
 enum iwl_nvm_result iwl8265_init_rx_drain(struct iwl8265_init_rx*);
 /* Invalidate both sides. Caller still owns all DMA memory and must

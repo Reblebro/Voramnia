@@ -147,7 +147,18 @@ build/EFI/BOOT/BOOTX64.EFI: $(OBJECTS)
 	$(LINK) /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:x64 /dynamicbase /timestamp:0 /out:$@ $(OBJECTS)
 build/voramnia.img: build/EFI/BOOT/BOOTX64.EFI tools/mkimage.py
 	python3 tools/mkimage.py $< $@
-test: all
+CMD_HW_TEST_SOURCES := tests/test_iwl8265_cmd_hw.c src/iwl8265_init_session.c src/iwl8265_scan.c src/iwl8265_cmd_hw.c src/iwl8265_cmd_bus.c src/iwl8265_init_rx.c src/iwl8265_command.c src/iwl8265_nvm.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c
+HOST_TEST_CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined
+build/test_iwl8265_cmd_hw: $(CMD_HW_TEST_SOURCES) $(wildcard src/*.h)
+	mkdir -p build
+	$(HOSTCC) $(HOST_TEST_CFLAGS) -Isrc $(CMD_HW_TEST_SOURCES) -o $@
+HOSTCC ?= cc
+.PHONY: test-8265-init-session
+test-8265-init-session: build/test_iwl8265_cmd_hw
+	test -n "$(IWL8265_FIRMWARE)"
+	./build/test_iwl8265_cmd_hw "$(IWL8265_FIRMWARE)"
+
+test: all build/test_iwl8265_cmd_hw
 	python3 tests/test_gate.py
 	python3 tests/test_try_voramnia.py
 	python3 tests/test_owner_vm.py
@@ -191,7 +202,6 @@ test: all
 	./build/test_iwl8265_scan
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_calibration.c src/iwl8265_calibration.c src/iwl8265_paging.c src/iwl8265_scan.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_calibration
 	./build/test_iwl8265_calibration
-	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_cmd_hw.c src/iwl8265_cmd_hw.c src/iwl8265_cmd_bus.c src/iwl8265_init_rx.c src/iwl8265_command.c src/iwl8265_nvm.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_cmd_hw
 	./build/test_iwl8265_cmd_hw
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_rx.c src/iwl8265_rx.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_rx
 	./build/test_iwl8265_rx

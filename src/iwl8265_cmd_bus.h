@@ -23,6 +23,10 @@ struct iwl8265_cmd_bus {
  uint32_t sram;
  unsigned held,ended;
 };
+/* Independently read SCD before binding the indirect adapter. Exactly one
+ * selector is permitted here. 0: unavailable, lease released; -1: owner
+ * may have been lost, caller must contain and quarantine. */
+int iwl8265_cmd_bar_read_scheduler(const struct iwl8265_cmd_bar*,uint64_t,uint32_t*);
 /* Narrow adapter for the INIT command scheduler, not a general MMIO
  * interface. sram must already be verified both from INIT ALIVE and
  * against the platform's device SRAM range. No hardware I/O at bind. */

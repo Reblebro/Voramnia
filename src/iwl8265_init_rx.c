@@ -74,9 +74,9 @@ static int closed_index(const struct iwl8265_init_rx*q,unsigned*closed){
 static const uint8_t *page_at(const struct iwl8265_init_rx*q,unsigned i){
  return q->memory+(size_t)(i+1)*IWL_RX_PAGE;
 }
-int iwl8265_init_rx_open_commands(struct iwl8265_init_rx*q,struct iwl8265_command*c,
+static int open_commands(struct iwl8265_init_rx*q,struct iwl8265_command*c,
  const struct iwl8265_fw_profile*profile,uint32_t scd,uint32_t low,uint32_t high,
- const struct iwl8265_init_command_buffers*b){
+ const struct iwl8265_init_command_buffers*b,int (*scheduler)(void*,uint32_t*),void*ctx){
  unsigned closed=0;
  if(!q||!q->valid)return -1;
  if(q->command)return -1;
@@ -102,6 +102,8 @@ int iwl8265_init_rx_open_commands(struct iwl8265_init_rx*q,struct iwl8265_comman
    const unsigned len=tag&0x3fffu;
    if((tag&0x3f0000u)||len<4||len>IWL_RX_PAGE-at-4)goto failed;
    if(p[at+4]==1&&p[at+5]==0&&(p[at+7]&0x80)){
+    if(iwl8265_rx_alive(p+at,len+4u)!=IWL8265_ALIVE_OK||
+       (scheduler&&(!scheduler(ctx,&scd)||!scd)))goto failed;
     if(!iwl8265_command_begin(c,IWL8265_INIT,profile,p+at,len+4,scd,low,high,
                               b->tx,b->tx_bytes,b->tx_bus,b->nvm,b->nvm_bytes))goto failed;
     /* No request can have been posted before ALIVE. Remaining frames
@@ -115,6 +117,17 @@ int iwl8265_init_rx_open_commands(struct iwl8265_init_rx*q,struct iwl8265_comman
  return 0;
 failed:
  iwl8265_init_rx_abort(q);return -1;
+}
+int iwl8265_init_rx_open_commands(struct iwl8265_init_rx*q,struct iwl8265_command*c,
+ const struct iwl8265_fw_profile*p,uint32_t scd,uint32_t low,uint32_t high,
+ const struct iwl8265_init_command_buffers*b){
+ return open_commands(q,c,p,scd,low,high,b,0,0);
+}
+int iwl8265_init_rx_open_live_commands(struct iwl8265_init_rx*q,struct iwl8265_command*c,
+ const struct iwl8265_fw_profile*p,uint32_t low,uint32_t high,
+ const struct iwl8265_init_command_buffers*b,int (*read_scd)(void*,uint32_t*),void*ctx){
+ if(!read_scd)return -1;
+ return open_commands(q,c,p,0,low,high,b,read_scd,ctx);
 }
 enum iwl_nvm_result iwl8265_init_rx_drain(struct iwl8265_init_rx*q){
  unsigned closed=0;

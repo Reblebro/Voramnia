@@ -298,3 +298,37 @@ Hardware ABI references: [scheduler registers](https://github.com/torvalds/linux
 [legacy Flow Handler configuration and idle bits](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-fh.h),
 and [legacy command FIFO definitions](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwmreg.h).
 No Linux or OpenBSD driver source is imported.
+
+## Lab 30: one INIT session from firmware upload to board capabilities
+
+The new INIT owner keeps the first eight receive buffers and the
+same coherent descriptor ring from firmware startup through all
+read-only NVM replies, instead of stitching together separately
+initialized models. The upload still verifies the pinned Intel INIT
+image and each exact completion ticket. Only a completed, valid INIT
+ALIVE triggers a live scheduler-address read, and the two views of
+the address must match within the approved device SRAM range before
+starting the command queue. A one-shot lease covers the fresh RX,
+staging, TX and byte-count windows. The windows must be disjoint in
+both address spaces.
+
+Waits check the caller's measured deadline before ringing and both
+before and after accepting a response. The session bounds each reply
+and the total number of receive polls, never resends an uncertain
+doorbell, and requires both command-channel idle and whole-device
+shutdown before releasing DMA memory. Lost ownership or an uncertain
+command write quarantines the allocation. Unusable board data and
+teardown failures never return a usable board profile. Raw NVM is
+scrubbed; the result contains only local band, antenna and supported
+channel information, not a MAC address or firmware dump.
+
+Run `make test-8265-init-session IWL8265_FIRMWARE=/path/to/iwlwifi-8265-36.ucode`
+with the unmodified vendor image. The model uses its actual INIT
+sections and prior register fixture. It verifies 11 firmware chunks,
+one ALIVE and seven NVM reads, plus 13 negative paths including
+aliased DMA, missing/late replies, lost ownership, a posted but
+unverifiable doorbell, and stuck shutdown. Device replies and board
+data are synthetic. The current physical boot trial still stops
+after ALIVE: the new session is not a flashable Wi-Fi update, and
+does not implement calibration on the device, runtime scanning,
+association, IP, or in-system updates.

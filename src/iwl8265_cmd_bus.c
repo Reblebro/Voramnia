@@ -46,6 +46,18 @@ static int read_prph(uint32_t a){
  }
 }
 static uint32_t selector(uint32_t a){return 0x03000000u|(a&0x000fffffu);}
+int iwl8265_cmd_bar_read_scheduler(const struct iwl8265_cmd_bar*b,uint64_t epoch,uint32_t*out){
+ if(!b||!epoch||!out||!b->guard||!b->hold||!b->release||!b->read32||!b->write32)return 0;
+ *out=0;
+ if(b->guard(b->ctx,epoch)!=1||b->hold(b->ctx,epoch)!=1)return -1;
+ uint32_t v=0;
+ const int read=b->guard(b->ctx,epoch)==1&&
+  b->write32(b->ctx,0x448,selector(0xa02c00))==1&&
+  b->guard(b->ctx,epoch)==1&&b->read32(b->ctx,0x450,&v)==1;
+ if(b->guard(b->ctx,epoch)!=1||b->release(b->ctx)!=1||b->guard(b->ctx,epoch)!=1)return -1;
+ if(!read||!v||v==UINT32_MAX)return 0;
+ *out=v;return 1;
+}
 static int bus_read(void*ctx,enum iwl_cmd_space type,uint32_t a,uint32_t*v){
  const struct iwl8265_cmd_bus*b=ctx;
  if(!v)return 0;
