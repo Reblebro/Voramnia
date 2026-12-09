@@ -89,6 +89,19 @@ static int write_mmio(void*ctx,uint32_t reg,uint32_t v){
  *(volatile uint32_t*)(uintptr_t)at=v;
  return 1;
 }
+static int rx_interrupt_clock(void*ctx){
+ const struct trial*t=ctx;
+ uint16_t word=0;
+ uint64_t pa=0,flags=0,at=t->seed->base+4;
+ if(t->link.stage!=IWL_LINK_RX||!t->link.armed||!t->link.held||
+    !command(ctx,&word)||word!=t->link.dma||!vm_lookup(t->vm,at,&pa,&flags)||
+    pa!=at||(flags&(VM_UC|VM_W))!=(VM_UC|VM_W))return 0;
+ /* Reference legacy RX timer is byte-wide. Do not write the periodic
+    interrupt byte next to it, or deliver any PCI interrupt. */
+ volatile uint8_t*p=(volatile uint8_t*)(uintptr_t)at;
+ *p=0x40;
+ return *p==0x40;
+}
 static int delay(void*ctx,unsigned us){
  struct trial*t=ctx;return native_wifi_delay(&t->timer,us);
 }
@@ -171,13 +184,17 @@ static int start(void*ctx,const struct iwl8265_rx_layout*rx){
  t->pci_before_ok=iwl_native_pci_snapshot(t->seed,cfg_read,0,&t->pci_before);
  if(!t->pci_before_ok||(t->pci_before.pcie&6u))return 0;
  startup_aer(t,PCIE_BEFORE_DMA);
+ /* All RX pointers are written and checked while bus mastering is off. */
+ t->link.stage=IWL_LINK_RX_POINTERS;
+ t->fh.staging_bus=t->dma.base+IWL_RX_BYTES;
+ const int primed=iwl8265_fh_prime_receive(&t->fh,rx);
+ if(!gate_setup(t)||!primed)return 0;
  const int armed=iwl8265_link_arm(&t->link,t->dma.base+IWL_NATIVE_WARM_OFFSET);
  if(t->link.attempted&&!gate_setup(t))return 0;
  if(!armed)return 0;
 
  t->link.stage=IWL_LINK_RX;
- t->fh.staging_bus=t->dma.base+IWL_RX_BYTES;
- const int rx_ready=iwl8265_fh_start_receive(&t->fh,rx);
+ const int rx_ready=iwl8265_fh_activate_receive(&t->fh,rx,rx_interrupt_clock);
  if(!gate_setup(t)||!rx_ready)return 0;
 
  t->link.stage=IWL_LINK_RELEASE_CPU;
@@ -306,7 +323,7 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 }
 
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
- static const char fmt[]="VORA-INIT6 T=19 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=000000000";
+ static const char fmt[]="VORA-INIT6 T=20 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=000000000";
  _Static_assert(sizeof fmt==INIT_REPORT_LEN,"INIT report size");
  for(size_t i=0;i<sizeof fmt;i++)out[i]=fmt[i];
  const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,s->transfer,s->observations};

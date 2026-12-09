@@ -76,13 +76,14 @@ static int write(void*c,uint32_t a,uint32_t v){
   if(m.prph_wr==0x0300300c){assert(v==1u<<24);m.issued++;}
   else{assert(m.prph_wr==0x03001ff8);m.bank=v;}
  }
+ if(a==0x1bc4||a==0x1bc0)assert(!(m.cmd&4)&&!m.csr[0x1c00/4]);
  if(a==0x1c00){
   assert((m.cmd&4)&&m.buf_live&&m.csr[0x197c/4]==WARM_PTR);
   m.csr[0x1c44/4]=v?0:1u<<24;
  }
  if(a==0x1e20&&v){
   assert(m.issued&&m.stage_ok&&m.csr[0xc/4]==(1u<<27));
-  assert(m.csr[0x1948/4]==0x18101000&&m.csr[0x194c/4]&&
+  assert(m.csr[0x1948/4]==0x18009000&&m.csr[0x194c/4]&&
          (m.csr[0]&0xff0f)==0xfc05&&!(m.csr[0x54/4]&6));
   if(!m.transfers){
    /* Actual pinned INIT TLV #1: the 712-byte CPU1 header in shared SRAM. */
@@ -126,7 +127,7 @@ static int reserve(void*c,struct iwl_boot_buffers*out){
  assert(c==&m&&!m.cmd&&!m.buf_live);
  memset(dma,0,sizeof dma);
  *out=(struct iwl_boot_buffers){{dma,0x18000000,IWL_RX_BYTES},
-                               {dma+IWL_RX_BYTES,0x18101000,IWL8265_CHUNK_MAX}};
+                               {dma+IWL_RX_BYTES,0x18009000,IWL8265_CHUNK_MAX}};
  return 1;
 }
 static int expose(void*c){assert(c==&m&&!m.cmd&&!m.buf_live);m.buf_live=1;return 1;}
@@ -134,15 +135,23 @@ static int free_buffers(void*c,int quiet){
  assert(c==&m&&quiet&&!m.cmd&&m.buf_live);m.buf_live=0;return 1;
 }
 static int preflight(void*c){assert(c==&m);m.calls++;return 1;}
+static int rx_clock(void*c){
+ assert(c==&m&&m.held&&m.cmd==0x406&&m.csr[0x1c00/4]==0x80801114&&!m.csr[0x1bc8/4]);
+ return 1;
+}
 static int start(void*c,const struct iwl8265_rx_layout*r){
  assert(c==&m);
  if(!iwl8265_link_prepare(&m.link,&link))return 0;
  if(m.queues_busy)m.csr[0x1d00/4]=1u<<31;
  if(m.stale){m.csr[2]=1u<<27;m.csr[4]=1;}
  m.stage_ok=1;
+ if(!iwl8265_fh_prime_receive(&m.fh,r))return 0;
+ assert(m.csr[0x1bc4/4]==r->descriptor_reg&&m.csr[0x1bc0/4]==r->status_reg&&
+        !m.csr[0x1c00/4]&&!(m.cmd&4)&&!m.plugs);
+ m.link.stage=IWL_LINK_RX_POINTERS;
  if(!iwl8265_link_arm(&m.link,WARM_BUS))return 0;
  if(m.phase_fault==1)goto emergency;
- if(!iwl8265_fh_start_receive(&m.fh,r))return 0;
+ if(!iwl8265_fh_activate_receive(&m.fh,r,rx_clock))return 0;
  if(m.phase_fault==2||m.phase_fault==3)goto emergency;
  return iwl8265_fh_release_cpu(&m.fh);
 emergency:
@@ -180,7 +189,7 @@ static void reset(void){
  memset(&m,0,sizeof m);
  m.csr[0x24/4]=1|(1u<<27);m.csr[0x28/4]=0x235;
  m.csr[0x54/4]=0x16;m.csr[0x197c/4]=OLD_WARM;
- m.fh=(struct iwl8265_fh){.io=&fh,.staging_bus=0x18101000};
+ m.fh=(struct iwl8265_fh){.io=&fh,.staging_bus=0x18009000};
 }
 static enum iwl8265_boot_result boot(void){return iwl8265_boot_run(&ram,&ops,firmware,sizeof firmware);}
 int main(int argc,char**argv){

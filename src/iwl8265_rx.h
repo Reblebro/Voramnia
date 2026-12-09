@@ -1,8 +1,8 @@
 #ifndef VORAMNIA_IWL8265_RX_H
 #define VORAMNIA_IWL8265_RX_H
 #include "iwl8265_upload.h"
-enum { IWL_RX_PAGE=4096, IWL_RX_SLOTS=256, IWL_RX_POST=248, IWL_RX_STATUS=1024,
-       IWL_RX_BYTES=(IWL_RX_SLOTS+1)*IWL_RX_PAGE };
+enum { IWL_RX_PAGE=4096, IWL_RX_SLOTS=256, IWL_RX_POST=8, IWL_RX_STATUS=1024,
+       IWL_RX_BYTES=(IWL_RX_POST+1)*IWL_RX_PAGE };
 struct iwl8265_rx_layout {
  uint32_t descriptor_reg,status_reg;
  unsigned posted,next;

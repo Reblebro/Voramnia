@@ -153,7 +153,7 @@ static const char*init_detail(const struct native_init_report*s){
   return sub[s->transfer];
  static const char*const stage[]={"NO DEVICE CHANGES","PCI ACCESS","CONTROL REGISTERS",
   "FIRMWARE OWNERSHIP","LOCAL CARD RESET","CLOCK WAKE","MAC ACCESS","RADIO SWITCH BLOCKED",
-  "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE","RADIO AND MAC SETUP","FIRMWARE MAILBOX","KEEP WARM DMA PAGE","FIRMWARE CPU RELEASE"};
+  "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE","RADIO AND MAC SETUP","FIRMWARE MAILBOX","KEEP WARM DMA PAGE","FIRMWARE CPU RELEASE","RX POINTERS / BME OFF"};
  return (unsigned)s->stage<sizeof stage/sizeof stage[0]?stage[s->stage]:"UNKNOWN STAGE";
 }
 static const char*init_label(const struct native_init_report*s){
@@ -181,7 +181,7 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  const int x=(cx1-680)/2,y=(cy1-414)/2;
  rect(0,0,cx1,cy1,0x0a1422);rect(x,y,680,414,0x64a4bf);
  rect(x+1,y+1,678,412,0x142239);rect(x+1,y+1,678,44,0x19506a);
- text(x+22,y+15,"VORAMNIA LAB 19",2,0xffffff);
+ text(x+22,y+15,"VORAMNIA RX LAB 20",2,0xffffff);
  text(x+20,y+68,"INTEL 8265 FIRMWARE STARTUP",2,0xa9daed);
  text(x+20,y+100,"NATIVE KERNEL / ONE-BOOT DIAGNOSTIC",1,0x8ecdc2);
  rect(x+18,y+124,584,34,0x0a1627);

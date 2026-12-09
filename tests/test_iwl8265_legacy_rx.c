@@ -5,13 +5,13 @@
 static unsigned writes,waited,published,stay_busy;
 static uint32_t table[0x2000/4];
 static int read(void*ctx,uint32_t reg,uint32_t*out){
- (void)ctx;assert(reg==0x1c00||reg==0x1c44);
+ (void)ctx;assert(reg==0x1c00||reg==0x1c44||reg==0x1bc4||reg==0x1bc0||reg==0x1bc8);
  *out=table[reg/4];return 1;
 }
 static int write(void*ctx,uint32_t reg,uint32_t value){
  (void)ctx;assert(!(reg&3)&&reg<sizeof table);
- if(reg==0x1c00&&value){assert(published==1&&value==0x80800114);table[0x1c44/4]=0;}
- if(reg==0x1bc8&&value){assert(published==1&&writes==7&&value==248);}
+ if(reg==0x1c00&&value){assert(published==1&&value==0x80801114);table[0x1c44/4]=0;}
+ if(reg==0x1bc8&&value){assert(published==1&&writes==7&&value==IWL_RX_POST);}
  writes++;table[reg/4]=value;return 1;
 }
 static int wait(void*ctx,unsigned usec){
@@ -24,8 +24,16 @@ static const struct iwl8265_rx_io ops={0,0x2000,read,write,wait,publish};
 static void fixture(void){
  memset(table,0,sizeof table);table[0x1c44/4]=1u<<24;writes=waited=published=stay_busy=0;
 }
+static int bad_clock(void*c){
+ (void)c;assert(writes==7&&published==1&&table[0x1c00/4]==0x80801114);
+ return 0;
+}
 int main(void){
- struct iwl8265_rx_layout r={.descriptor_reg=0x180000,.status_reg=0x1800040,.posted=248};
+ struct iwl8265_rx_layout r={.descriptor_reg=0x180000,.status_reg=0x1800040,.posted=IWL_RX_POST};
+ fixture();assert(iwl8265_legacy_rx_prime(&ops,&r)&&writes==6&&!published&&!table[0x1c00/4]);
+ table[0x1bc4/4]^=1;assert(!iwl8265_legacy_rx_activate(&ops,&r,0)&&writes==6&&!published);
+ fixture();assert(iwl8265_legacy_rx_prime(&ops,&r)&&!iwl8265_legacy_rx_activate(&ops,&r,bad_clock));
+ assert(!table[0x1bc8/4]&&iwl8265_legacy_rx_stop(&ops));
  fixture();assert(iwl8265_legacy_rx_start(&ops,&r)&&writes==8&&table[0x1bc4/4]==r.descriptor_reg);
  assert(iwl8265_legacy_rx_stop(&ops)&&waited==2&&writes==9);
  fixture();assert(iwl8265_legacy_rx_start(&ops,&r));stay_busy=1;

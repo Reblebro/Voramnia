@@ -19,8 +19,8 @@ static struct iwl8265_native_dma* native;
 static uint32_t native_cfg,native_status;
 static unsigned native_published,native_doorbell;
 static int rx_reg_read(void*ctx,uint32_t reg,uint32_t*v){
- (void)ctx;assert(reg==0x1c00||reg==0x1c44);
- *v=reg==0x1c00?native_cfg:native_status;return 1;
+ (void)ctx;assert(reg==0x1c00||reg==0x1c44||reg==0x1bc4||reg==0x1bc0||reg==0x1bc8);
+ *v=reg==0x1c00?native_cfg:reg==0x1c44?native_status:reg==0x1bc4?0x180000:reg==0x1bc0?0x1800040:0;return 1;
 }
 static int rx_reg_write(void*ctx,uint32_t reg,uint32_t v){
  (void)ctx;assert(native&&native->live);
@@ -28,7 +28,7 @@ static int rx_reg_write(void*ctx,uint32_t reg,uint32_t v){
   if(v)assert(native_published&&!native_doorbell);
   native_cfg=v;native_status=v?0:1u<<24;
  }
- if(reg==0x1bc8&&v){assert(v==248&&native_cfg);native_doorbell++;}
+ if(reg==0x1bc8&&v){assert(v==IWL_RX_POST&&native_cfg);native_doorbell++;}
  return 1;
 }
 static int rx_reg_wait(void*ctx,unsigned us){(void)ctx;assert(us==10);return 1;}
@@ -44,7 +44,7 @@ static status alloc(struct pci_io*p,unsigned a,unsigned m,size_t n,void**v,uint6
 static status map(struct pci_io*p,unsigned op,void*h,size_t*n,uint64_t*bus,void**cookie){
  (void)p;assert(op==2&&!live);maps++;
  assert(*n==(h==receive_buf?sizeof receive_buf:sizeof staging));
- *bus=h==receive_buf?0x18000000:0x18101000;
+ *bus=h==receive_buf?0x18000000:0x18009000;
  *cookie=h;
  if(kind==CASE_SHORT_MAP&&maps==2)*n-=4096;
  return 0;
@@ -59,7 +59,7 @@ static status free_pages(struct pci_io*p,size_t n,void*h){
 static int preflight(void*ctx){(void)ctx;preflight_calls++;return kind!=CASE_OWNED;}
 static int start(void*ctx,const struct iwl8265_rx_layout*r){
  (void)ctx;assert((native?(native->live&&native->mem->owned_count==1):allocated==3)&&
-                 r->posted==248&&r->descriptor_reg==0x180000);
+                 r->posted==IWL_RX_POST&&r->descriptor_reg==0x180000);
  if(native){
   for(unsigned i=0;i<PAGE_SIZE;i++)assert(buffer.warm[i]==0);
   assert(native->mem->owned[0].pages==IWL_NATIVE_DMA_BYTES/PAGE_SIZE);
@@ -69,7 +69,7 @@ static int start(void*ctx,const struct iwl8265_rx_layout*r){
 }
 static int transfer(void*ctx,const struct iwl8265_chunk*c,const struct iwl8265_fh_write*w,uint32_t*ack){
  (void)ctx;assert(live&&phase==c->cpu&&c->ticket==xfer_calls+1);
- assert(w[2].value==0x18101000&&w[3].value==c->length);
+ assert(w[2].value==0x18009000&&w[3].value==c->length);
  assert(!memcmp(blob+c->source,staging,c->length));
  assert(c->extended==(c->destination>=0x40000u&&c->destination<0x58000u));
  xfer_calls++;
@@ -85,7 +85,7 @@ static int cpu_done(void*ctx,unsigned cpu){
 static int sync_rx(void*ctx,unsigned us){
  (void)ctx;assert(phase==3&&us==1000);polls++;
  if(kind==CASE_TIMEOUT)return 1;
- if(kind==CASE_BAD_RX){receive_buf[IWL_RX_STATUS]=249;return 1;}
+ if(kind==CASE_BAD_RX){receive_buf[IWL_RX_STATUS]=IWL_RX_POST+1;return 1;}
  /* Real-shaped notification, ignored until the mock device completes RX. */
  uint8_t*p=receive_buf+4096;
  p[0]=68;p[4]=1;p[7]=0x80;p[8]=0xfe;p[9]=0xca;p[10]=kind==CASE_RFKILL;
@@ -127,7 +127,7 @@ static void test_native(size_t size,unsigned scenario,enum iwl8265_boot_result e
  if(scenario==23)mem.free[0].base=1ull<<32;
  if(scenario==24)guard.require_translation=1;
  if(scenario==25)guard.valid=0;
- if(scenario==26){mem.free[0].base=0xfff00000u;} /* Extent would straddle 4 GiB. */
+ if(scenario==26){mem.free[0].base=0xffff0000u;} /* Extent would straddle 4 GiB. */
  if(scenario==27)guard.segment0_covered=0;
  if(scenario==28){
   /* Only the newly added page is reserved. No way to fit to either side. */

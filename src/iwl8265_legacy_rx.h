@@ -10,6 +10,8 @@ struct iwl8265_rx_io {
 };
 /* Caller must separately hold NIC access and verify an owning DMA context.
  * A failed start can be partial; always run the guarded shutdown path. */
+int iwl8265_legacy_rx_prime(const struct iwl8265_rx_io*,const struct iwl8265_rx_layout*);
+int iwl8265_legacy_rx_activate(const struct iwl8265_rx_io*,const struct iwl8265_rx_layout*,int (*)(void*));
 int iwl8265_legacy_rx_start(const struct iwl8265_rx_io*,const struct iwl8265_rx_layout*);
 /* Only verifies RX channel 0. This does not prove that service-channel
  * DMA, TX, PCI bus mastering or the firmware processors have stopped. */

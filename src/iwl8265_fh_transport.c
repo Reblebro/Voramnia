@@ -62,17 +62,32 @@ static int restore_bank(struct iwl8265_fh*t){
  t->bank_changed=0;return 1;
 }
 
-int iwl8265_fh_start_receive(struct iwl8265_fh*t,const struct iwl8265_rx_layout*r){
- if(!usable(t)||t->failed||t->booting||t->rx_ready||t->ticket||t->cpu||!r||!t->staging_bus)return 0;
+int iwl8265_fh_prime_receive(struct iwl8265_fh*t,const struct iwl8265_rx_layout*r){
+ if(!usable(t)||t->failed||t->booting||t->rx_primed||t->rx_ready||t->ticket||t->cpu||!r||!t->staging_bus)return 0;
  uint32_t setting=0;
  if(!t->io->nic_enter(ctx(t)))return sticky(t,0);
  const int ok=tx_off(t)&&rd(t,FH_SERVICE,&setting)&&!(setting&FH_ON)&&
         wr(t,CSR_INT_MASK,0)&&rd(t,CSR_INT_MASK,&setting)&&!setting&&clear_tx(t)&&
-        iwl8265_legacy_rx_start(&t->io->rx,r);
+        iwl8265_legacy_rx_prime(&t->io->rx,r);
  const int leave=t->io->nic_leave(ctx(t));
  if(!ok||!leave)return sticky(t,0);
- t->rx_ready=1;
+ t->rx_primed=1;
  return 1;
+}
+
+int iwl8265_fh_activate_receive(struct iwl8265_fh*t,const struct iwl8265_rx_layout*r,int (*clock)(void*)){
+ if(!usable(t)||t->failed||t->booting||!t->rx_primed||t->rx_ready||t->ticket||t->cpu)return 0;
+ if(!t->io->nic_enter(ctx(t)))return sticky(t,0);
+ uint32_t cfg=0;
+ const int ok=tx_off(t)&&rd(t,CSR_INT_MASK,&cfg)&&!cfg&&clear_tx(t)&&
+        iwl8265_legacy_rx_activate(&t->io->rx,r,clock);
+ const int leave=t->io->nic_leave(ctx(t));
+ if(!ok||!leave)return sticky(t,0);
+ t->rx_ready=1;return 1;
+}
+
+int iwl8265_fh_start_receive(struct iwl8265_fh*t,const struct iwl8265_rx_layout*r){
+ return iwl8265_fh_prime_receive(t,r)&&iwl8265_fh_activate_receive(t,r,0);
 }
 
 int iwl8265_fh_release_cpu(struct iwl8265_fh*t){

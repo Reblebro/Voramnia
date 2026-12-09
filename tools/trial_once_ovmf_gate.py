@@ -15,7 +15,7 @@ DESKTOP = b"entering firmware input desktop"
 FIXTURE = b"RECOVERY FIXTURE: TEST ENTERED"
 
 
-def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False, init=False, init_missing=False, init_trace=False, init_phase=False, init_contain=False):
+def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False, init=False, init_missing=False, init_trace=False, init_phase=False, init_contain=False, init_rx20=False):
     out = out.resolve()
     out.mkdir()
     variables, serial = out/"vars.fd", out/"serial.log"
@@ -87,6 +87,8 @@ def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False, ini
                         marker = b"VORA-INIT5 T=18 P=01 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=00000000"
                     if init_contain:
                         marker = b"VORA-INIT6 T=19 P=01 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=000000000"
+                    if init_rx20:
+                        marker = b"VORA-INIT6 T=20 P=01 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=000000000"
                     step(b"8265 firmware missing or hash failed on this USB." if init_missing else
                          b"8265 firmware verified from this USB.", off)
                 state = step(marker, off)
@@ -140,10 +142,11 @@ def main():
     p.add_argument("--init-trace", action="store_true", help="Expect the Trial 17 host fault details report")
     p.add_argument("--init-phase", action="store_true", help="Expect Lab 18 phased PCIe fault observations")
     p.add_argument("--init-contain", action="store_true", help="Expect Lab 19 containment report")
+    p.add_argument("--init-rx20", action="store_true", help="Expect RX timing and containment lab")
     a = p.parse_args()
     run(a.qemu, a.code, a.vars, a.image, a.out, a.clock, a.native, a.dma,
-        a.init or a.init_missing or a.init_trace or a.init_phase or a.init_contain,
-        a.init_missing, a.init_trace, a.init_phase, a.init_contain)
+        a.init or a.init_missing or a.init_trace or a.init_phase or a.init_contain or a.init_rx20,
+        a.init_missing, a.init_trace, a.init_phase, a.init_contain, a.init_rx20)
 
 
 if __name__ == "__main__":

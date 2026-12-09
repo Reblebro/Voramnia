@@ -643,3 +643,33 @@ the Lab 18 phase report with one final digit appended to J: 0 emergency
 not used, 1 exact PCI BME clear verified but memory still held, 2 clear
 not verified and memory still held. Lab 19 is not a Wi-Fi fix or an
 owner installable update.
+
+### RX Lab 20: use the reference 8265 receive startup (not a field release)
+
+Trial 18 identified a severe PCIe error in the interval containing BME
+enable, RX setup and CPU release, before firmware upload. Lab 19 added
+emergency containment and separate observation boundaries. This change
+targets the receive path itself rather than just adding error labels.
+
+The [OpenBSD 8265 single-queue path](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwm.c#L2147-L2188)
+initially advertises only eight receive buffers. Both that path and the
+[Linux legacy RX setup](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/rx.c#L850-L900)
+select destination host in the local RX engine and program a byte-wide
+coalescing timer. Previous Voramnia trials advertised 248 buffers at
+once, did not select the local destination, and left that timer as-is.
+This lab follows the eight-buffer bootstrap and reference register mode.
+PCI INTx, MSI and MSI-X stay disabled; selecting the local destination does
+not deliver a CPU interrupt, and the demo still polls the memory ring.
+
+Reserve one descriptor/status page and eight packet pages instead of
+257 pages. The hardware descriptor ring remains 256 entries; every slot
+beyond the eight posted buffers is zero and may not be used or reused in
+this bootstrap. All addresses are verified before exposing the reservation.
+Prime the receive pointers and verify their readback while BME is still
+off and RX disabled; only then admit DMA. Recheck before enabling the RX
+engine, verify the documented setting, set the coalescing byte without
+touching its neighbor, and post the eight-entry index. Any failed readback
+or new severe endpoint flag follows the existing early-stop and quarantine
+rules. No forced power setting, ACPI/VT-d change, interrupts, or new normal
+TX queue is introduced. This change is not evidence that the physical
+8265 fault is fixed; the ThinkPad remains off the active-radio test path.

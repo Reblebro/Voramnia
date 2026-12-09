@@ -54,8 +54,8 @@ static struct iwl8265_chunk ch={.destination=0x41000,.length=4096,.ticket=1,.cpu
 static struct iwl8265_fh_write writes[IWL8265_FH_WRITES];
 static void fixture(void){
  memset(&m,0,sizeof m);m.regs[0x1c44/4]=1u<<24;
- t=(struct iwl8265_fh){.io=&io,.staging_bus=0x18101000};
- struct iwl8265_rx_layout r={.descriptor_reg=0x180000,.status_reg=0x1800040,.posted=248};
+ t=(struct iwl8265_fh){.io=&io,.staging_bus=0x18009000};
+ struct iwl8265_rx_layout r={.descriptor_reg=0x180000,.status_reg=0x1800040,.posted=IWL_RX_POST};
  assert(iwl8265_fh_start(&t,&r)&&t.cpu==1&&t.booting&&!m.held);
  assert(iwl8265_upload_fh(&ch,t.staging_bus,writes));
 }
