@@ -1,5 +1,6 @@
 #include "iwl8265_link.h"
 #include "iwl8265_native_dma.h"
+#include "iwl8265_fw_profile.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -7,6 +8,7 @@
 static _Alignas(4096) unsigned char dma[IWL_NATIVE_DMA_BYTES];
 enum { WARM_BUS=0x18000000+IWL_NATIVE_WARM_OFFSET, WARM_PTR=WARM_BUS>>4, OLD_WARM=0x1f00000 };
 static unsigned char firmware[2432528];
+static uint32_t radio_sku=0x00330018;
 static struct mock {
  uint32_t csr[8192/4],bank,prph_rd,prph_wr;
  uint16_t cmd;
@@ -84,7 +86,7 @@ static int write(void*c,uint32_t a,uint32_t v){
  if(a==0x1e20&&v){
   assert(m.issued&&m.stage_ok&&m.csr[0xc/4]==(1u<<27));
   assert(m.csr[0x1948/4]==0x18009000&&m.csr[0x194c/4]&&
-         (m.csr[0]&0xff0f)==0xfc05&&!(m.csr[0x54/4]&6));
+         (m.csr[0]&0xff0f)==0x9005&&!(m.csr[0x54/4]&6));
   if(!m.transfers){
    /* Actual pinned INIT TLV #1: the 712-byte CPU1 header in shared SRAM. */
    assert(m.csr[0x19c8/4]==0x00404000&&m.csr[0x194c/4]==0x2c8);
@@ -141,7 +143,7 @@ static int rx_clock(void*c){
 }
 static int start(void*c,const struct iwl8265_rx_layout*r){
  assert(c==&m);
- if(!iwl8265_link_prepare(&m.link,&link))return 0;
+ if(!iwl8265_link_prepare(&m.link,&link,radio_sku))return 0;
  if(m.queues_busy)m.csr[0x1d00/4]=1u<<31;
  if(m.stale){m.csr[2]=1u<<27;m.csr[4]=1;}
  m.stage_ok=1;
@@ -194,14 +196,14 @@ static void reset(void){
 static enum iwl8265_boot_result boot(void){return iwl8265_boot_run(&ram,&ops,firmware,sizeof firmware);}
 int main(int argc,char**argv){
  assert(!iwl8265_init_register(0x1d00,1)&&!iwl8265_init_register(0x800,1));
- reset();assert(iwl8265_link_prepare(&m.link,&link));
+ reset();assert(iwl8265_link_prepare(&m.link,&link,radio_sku));
  assert(m.cpu_reset==1&&m.cmd==0x402&&m.ready_writes==4); /* Ready twice, HAP, SKU. */
- assert((m.csr[0]&(0xff0f|(1u<<19)|(1u<<22)))==(0xfc05|(1u<<19)|(1u<<22))&&m.csr[0x54/4]==0x10);
+ assert((m.csr[0]&(0xff0f|(1u<<19)|(1u<<22)))==(0x9005|(1u<<19)|(1u<<22))&&m.csr[0x54/4]==0x10);
  assert(!iwl8265_init_register(0x1eb8,1)&&iwl8265_init_register(0x1eb8,0));
- reset();m.stuck_mail=1;assert(!iwl8265_link_prepare(&m.link,&link)&&!m.bme_writes&&
+ reset();m.stuck_mail=1;assert(!iwl8265_link_prepare(&m.link,&link,radio_sku)&&!m.bme_writes&&
                                m.link.stage==IWL_LINK_MAILBOX);
  assert(iwl8265_link_release(&m.link)&&!(m.csr[0]&0xff0f)&&!m.cmd);
- reset();assert(iwl8265_link_prepare(&m.link,&link));
+ reset();assert(iwl8265_link_prepare(&m.link,&link,radio_sku));
  m.buf_live=m.stage_ok=1;
  assert(!iwl8265_link_arm(&m.link,WARM_BUS+4)&&!m.warm_writes&&!m.bme_writes);
  assert(!iwl8265_link_arm(&m.link,1ULL<<32)&&!m.warm_writes&&!m.bme_writes);
@@ -209,26 +211,24 @@ int main(int argc,char**argv){
  m.cap_changed=1;
  assert(!iwl8265_link_bus_off(&m.link)&&m.contained==1&&m.cmd==0x402);
  reset();m.deny=1;m.csr[0]=1u<<25;
- assert(!iwl8265_link_prepare(&m.link,&link)&&m.link.stage==IWL_LINK_OWNER);
+ assert(!iwl8265_link_prepare(&m.link,&link,radio_sku)&&m.link.stage==IWL_LINK_OWNER);
  assert(!m.cpu_reset&&!m.ready_writes&&iwl8265_link_release(&m.link)&&!m.cmd);
  reset();m.csr[0x28/4]=0x220;
- assert(!iwl8265_link_prepare(&m.link,&link)&&m.link.stage==IWL_LINK_CSR);
+ assert(!iwl8265_link_prepare(&m.link,&link,radio_sku)&&m.link.stage==IWL_LINK_CSR);
  assert(!m.cpu_reset&&!m.ready_writes&&iwl8265_link_release(&m.link)&&!m.cmd);
  reset();m.csr[0x24/4]|=8;
- assert(!iwl8265_link_prepare(&m.link,&link)&&!m.ready_writes&&iwl8265_link_release(&m.link));
+ assert(!iwl8265_link_prepare(&m.link,&link,radio_sku)&&!m.ready_writes&&iwl8265_link_release(&m.link));
  reset();assert(boot()==IWL_BOOT_REJECTED&&!m.calls&&!m.bme_writes);
  if(argc!=2){puts("PASS: guarded ownership, no foreign takeover, and emergency BME containment");return 0;}
  FILE*f=fopen(argv[1],"rb");assert(f&&fread(firmware,1,sizeof firmware,f)==sizeof firmware&&fgetc(f)==EOF);
  fclose(f);
- unsigned sku_records=0;
- for(size_t at=88;at+8<sizeof firmware;){
-  uint32_t t=0,n=0;
-  for(unsigned i=0;i<4;i++){t|=(uint32_t)firmware[at+i]<<(8*i);n|=(uint32_t)firmware[at+4+i]<<(8*i);}
-  at+=8;assert(n<=sizeof firmware-at);
-  if(t==18){assert(n==4&&!memcmp(firmware+at,"\x7f\x4b\xfb\xfb",4));sku_records++;}
-  at+=(n+3u)&~3u;
- }
- assert(sku_records==1);
+ struct iwl8265_fw_profile profile;
+ assert(iwl8265_read_profile(firmware,sizeof firmware,&profile)&&profile.phy_sku==0x00330018&&
+        profile.flags==0xfbfb4b7f&&profile.dqa&&profile.nvm_version==3&&profile.command_queue==0);
+ assert(iwl8265_interface_value(profile.phy_sku,0x235)==0x9005);
+ /* Regression: the FLAGS TLV formerly produced the wrong 0xfc05. */
+ assert(iwl8265_interface_value(profile.flags,0x235)==0xfc05);
+ radio_sku=profile.phy_sku;
  reset();assert(boot()==IWL_BOOT_ALIVE&&m.transfers==11&&m.fh.ticket==11&&m.stops==1&&
                 m.plugs==12&&m.bme_writes==1&&!m.buf_live&&!m.cmd&&!m.held&&!(m.csr[0]&0xff0f)&&
                 m.warm_writes==2&&m.csr[0x197c/4]==OLD_WARM);

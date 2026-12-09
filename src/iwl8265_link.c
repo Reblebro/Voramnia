@@ -1,8 +1,9 @@
 #include "iwl8265_link.h"
+#include "iwl8265_fw_profile.h"
 enum { P_IO=1,P_MEM=2,P_MASTER=4,P_INTX_OFF=0x400,
        IFACE=0x000,INT=0x008,MASK=0x00c,FH_INT=0x010,RESET=0x020,GP=0x024,REV=0x028,
        GIO=0x03c,GP1=0x054,GP1_CLR=0x05c,MBOX=0x088,CHICKEN=0x100,HPET=0x240,
-       SKU_MASK=0xff0f, PHY_TYPE_STEP_DASH=0xfc00, FW_RF_BLOCK=2, FW_CMD_BLOCK=4,
+       SKU_MASK=0xff0f, FW_RF_BLOCK=2, FW_CMD_BLOCK=4,
        PH_W=0x444,PH_R=0x448,PH_DW=0x44c,PH_DR=0x450,
        READY=1u<<22,ME_OWN=1u<<25,PREPARE=1u<<27,PERSIST=1u<<30,
        WRONG_OWNER=ME_OWN|PREPARE|PERSIST,
@@ -54,8 +55,8 @@ static int queues_quiet(const struct iwl8265_link*l){
         poll(l,RX_STATUS,RX_IDLE,RX_IDLE,100);
 }
 
-int iwl8265_link_prepare(struct iwl8265_link*l,const struct iwl8265_link_io*i){
- if(!l||l->io||!i||i->rx.bar_bytes!=8192||!i->rx.read||!i->rx.write||
+int iwl8265_link_prepare(struct iwl8265_link*l,const struct iwl8265_link_io*i,uint32_t phy_sku){
+ if(!l||l->io||!phy_sku||!i||i->rx.bar_bytes!=8192||!i->rx.read||!i->rx.write||
     !i->rx.wait_us||!i->command||!i->change||!i->dma_allowed||!i->contain)return 0;
  l->io=i;l->stage=IWL_LINK_PCI;
  if(!i->command(ctx(l),&l->old)||(l->old&(P_IO|P_MASTER))||l->old==UINT16_MAX)return 0;
@@ -80,15 +81,14 @@ int iwl8265_link_prepare(struct iwl8265_link*l,const struct iwl8265_link_io*i){
     !modify(l,GP,INIT,INIT)||!poll(l,GP,CLOCK|ASLEEP,CLOCK,2500))return 0;
  uint32_t gp=0;
  if(!read(l,GP,&gp)||!(gp&RF_ALLOWED)){l->stage=IWL_LINK_RF_BLOCKED;return 0;}
- /* Only reached by native boot with the exact matched API-36 image.
-    That image's PHY_SKU TLV is 0xfbfb4b7f; its type/step/dash bits all equal 3.
-    Apply only the 8000-family SKU fields and live MAC step/dash, not owner bits. */
+ /* Caller passed PHY_SKU from the authenticated API-36 image. The FLAGS
+    TLV must not drive radio settings. Preserve unrelated ownership bits. */
  l->stage=IWL_LINK_SKU;
  uint32_t current=0,handshake=0;
  if(!read(l,IFACE,&current)||(current&(READY|WRONG_OWNER))!=READY)return 0;
  l->sku_before=current&SKU_MASK;
  l->sku_changed=1;
- if(!modify(l,IFACE,SKU_MASK,PHY_TYPE_STEP_DASH|(rev&15u)))return 0;
+ if(!modify(l,IFACE,SKU_MASK,iwl8265_interface_value(phy_sku,rev)))return 0;
  /* This is the firmware command mailbox, not the physical RF switch.
     Refuse to arm DMA if the switch changed or either handshake sticks. */
  l->stage=IWL_LINK_MAILBOX;

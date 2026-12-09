@@ -1,0 +1,60 @@
+# Native 8265 audit: what is implemented and what is missing
+
+Scope: current Voramnia path from EFI entry and PCI configuration through
+native hardware startup, firmware, RF control, network, and owner updates.
+Compared with the Intel Linux iwlwifi 8000-family transport/MVM driver
+and OpenBSD iwm. This is not an audit of unrelated Voramnia UI or apps.
+No Linux runtime is being added. Do not issue a field kit that only
+reaches a boot report; the owner wants a credible working Wi-Fi build.
+
+## Confirmed defect fixed
+
+The API-36 firmware blob contains **two different four-byte TLVs**:
+18 (firmware flags) holds `0xfbfb4b7f`; 23 (PHY SKU) holds `0x00330018`.
+Previously the radio setup used the low bits from 18. That yielded
+`0xfc00` in the radio type/step/dash fields, instead of `0x9000` from
+the correct record. The device setup did this **before** the failed upload
+interval. A real fault is thereby corrected, but we do not yet know
+whether it caused the ThinkPad's particular PCIe error. Trial 15 failed
+before this programming was introduced, so the correction cannot explain
+all of the earlier failures.
+
+`iwl8265_fw_profile.c` now authenticates and parses the actual radio
+record, capability bitmap, command-version table, scan limit and paging
+size. Native setup uses the parsed PHY SKU and the adapter's live
+revision, changing only the already-scoped masked interface fields.
+No signed kit is released. A host fixture checks the actual pinned
+Intel image, both distinct TLVs and derived values, and that a modified
+image does not supply a profile.
+
+References: [Intel TLV assignments](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/file.h#L62-L85),
+[Linux radio-field programming](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/mvm/ops.c#L72-L121),
+and [OpenBSD firmware metadata parser](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwm.c#L815-L876).
+
+## Audit by layer
+
+| Layer and local code reviewed | State and next requirement |
+|---|---|
+| `boot.c`, `uefi_iwl8265_native`, `iwl8265_native`, `pci`, `pcie_ecam`, `iwl8265_route` | Device ID, D0, BAR trust, upstream topology, quiet IRQ state and link route checked. Actual root-port forwarding state at the failing native boot is unknown. Only an isolated supported route may be changed by the lab. |
+| `dmar_guard`, `dmar_native_preflight`, `vm`, `iwl8265_native_platform`, `iwl8265_native_dma` | Verified identity mapping, private aligned write-back reservation, no unsupported VT-d policy change. PCI bus mastering and DMA memory lifetime are separate. After an uncertain stop the reservation is quarantined. Real hardware setup/DMA completion still unverified. |
+| `iwl8265_link`, `iwl8265_legacy_rx`, `iwl8265_rx`, `pcie_aer_read`, `native_init_trial` | Reference first eight RX buffers with validated addresses, explicit timing byte, root route and staged fault gates. The RX setup phase in Trial 18 included several operations and stopped before a firmware request. Lab containment changes do not prove hardware success. |
+| `iwl8265_fw`, `iwl8265_upload`, `iwl8265_fh_transport`, `iwl8265_boot_core` | Firmware provenance is an exact pinned hash, followed by dual-CPU descriptor and host-model completion, then ALIVE and immediate teardown. No physical ALIVE seen. Existing 500 ms per-transfer and ALIVE polls are shorter than Intel's reference waits (5 s firmware chunk, 2 s ALIVE); address a bounded elapsed-time policy before field testing so transfer-pending cannot become a false startup failure. |
+| Host command queue and NVM | Reference drivers take the scheduler base from ALIVE, enable the command queue and read NVM before PHY/calibration. Current native path has no live command queue and frees buffers on a clean ALIVE. The new offline, read-only NVM codec checks one exact firmware queue sequence, bounds all section reads and excludes raw identities from reports. Runtime still needs owned DMA command ring + scheduler setup, fresh packet dispatch, and authenticated INIT/calibration logic. |
+| Runtime firmware and regulatory | Pinned metadata advertises DQA, location-aware regulation and UMAC scan, a 52-channel scan list limit, and 0x27000 bytes of firmware paging. These are capability data, not permission to transmit. Need validated board NVM constraints, regulatory handling, calibration persistence through a controlled INIT→runtime reset, and runtime paging before scanning. No live code promises a band, channel or power. |
+| Scan, join and IP | No native firmware scan path, network association, WPA handshake, packet RX/TX, DHCP, DNS or HTTPS on this branch. User input and QR findings do not imply a transport. Require a scan with real networks, a join with local credential entry, then actual IP and HTTPS. |
+| Updates and recovery | `offline_update`, `uefi_relay_lab` and the USB tools cover authenticated policy and recovery fixtures; they do not supply native Wi-Fi networking. Keep explicit manual approval, signed staging, and verified fallback. The installed Pop!_OS and internal disk are not targets of these labs. |
+
+Command/NVM and time references: [Intel firmware INIT and ALIVE sequence](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/mvm/fw.c),
+[read-only NVM request/reply ABI](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h#L55-L127),
+[Linux management of NVM reads](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/mvm/nvm.c#L66-L132),
+and [OpenBSD iwm](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwm.c).
+
+## Gate order
+
+First requalify safe early PCIe/receive setup before asking for any
+physical radio test. Develop the host command scheduler against a bounded
+model, then use the firmware profile and the new read-only NVM codec to
+prove INIT and collect the board limits without generating traffic.
+Only then change to runtime firmware and add passive scan, owner-selected
+association/security, and IP. A simulated ALIVE or successful USB boot
+is not sufficient for the owner's field-release threshold.

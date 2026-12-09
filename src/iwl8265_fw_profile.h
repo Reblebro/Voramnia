@@ -1,0 +1,13 @@
+#ifndef VORAMNIA_IWL8265_FW_PROFILE_H
+#define VORAMNIA_IWL8265_FW_PROFILE_H
+#include <stddef.h>
+#include <stdint.h>
+struct iwl8265_fw_profile {
+ uint32_t phy_sku,flags,paging_bytes,scan_channels;
+ unsigned command_queue,nvm_version,dqa,lar,umac_scan;
+};
+/* Only the authenticated 8265 API-36 image is accepted here. None of
+ * these capabilities grants transmit permission or configures the card. */
+int iwl8265_read_profile(const void*,size_t,struct iwl8265_fw_profile*);
+uint32_t iwl8265_interface_value(uint32_t,uint32_t);
+#endif

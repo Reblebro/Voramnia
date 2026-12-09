@@ -106,7 +106,7 @@ ifeq ($(DMA_8265_PREFLIGHT),1)
 SOURCES += dmar_native_preflight dmar_guard iwl8265_native_platform
 endif
 ifeq ($(INIT_8265_TRIAL),1)
-SOURCES += native_init_trial pcie_ecam pcie_aer_read iwl8265_route uefi_8265_firmware iwl8265_link iwl8265_native_dma iwl8265_fh_transport iwl8265_boot_core iwl8265_fw iwl8265_upload iwl8265_rx iwl8265_legacy_rx
+SOURCES += native_init_trial pcie_ecam pcie_aer_read iwl8265_route iwl8265_fw_profile uefi_8265_firmware iwl8265_link iwl8265_native_dma iwl8265_fh_transport iwl8265_boot_core iwl8265_fw iwl8265_upload iwl8265_rx iwl8265_legacy_rx
 endif
 OBJECTS := $(LAB_OBJECTS) $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
@@ -181,6 +181,8 @@ test: all
 	./build/test_iwl8265_fw
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_upload.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_upload
 	./build/test_iwl8265_upload
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_nvm.c src/iwl8265_nvm.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_nvm
+	./build/test_iwl8265_nvm
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_rx.c src/iwl8265_rx.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_rx
 	./build/test_iwl8265_rx
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_uefi_pci_dma.c src/uefi_pci_dma.c -o build/test_uefi_pci_dma
@@ -195,7 +197,7 @@ test: all
 	./build/test_iwl8265_legacy_rx
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_fh_transport.c src/iwl8265_fh_transport.c src/iwl8265_legacy_rx.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_fh_transport
 	./build/test_iwl8265_fh_transport
-	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_link.c src/iwl8265_link.c src/iwl8265_boot_core.c src/iwl8265_fh_transport.c src/iwl8265_legacy_rx.c src/iwl8265_rx.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_link
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_link.c src/iwl8265_link.c src/iwl8265_fw_profile.c src/iwl8265_boot_core.c src/iwl8265_fh_transport.c src/iwl8265_legacy_rx.c src/iwl8265_rx.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_link
 	./build/test_iwl8265_link
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_report_qr.c src/report_qr.c -o build/test_report_qr
 	./build/test_report_qr > build/test_report_qr.pgm

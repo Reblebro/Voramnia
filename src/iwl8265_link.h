@@ -6,7 +6,7 @@ enum iwl8265_link_stage {
  IWL_LINK_NONE, IWL_LINK_PCI, IWL_LINK_CSR, IWL_LINK_OWNER, IWL_LINK_RESET,
  IWL_LINK_CLOCK, IWL_LINK_ASLEEP, IWL_LINK_RF_BLOCKED, IWL_LINK_QUEUES,
  IWL_LINK_DMA_POLICY, IWL_LINK_MASTER, IWL_LINK_RX, IWL_LINK_UPLOAD,
- IWL_LINK_WAIT_REPLY, IWL_LINK_SKU, IWL_LINK_MAILBOX, IWL_LINK_WARM, IWL_LINK_RELEASE_CPU, IWL_LINK_RX_POINTERS, IWL_LINK_ROUTE
+ IWL_LINK_WAIT_REPLY, IWL_LINK_SKU, IWL_LINK_MAILBOX, IWL_LINK_WARM, IWL_LINK_RELEASE_CPU, IWL_LINK_RX_POINTERS, IWL_LINK_ROUTE, IWL_LINK_PROFILE
 };
 struct iwl8265_link_io {
  struct iwl8265_rx_io rx;
@@ -26,7 +26,7 @@ struct iwl8265_link {
  unsigned modified,attempted,armed,held,settled,stopped;
  enum iwl8265_link_stage stage;
 };
-int iwl8265_link_prepare(struct iwl8265_link*,const struct iwl8265_link_io*);
+int iwl8265_link_prepare(struct iwl8265_link*,const struct iwl8265_link_io*,uint32_t phy_sku);
 int iwl8265_link_arm(struct iwl8265_link*,uint64_t warm_bus);
 int iwl8265_link_enter(struct iwl8265_link*);
 int iwl8265_link_leave(struct iwl8265_link*);

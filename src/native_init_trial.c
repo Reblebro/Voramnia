@@ -2,6 +2,7 @@
 #include "io.h"
 #include "pcie_aer_read.h"
 #include "iwl8265_route.h"
+#include "iwl8265_fw_profile.h"
 #include "iwl8265_probe.h"
 
 #include "uefi_8265_firmware.h"
@@ -16,6 +17,7 @@ struct trial {
  struct iwl8265_fh fh;
  struct iwl8265_fh_io fh_io;
  struct iwl8265_route route;
+ struct iwl8265_fw_profile profile;
  struct iwl8265_route_io route_io;
  const struct pci_inventory*inventory;
  struct iwl_native_pci_errors pci_before,pci_ready;
@@ -200,7 +202,7 @@ static int start(void*ctx,const struct iwl8265_rx_layout*rx){
  struct trial*t=ctx;
  if(!t->dma.live||!t->dma.base||
     ((uint64_t)rx->descriptor_reg<<8)!=t->dma.base||
-    !iwl8265_link_prepare(&t->link,&t->link_io))return 0;
+    !iwl8265_link_prepare(&t->link,&t->link_io,t->profile.phy_sku))return 0;
  __asm__ volatile("mfence":::"memory"); /* Publish the pre-zeroed Keep Warm page before BME. */
  t->pci_before_ok=iwl_native_pci_snapshot(t->seed,cfg_read,0,&t->pci_before);
  if(!t->pci_before_ok||(t->pci_before.pcie&6u))return 0;
@@ -340,7 +342,10 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
  native_wifi_timer_init(&t.timer,b->acpi.wlan_pm);
  out->timer=t.timer.kind;
  if(!out->timer)return;
- if(b->wlan_firmware)init_aer(&t,b,list,v);
+ if(!iwl8265_read_profile(b->wlan_firmware,IWL8265_FIRMWARE_BYTES,&t.profile)){
+  out->ran=1;out->stage=IWL_LINK_PROFILE;out->result=IWL_BOOT_REJECTED;return;
+ }
+ init_aer(&t,b,list,v);
  for(unsigned off=0;off<8192;off+=4096)
   __asm__ volatile("invlpg (%0)"::"r"((uintptr_t)b->wlan.base+off):"memory");
  t.link_io=(struct iwl8265_link_io){
@@ -362,7 +367,7 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 }
 
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
- static const char fmt[]="VORA-INIT6 T=21 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000";
+ static const char fmt[]="VORA-INIT6 T=22 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000";
  _Static_assert(sizeof fmt==INIT_REPORT_LEN,"INIT report size");
  for(size_t i=0;i<sizeof fmt;i++)out[i]=fmt[i];
  const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,s->transfer,s->observations};
