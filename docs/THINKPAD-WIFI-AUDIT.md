@@ -39,7 +39,7 @@ and [OpenBSD firmware metadata parser](https://github.com/openbsd/src/blob/maste
 | `dmar_guard`, `dmar_native_preflight`, `vm`, `iwl8265_native_platform`, `iwl8265_native_dma` | Verified identity mapping, private aligned write-back reservation, no unsupported VT-d policy change. PCI bus mastering and DMA memory lifetime are separate. After an uncertain stop the reservation is quarantined. Real hardware setup/DMA completion still unverified. |
 | `iwl8265_link`, `iwl8265_legacy_rx`, `iwl8265_rx`, `pcie_aer_read`, `native_init_trial` | Reference first eight RX buffers with validated addresses, explicit timing byte, root route and staged fault gates. The RX setup phase in Trial 18 included several operations and stopped before a firmware request. Lab containment changes do not prove hardware success. |
 | `iwl8265_fw`, `iwl8265_upload`, `iwl8265_fh_transport`, `iwl8265_boot_core` | Firmware provenance is an exact pinned hash, followed by dual-CPU descriptor and host-model completion, then ALIVE and immediate teardown. No physical ALIVE seen. Existing 500 ms per-transfer and ALIVE polls are shorter than Intel's reference waits (5 s firmware chunk, 2 s ALIVE); address a bounded elapsed-time policy before field testing so transfer-pending cannot become a false startup failure. |
-| Host command queue and NVM | Reference drivers take the scheduler base from ALIVE, enable the command queue and read NVM before PHY/calibration. Current native path has no live command queue and frees buffers on a clean ALIVE. The new offline, read-only NVM codec checks one exact firmware queue sequence, bounds all section reads and excludes raw identities from reports. Runtime still needs owned DMA command ring + scheduler setup, fresh packet dispatch, and authenticated INIT/calibration logic. |
+| Host command queue and NVM | Reference drivers take the scheduler base from ALIVE, enable the command queue and read NVM before PHY/calibration. Current native path has no live command queue and frees buffers on a clean ALIVE. The new offline, read-only NVM codec checks one exact firmware queue sequence, bounds all section reads and excludes raw identities from reports. Lab 23 adds an offline model of the command ring and reply dispatch. Hardware still needs owned DMA, scheduler setup, ongoing RX, and calibration. |
 | Runtime firmware and regulatory | Pinned metadata advertises DQA, location-aware regulation and UMAC scan, a 52-channel scan list limit, and 0x27000 bytes of firmware paging. These are capability data, not permission to transmit. Need validated board NVM constraints, regulatory handling, calibration persistence through a controlled INIT→runtime reset, and runtime paging before scanning. No live code promises a band, channel or power. |
 | Scan, join and IP | No native firmware scan path, network association, WPA handshake, packet RX/TX, DHCP, DNS or HTTPS on this branch. User input and QR findings do not imply a transport. Require a scan with real networks, a join with local credential entry, then actual IP and HTTPS. |
 | Updates and recovery | `offline_update`, `uefi_relay_lab` and the USB tools cover authenticated policy and recovery fixtures; they do not supply native Wi-Fi networking. Keep explicit manual approval, signed staging, and verified fallback. The installed Pop!_OS and internal disk are not targets of these labs. |
@@ -58,3 +58,38 @@ prove INIT and collect the board limits without generating traffic.
 Only then change to runtime firmware and add passive scan, owner-selected
 association/security, and IP. A simulated ALIVE or successful USB boot
 is not sufficient for the owner's field-release threshold.
+
+## Lab 23: post-ALIVE command queue, not enabled on hardware
+
+The native command-transport model now takes a valid legacy ALIVE frame
+and a separately read scheduler base, rejects disagreement or an
+out-of-window scheduler context, and builds the Intel 8265 legacy queue
+0 DMA descriptors for the read-only NVM requests. One request may be
+outstanding. It checks the address, lengths, queue, and read opcode
+again before returning the next doorbell value. Cached NVM is never
+written. Packed receive pages are checked for bounds and legacy RX
+queue 0; unrelated notifications and stale replies cannot advance the
+request. A timeout, malformed matching reply, or descriptor mismatch
+requires stopping the epoch, not recycling still-owned DMA.
+
+The original pinned firmware provides the lab's ABI metadata. The
+ALIVE and NVM packets come from a synthetic adapter fixture, not the
+firmware or the ThinkPad. The fixture exercises six required/optional
+section reads and the extra end-of-section request for a full block,
+including transfers using the high nibble of a 36-bit bus address.
+The implementation has no register I/O and is not linked into the
+field-trial EFI; nothing new is enabled at boot.
+
+Reference comparison: [Linux transport post-ALIVE setup and command
+enqueue](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/tx.c),
+[legacy TFD format](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-fh.h),
+and [OpenBSD iwm](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwm.c)
+(`iwm_post_alive`, `iwm_send_cmd`). These support the layout and
+ordering, not a claim that the next hardware start will work.
+
+Still required before safe hardware integration: ownership-bound live
+scheduler setup, a verified byte-count allocation, ongoing RX buffer
+publication, strict PCIe ownership/fault gates for the additional
+engine, and verified teardown of the scheduler before any DMA memory
+reclamation. Startup on the real 8265, calibration, scan, and join are
+all still unverified. Do not issue a USB update based on this model.

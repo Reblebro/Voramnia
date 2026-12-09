@@ -1,0 +1,40 @@
+#ifndef VORAMNIA_IWL8265_COMMAND_H
+#define VORAMNIA_IWL8265_COMMAND_H
+#include "iwl8265_nvm.h"
+
+enum {
+ IWL_CMD_SLOTS=256, IWL_CMD_TFD_BYTES=128, IWL_CMD_RING_BYTES=IWL_CMD_SLOTS*IWL_CMD_TFD_BYTES,
+ IWL_CMD_LIMIT=64, IWL_CMD_STRIDE=64, IWL_CMD_ARENA_BYTES=IWL_CMD_RING_BYTES+IWL_CMD_LIMIT*IWL_CMD_STRIDE,
+ IWL_CMD_SCD_END=0x820
+};
+enum iwl_cmd_state { IWL_CMD_FAILED, IWL_CMD_IDLE, IWL_CMD_STAGED, IWL_CMD_PENDING, IWL_CMD_DONE };
+struct iwl8265_command {
+ struct iwl_nvm_reader nvm;
+ uint8_t *arena;
+ uint64_t bus;
+ uint32_t scheduler_sram, ring_base_units;
+ unsigned producer;
+ enum iwl_cmd_state state;
+};
+/* INIT only, host model. arena is a fresh unexposed 4K-aligned coherent
+ * TX window, disjoint from the private result buffer and all other DMA.
+ * prph_scd is an independently acquired SCD_SRAM_BASE_ADDR readback;
+ * [sram_start,sram_end) is the platform-validated device SRAM window.
+ * No MMIO, RF, descriptor reuse, or reclamation is performed here. */
+int iwl8265_command_begin(struct iwl8265_command*,unsigned,const struct iwl8265_fw_profile*,
+ const void*,size_t,uint32_t,uint32_t,uint32_t,void*,size_t,uint64_t,void*,size_t);
+/* Stage exactly one whitelisted cached NVM read. */
+int iwl8265_command_stage(struct iwl8265_command*);
+/* Hand the exact next pointer to the transport only after output sync.
+ * Caller must not feed replies unless it actually rang the doorbell.
+ * Failure to post or verify the write aborts the epoch, not a retry. */
+int iwl8265_command_post(struct iwl8265_command*,uint32_t*);
+/* Single complete FH packet from a synchronized RX snapshot. */
+enum iwl_nvm_result iwl8265_command_reply(struct iwl8265_command*,const void*,size_t);
+/* Dispatch one complete synchronized legacy RX page, including every
+ * packed FH frame. This does not replenish live receive buffers. */
+enum iwl_nvm_result iwl8265_command_rx_page(struct iwl8265_command*,const void*,size_t);
+/* Timeout/transport fault is sticky. Caller must still stop and verify
+ * DMA/engines before freeing any ring or command memory. */
+void iwl8265_command_abort(struct iwl8265_command*);
+#endif
