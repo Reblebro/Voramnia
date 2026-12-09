@@ -155,7 +155,9 @@ static const char*init_detail(const struct native_init_report*s){
   "ROOT EVENTS ENABLED","PCIE LINK NOT READY","LEGACY INTERRUPT NOT MASKED",
   "SHARED BRIDGE BUS RANGE","ANOTHER DEVICE ON THIS BUS","ROOT POWER CAPABILITY MISSING",
   "SLOT SUPPORTS HOT PLUG","SLOT POWER OR LATCH HARDWARE",
-  "SLOT CONTROLS STILL ACTIVE","SLOT STATUS NOT SAFE"};
+  "SLOT CONTROLS STILL ACTIVE","SLOT STATUS NOT SAFE",
+  "LEGACY INTERRUPT ALREADY PENDING","CARD INTERRUPT NOT MASKED",
+  "BRIDGE INTERRUPT STATE NOT SAFE"};
  if(s->stage==IWL_LINK_ROUTE&&s->route_detail&&(unsigned)s->route_detail<sizeof route/sizeof route[0])
   return route[s->route_detail];
 #endif
@@ -218,7 +220,9 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  const int x=(cx1-680)/2,y=(cy1-414)/2;
  rect(0,0,cx1,cy1,0x0a1422);rect(x,y,680,414,0x64a4bf);
  rect(x+1,y+1,678,412,0x142239);rect(x+1,y+1,678,44,0x19506a);
-#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+ text(x+22,y+15,"VORAMNIA WIFI LAB 37",2,0xffffff);
+#elif defined(VORAMNIA_8265_FIXED_SLOT_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 36",2,0xffffff);
 #elif defined(VORAMNIA_8265_ROUTE_DETAIL_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 35",2,0xffffff);

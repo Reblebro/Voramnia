@@ -47,6 +47,40 @@ static int slot_unchanged(const struct iwl8265_route *r){
  return !fixed_slot_snapshot(r,r->exp,&cap,&state)&&cap==r->slot_cap&&state==r->slot_state;
 }
 #endif
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+enum { PCI_IRQ_ASSERTED=1u<<19 };
+static int irq_controls_quiet(const struct iwl8265_route*r){
+ if(!r->pm)return 0;
+ const uint32_t pm=cfg(r,&r->root,r->pm),power=cfg(r,&r->root,r->pm+4);
+ if((pm&255u)!=1u||power==UINT32_MAX||(power&0x8103u))return 0;
+ if(r->msi){
+  const uint32_t msi=cfg(r,&r->root,r->msi);
+  if((msi&255u)!=5u||(msi&(1u<<16)))return 0;
+ }
+ if(r->msix){
+  const uint32_t msix=cfg(r,&r->root,r->msix);
+  if((msix&255u)!=0x11u||(msix&(1u<<31)))return 0;
+ }
+ return 1;
+}
+/* Caller supplies the root Command variant for this exact transition.
+ * The endpoint must remain non-mastering while a bridge mask is changed. */
+static enum iwl8265_route_detail irq_quiet(const struct iwl8265_route*r,uint16_t root_word,
+                                          int require_endpoint_mask){
+ if(!identity(r)||!r->fixed_slot||!slot_unchanged(r)||!link_ready(r,r->exp))
+  return IWL_ROUTE_IRQ_POLICY;
+ const uint32_t root=cfg(r,&r->root,4),ep=cfg(r,&r->endpoint,4);
+ const unsigned pin=(cfg(r,&r->root,0x3c)>>8)&255u;
+ const uint32_t ctl=cfg(r,&r->root,r->exp+0x1c);
+ if(root==UINT32_MAX||ep==UINT32_MAX||ctl==UINT32_MAX)return IWL_ROUTE_READ;
+ if((uint16_t)root!=root_word||(ep&MASTER)||pin!=r->pin||(ctl&15u))
+  return IWL_ROUTE_IRQ_POLICY;
+ if((root|ep)&PCI_IRQ_ASSERTED)return IWL_ROUTE_IRQ_PENDING;
+ if(require_endpoint_mask&&!(ep&INTX_OFF))return IWL_ROUTE_ENDPOINT_IRQ;
+ if(!irq_controls_quiet(r))return IWL_ROUTE_IRQ_POLICY;
+ return IWL_ROUTE_DETAIL_NONE;
+}
+#endif
 static enum iwl8265_route_detail route_caps(struct iwl8265_route*r,unsigned *exp){
  const unsigned quiet=!(r->original&MASTER);
  uint32_t command=cfg(r,&r->root,4);
@@ -67,10 +101,25 @@ static enum iwl8265_route_detail route_caps(struct iwl8265_route*r,unsigned *exp
    const uint32_t pm=cfg(r,&r->root,p+4);
    if(pm==UINT32_MAX)return IWL_ROUTE_READ;
    if(pm&3u)return IWL_ROUTE_POWER_STATE; /* Never wake the root port. */
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+   r->pm=(uint8_t)p;
+#endif
    break;
   }
-  case 5:if(quiet&&(v&(1u<<16)))return IWL_ROUTE_MSI;break;
-  case 0x11:if(quiet&&(v&(1u<<31)))return IWL_ROUTE_MSIX;break;
+  case 5:
+   if(quiet&&(v&(1u<<16)))return IWL_ROUTE_MSI;
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+   if(quiet&&r->msi)return IWL_ROUTE_BAD_CAPS;
+   r->msi=(uint8_t)p;
+#endif
+   break;
+  case 0x11:
+   if(quiet&&(v&(1u<<31)))return IWL_ROUTE_MSIX;
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+   if(quiet&&r->msix)return IWL_ROUTE_BAD_CAPS;
+   r->msix=(uint8_t)p;
+#endif
+   break;
   case 0x10:
    if(*exp||p>0xe0||((v>>20)&15)!=4)return IWL_ROUTE_BAD_CAPS;
    if(quiet){
@@ -95,7 +144,17 @@ static enum iwl8265_route_detail route_caps(struct iwl8265_route*r,unsigned *exp
  const unsigned pin=(cfg(r,&r->root,0x3c)>>8)&255u;
  if(pin>4||!*exp)return IWL_ROUTE_BAD_CAPS;
  if(quiet&&power!=1)return IWL_ROUTE_NO_PM;
- if(quiet&&!(command&INTX_OFF)&&pin)return IWL_ROUTE_INTX;
+ if(quiet&&!(command&INTX_OFF)&&pin){
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+  if(!r->fixed_slot)return IWL_ROUTE_INTX;
+  r->pin=(uint8_t)pin;
+  r->irq_required=1;
+  r->masked=r->original|INTX_OFF;
+  r->active=r->masked|MASTER;
+#else
+  return IWL_ROUTE_INTX;
+#endif
+ }
  if(!link_ready(r,*exp))return IWL_ROUTE_LINK;
  return IWL_ROUTE_DETAIL_NONE;
 }
@@ -135,6 +194,9 @@ static enum iwl8265_route_detail inspect(struct iwl8265_route*r,const struct iwl
  if(command&MASTER)return IWL_ROUTE_DETAIL_NONE; /* Leave existing forwarding alone. */
  rejected=isolated(r);
  if(rejected)return rejected;
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+ if(r->irq_required)return irq_quiet(r,r->original,0);
+#endif
  return identity(r)?IWL_ROUTE_DETAIL_NONE:IWL_ROUTE_IDENTITY;
 }
 
@@ -154,11 +216,27 @@ int iwl8265_route_open(struct iwl8265_route*r,const struct iwl8265_route_io*io,
 #ifdef VORAMNIA_8265_FIXED_SLOT_LAB
  if(!slot_unchanged(r)){r->detail=IWL_ROUTE_SLOT_STATUS;return 0;}
 #endif
+ uint16_t prior=r->original;
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+ if(r->irq_required){
+  r->detail=irq_quiet(r,r->original,1);
+  if(r->detail)return 0;
+  r->irq_attempted=1;
+  if(!io->change(io->ctx,&r->root,r->original,r->masked)||
+     irq_quiet(r,r->masked,1)!=IWL_ROUTE_DETAIL_NONE){
+   r->result=IWL_ROUTE_CHANGED;return 0;
+  }
+  prior=r->masked;
+ }
+#endif
  r->attempted=1;
- if(!io->change(io->ctx,&r->root,r->original,r->active)||!identity(r)||
+ if(!io->change(io->ctx,&r->root,prior,r->active)||!identity(r)||
     (uint16_t)cfg(r,&r->root,4)!=r->active
 #ifdef VORAMNIA_8265_FIXED_SLOT_LAB
     ||!slot_unchanged(r)
+#endif
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+    ||(r->irq_required&&irq_quiet(r,r->active,1)!=IWL_ROUTE_DETAIL_NONE)
 #endif
    ){
   r->result=IWL_ROUTE_CHANGED;
@@ -174,12 +252,40 @@ int iwl8265_route_ready(struct iwl8265_route*r){
 #ifdef VORAMNIA_8265_FIXED_SLOT_LAB
     &&slot_unchanged(r)
 #endif
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+    &&(!r->irq_required||(irq_controls_quiet(r)&&
+        (cfg(r,&r->root,r->exp+0x1c)&15u)==0))
+#endif
    )return 1;
  r->result=IWL_ROUTE_CHANGED;return 0;
 }
 
-int iwl8265_route_close(struct iwl8265_route*r){
+int iwl8265_route_close(struct iwl8265_route*r,int endpoint_quiet){
  if(!r)return 0;
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+ if(r->irq_attempted){
+  if(r->closed)return !r->owned;
+  r->closed=1;
+  if(identity(r)&&!isolated(r)){
+   uint16_t now=(uint16_t)cfg(r,&r->root,4);
+   if(now==r->active&&r->attempted){
+    if(!r->io->change(r->io->ctx,&r->root,r->active,r->masked)||!identity(r)||
+       (uint16_t)cfg(r,&r->root,4)!=r->masked)goto held;
+    now=r->masked;
+   }
+   if(now==r->original&&!r->attempted){r->owned=0;return 1;}
+   if(now==r->masked&&endpoint_quiet&&irq_quiet(r,r->masked,0)==IWL_ROUTE_DETAIL_NONE&&
+      r->io->change(r->io->ctx,&r->root,r->masked,r->original)&&identity(r)&&
+      (uint16_t)cfg(r,&r->root,4)==r->original){
+    r->owned=0;return 1;
+   }
+  }
+ held:
+  r->owned=1;r->result=IWL_ROUTE_RESTORE_UNCERTAIN;return 0;
+ }
+#else
+ (void)endpoint_quiet;
+#endif
  if(!r->attempted)return 1; /* Never touch a firmware-owned setting. */
  if(r->closed)return !r->owned;
  r->closed=1;

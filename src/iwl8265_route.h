@@ -14,7 +14,8 @@ enum iwl8265_route_detail {
  IWL_ROUTE_BAD_CAPS,IWL_ROUTE_POWER_STATE,IWL_ROUTE_MSI,IWL_ROUTE_MSIX,
  IWL_ROUTE_SLOT,IWL_ROUTE_ROOT_EVENTS,IWL_ROUTE_LINK,
  IWL_ROUTE_INTX,IWL_ROUTE_BUS_RANGE,IWL_ROUTE_SIBLING,IWL_ROUTE_NO_PM,
- IWL_ROUTE_SLOT_HOTPLUG,IWL_ROUTE_SLOT_HARDWARE,IWL_ROUTE_SLOT_CONTROLS,IWL_ROUTE_SLOT_STATUS
+ IWL_ROUTE_SLOT_HOTPLUG,IWL_ROUTE_SLOT_HARDWARE,IWL_ROUTE_SLOT_CONTROLS,IWL_ROUTE_SLOT_STATUS,
+ IWL_ROUTE_IRQ_PENDING,IWL_ROUTE_ENDPOINT_IRQ,IWL_ROUTE_IRQ_POLICY
 };
 struct iwl8265_route {
  const struct iwl8265_route_io *io;
@@ -26,17 +27,21 @@ struct iwl8265_route {
  uint8_t fixed_slot;
  uint32_t slot_cap,slot_state;
 #endif
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+ uint16_t masked;
+ uint8_t irq_required,irq_attempted,pin,pm,msi,msix;
+#endif
  enum iwl8265_route_result result;
  enum iwl8265_route_detail detail;
 };
 /* No shared-bus grants, policy changes, error acknowledgements or resets.
- * Only the exact Command.BME bit may be temporarily enabled on a verified
- * single-device Intel root port. Caller must keep the endpoint off at open. */
+ * Only exact Command.BME and the opt-in fixed-slot IRQ mask can be leased
+ * on a verified single-device root port. Keep endpoint BME off at open. */
 /* Inspect exactly the same conditions as open, without a Command write. */
 enum iwl8265_route_detail iwl8265_route_inspect(const struct iwl8265_route_io*,
                         const struct pci_inventory*,const struct pcie_target*);
 int iwl8265_route_open(struct iwl8265_route*,const struct iwl8265_route_io*,
                         const struct pci_inventory*,const struct pcie_target*);
 int iwl8265_route_ready(struct iwl8265_route*);
-int iwl8265_route_close(struct iwl8265_route*);
+int iwl8265_route_close(struct iwl8265_route*,int endpoint_quiet);
 #endif

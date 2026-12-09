@@ -109,11 +109,17 @@ $(error NATIVE_8265_FIXED_SLOT_LAB requires NATIVE_8265_ROUTE_DETAIL_LAB=1)
 endif
 CFLAGS += -DVORAMNIA_8265_FIXED_SLOT_LAB
 endif
+ifeq ($(NATIVE_8265_BRIDGE_IRQ_LAB),1)
+ifneq ($(NATIVE_8265_FIXED_SLOT_LAB),1)
+$(error NATIVE_8265_BRIDGE_IRQ_LAB requires NATIVE_8265_FIXED_SLOT_LAB=1)
+endif
+CFLAGS += -DVORAMNIA_8265_BRIDGE_IRQ_LAB
+endif
 # Rebuild when storage mode changes, even without make clean.
 .PHONY: FORCE
 build/.mode: FORCE
 	mkdir -p build
-	@printf "%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" "$(RELAY_LAB)" "$(SIGNED_RELAY_LAB)" "$(LAB_CANDIDATE)" "$(LAB_KEY_H)" "$(FIRMWARE_DESKTOP)" "$(NATIVE_8265_LAB)" "$(NATIVE_8265_TRIAL)" "$(DMA_8265_PREFLIGHT)" "$(INIT_8265_TRIAL)" "$(NATIVE_8265_COMMAND_LAB)" "$(NATIVE_8265_CAL_LAB)" "$(NATIVE_8265_RUNTIME_LAB)" "$(NATIVE_8265_SURVEY_LAB)" "$(NATIVE_8265_ROUTE_DETAIL_LAB)" "$(NATIVE_8265_FIXED_SLOT_LAB)" > build/.mode.new
+	@printf "%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" "$(RELAY_LAB)" "$(SIGNED_RELAY_LAB)" "$(LAB_CANDIDATE)" "$(LAB_KEY_H)" "$(FIRMWARE_DESKTOP)" "$(NATIVE_8265_LAB)" "$(NATIVE_8265_TRIAL)" "$(DMA_8265_PREFLIGHT)" "$(INIT_8265_TRIAL)" "$(NATIVE_8265_COMMAND_LAB)" "$(NATIVE_8265_CAL_LAB)" "$(NATIVE_8265_RUNTIME_LAB)" "$(NATIVE_8265_SURVEY_LAB)" "$(NATIVE_8265_ROUTE_DETAIL_LAB)" "$(NATIVE_8265_FIXED_SLOT_LAB)" "$(NATIVE_8265_BRIDGE_IRQ_LAB)" > build/.mode.new
 	@cmp -s build/.mode.new $@ || cp build/.mode.new $@
 	@rm -f build/.mode.new
 SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
@@ -237,6 +243,8 @@ test: all build/test_iwl8265_cmd_hw
 	./build/test_iwl8265_route
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_8265_FIXED_SLOT_LAB -Isrc tests/test_iwl8265_route.c src/iwl8265_route.c src/pcie_ecam.c src/vm.c -o build/test_iwl8265_fixed_slot
 	./build/test_iwl8265_fixed_slot
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_8265_FIXED_SLOT_LAB -DVORAMNIA_8265_BRIDGE_IRQ_LAB -Isrc tests/test_iwl8265_route.c src/iwl8265_route.c src/pcie_ecam.c src/vm.c -o build/test_iwl8265_bridge_irq
+	./build/test_iwl8265_bridge_irq
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_native_wifi_time.c src/native_wifi_time.c -o build/test_native_wifi_time
 	./build/test_native_wifi_time
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_FIRMWARE_DESKTOP -Isrc tests/test_firmware_composite.c src/graphics.c src/desktop.c src/report_qr.c -o build/test_firmware_composite
@@ -262,6 +270,8 @@ test: all build/test_iwl8265_cmd_hw
 	./build/test_iwl8265_route_screen
 	cc -O2 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -DVORAMNIA_USB_TRIAL -DVORAMNIA_NATIVE_8265_LAB -DVORAMNIA_NATIVE_8265_TRIAL -DVORAMNIA_8265_DMA_PREFLIGHT -DVORAMNIA_8265_INIT_TRIAL -DVORAMNIA_8265_COMMAND_LAB -DVORAMNIA_8265_CAL_LAB -DVORAMNIA_8265_RUNTIME_LAB -DVORAMNIA_8265_SURVEY_LAB -DVORAMNIA_8265_ROUTE_DETAIL_LAB -DVORAMNIA_8265_FIXED_SLOT_LAB -Isrc tests/test_iwl8265_survey_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c -o build/test_iwl8265_slot_screen
 	./build/test_iwl8265_slot_screen
+	cc -O2 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -DVORAMNIA_USB_TRIAL -DVORAMNIA_NATIVE_8265_LAB -DVORAMNIA_NATIVE_8265_TRIAL -DVORAMNIA_8265_DMA_PREFLIGHT -DVORAMNIA_8265_INIT_TRIAL -DVORAMNIA_8265_COMMAND_LAB -DVORAMNIA_8265_CAL_LAB -DVORAMNIA_8265_RUNTIME_LAB -DVORAMNIA_8265_SURVEY_LAB -DVORAMNIA_8265_ROUTE_DETAIL_LAB -DVORAMNIA_8265_FIXED_SLOT_LAB -DVORAMNIA_8265_BRIDGE_IRQ_LAB -Isrc tests/test_iwl8265_survey_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c -o build/test_iwl8265_irq_screen
+	./build/test_iwl8265_irq_screen
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_8265_COMMAND_LAB -DVORAMNIA_8265_CAL_LAB -DVORAMNIA_8265_RUNTIME_LAB -Isrc tests/test_iwl8265_native_cmd.c src/iwl8265_native_dma.c src/dmar_guard.c src/memory.c -o build/test_iwl8265_native_cmd
 	./build/test_iwl8265_native_cmd
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_rx.c src/iwl8265_rx.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_rx

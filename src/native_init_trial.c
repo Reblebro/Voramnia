@@ -82,15 +82,39 @@ static int contain(void*ctx,uint16_t own,uint16_t off){
 }
 static int route_command(void*ctx,const struct pcie_target*root,uint16_t from,uint16_t to){
  const struct trial*t=ctx;
- if((from^to)!=P_BME||root!=&t->route.root||root->bus||
+ const uint16_t bit=from^to;
+ if((bit!=P_BME
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+    &&bit!=P_INTX_OFF
+#endif
+   )||root!=&t->route.root||root->bus||
     cfg_read(0,root->bus,root->slot,root->function,0)!=root->id||
     cfg_read(0,root->bus,root->slot,root->function,8)!=root->classrev||
     !iwl_native_same_function(t->seed,cfg_read,0))return 0;
  if((to&P_BME)&&(!t->dma.live||t->link.armed||t->link.held||
     t->link.stage!=IWL_LINK_ROUTE))return 0;
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+ const int enabling=(to&bit)!=0;
+ if(bit==P_INTX_OFF||(bit==P_BME&&enabling&&t->route.irq_required)){
+  if(!t->route.fixed_slot||!t->route.irq_attempted||
+     (bit==P_INTX_OFF&&((from|to)&P_BME))||
+     (enabling&&(!t->dma.live||t->link.armed||t->link.held||t->link.stage!=IWL_LINK_ROUTE)))
+   return 0;
+  const struct iwl_native_seed*e=t->seed;
+  const uint32_t ep=cfg_read(0,e->bus,e->slot,e->function,4);
+  if(ep==UINT32_MAX||(ep&(P_BME|(1u<<19)))||
+     (enabling&&(uint16_t)ep!=t->link.pio))return 0;
+ }
+#endif
  const uint32_t saved=inl(0xcf8);
  outl(0xcf8,config_addr(root->bus,root->slot,root->function,4));
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+ const uint32_t live=inl(0xcfc);
+ const int same=(uint16_t)live==from&&
+  ((bit!=P_INTX_OFF&&!(bit==P_BME&&enabling&&t->route.irq_required))||!(live&(1u<<19)));
+#else
  const int same=inw(0xcfc)==from;
+#endif
  if(same)outw(0xcfc,to); /* Never acknowledge Status at 0x06. */
  const int ok=same&&inw(0xcfc)==to;
  outl(0xcf8,saved);
@@ -427,7 +451,7 @@ static int stop(void*ctx){
  const int endpoint_quiet=stop_endpoint(t);
  /* Only restore a bit our trial wrote, after the endpoint stop attempt.
     This also isolates the link on uncertain stop without freeing RAM. */
- const int route_restored=iwl8265_route_close(&t->route);
+ const int route_restored=iwl8265_route_close(&t->route,endpoint_quiet);
  return endpoint_quiet&&route_restored;
 }
 
@@ -482,7 +506,7 @@ static int cmd_contain(void*ctx,uint64_t ep){
  if(ep!=t->command_epoch)return 0;
  emergency_contain(t);
  /* Only an exact PCI config restore here; no BAR operations or free. */
- const int restored=iwl8265_route_close(&t->route);
+ const int restored=iwl8265_route_close(&t->route,0);
  return t->emergency==1&&restored;
 }
 static enum iwl8265_boot_result command_result(enum iwl_init_session_result r){
@@ -625,7 +649,9 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 #endif
 }
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
-#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+ #define TRIAL_REVISION "37"
+#elif defined(VORAMNIA_8265_FIXED_SLOT_LAB)
  #define TRIAL_REVISION "36"
 #elif defined(VORAMNIA_8265_ROUTE_DETAIL_LAB)
  #define TRIAL_REVISION "35"

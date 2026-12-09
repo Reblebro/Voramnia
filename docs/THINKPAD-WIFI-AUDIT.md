@@ -546,3 +546,38 @@ demonstrate refusal and restoration. Lab 36 still requires the physical
 ThinkPad test. If it passes the gates it can attempt the already
 implemented passive scan, but no Wi-Fi join or internet support is
 part of this build.
+
+## Lab 37: lease the boot-time PCIe legacy interrupt mask
+
+The owner's Lab 36 screen reported
+`VORA-INIT6 T=36 P=10 D=01 L=19 A=04 R=01 C=00 X=14 F=00 E=00 H=00 J=0000000003`.
+The fixed slot passed its checks. The next refusal was a legacy interrupt
+pin with its root-port Command mask unset. That report does not mean that
+an interrupt was asserted. Pop!_OS had reported the mask set once Linux
+configured the same port; the firmware boot configuration differs.
+[PCI Command and Status fields](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/pci_regs.h#L34-L65)
+distinguish the mask from the asserted status, and a separate interrupt
+pin field only advertises what the function supports.
+
+The additional `NATIVE_8265_BRIDGE_IRQ_LAB=1` mode permits one exact
+root-port Command mask on the already verified fixed slot. Preflight
+requires correct topology and identity, unchanged slot and link, a quiet
+root event/power/MSI state, the declared pin, inactive bridge and endpoint
+bus mastering, and no asserted legacy interrupt. The live stage also
+requires the endpoint's own mask and exact polling Command value. It sets
+only the root mask, reads it back with these guards, then applies only the
+bridge forwarding bit. Endpoint activation remains gated separately.
+The stage never acknowledges PCI Status, changes slot controls, or masks
+an interrupt controller. During use, route monitoring still verifies the
+Command value, slot and link, and refuses newly enabled root events/MSI.
+
+Normal shutdown restores bridge forwarding before unmasking. The bridge
+mask can be restored only if endpoint shutdown was independently verified,
+the exact PCI functions still inhabit the isolated route, and neither
+function has an asserted interrupt. If this cannot be proved, the mask
+remains set until power-off and the diagnostic reports uncertain shutdown.
+The fail-after-write fixtures cover both half-transitions as well as
+pending interrupts, an unmasked endpoint, active MSI, newly shared
+topology, and refusal to unmask after uncertain shutdown. Lab 36 and
+normal USB remain unaffected. Lab 37 still needs physical validation
+and cannot join a network or provide an internet connection.

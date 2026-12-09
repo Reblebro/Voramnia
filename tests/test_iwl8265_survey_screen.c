@@ -29,7 +29,9 @@ int main(int argc,char **argv){
   assert(painted);
  }
  char qr[INIT_REPORT_LEN];native_init_text(&r,qr);
-#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+ assert(strstr(qr,"VORA-INIT6 T=37")&&strstr(qr," A=23 ")&&!strstr(qr,"Lab")&&!strstr(qr,"Guest"));
+#elif defined(VORAMNIA_8265_FIXED_SLOT_LAB)
  assert(strstr(qr,"VORA-INIT6 T=36")&&strstr(qr," A=23 ")&&!strstr(qr,"Lab")&&!strstr(qr,"Guest"));
 #elif defined(VORAMNIA_8265_ROUTE_DETAIL_LAB)
  assert(strstr(qr,"VORA-INIT6 T=35")&&strstr(qr," A=23 ")&&!strstr(qr,"Lab")&&!strstr(qr,"Guest"));
@@ -52,7 +54,12 @@ int main(int argc,char **argv){
     .ran=1,.route=IWL_ROUTE_REFUSED,.route_detail=IWL_ROUTE_ROOT_EVENTS};
  draw_native_init(&b,&r);
  native_init_text(&r,qr);
-#ifdef VORAMNIA_8265_FIXED_SLOT_LAB
+#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
+ r.route_detail=IWL_ROUTE_IRQ_PENDING;
+ draw_native_init(&b,&r);
+ native_init_text(&r,qr);
+ assert(strcmp(qr,"VORA-INIT6 T=37 P=10 D=01 L=19 A=04 R=01 C=00 X=22 F=00 E=00 H=00 J=0000000003")==0);
+#elif defined(VORAMNIA_8265_FIXED_SLOT_LAB)
  r.route_detail=IWL_ROUTE_SLOT_HOTPLUG;
  draw_native_init(&b,&r);
  native_init_text(&r,qr);
