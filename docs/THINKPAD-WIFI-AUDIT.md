@@ -258,3 +258,43 @@ References: [Intel command layout](https://github.com/torvalds/linux/blob/v6.12/
 [PHY database handling](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-phy-db.c),
 and [Intel paging loader](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/paging.c).
 These are ABI references; no Linux runtime is linked.
+
+## Lab 29: hardware-facing command register transport
+
+The earlier host command and receive models did not implement the
+hardware register sequence. The original Voramnia controller now
+stages the legacy byte-count backing table, command ring base,
+scheduler SRAM context and queue-0 pointers through an I/O interface.
+It checks the firmware-reported scheduler address against the live
+value, requires all transmit channels initially off and rechecks
+exact pointer and activation readbacks. The scoped BAR adapter encodes
+the legacy indirect peripheral and SRAM transactions, and refuses
+writes outside these exact queue, FIFO, and context fields. Byte-count,
+command and receive windows are disjoint. Only command FIFO/channel 7 is allowed
+in this model; no normal data queue is armed.
+
+The controller replenishes the finite INIT RX queue in groups of
+eight, synchronizes descriptors before posting one validated
+read-only NVM request and checks both the write and read pointers
+before the next request. A write that may have reached the device
+is never retried. On loss of health it attempts exact PCI bus-master
+containment and leaves all memory quarantined. Normal close checks
+both idle indications for the command channel, but does not certify
+the full device is safe to free: RX, bus mastering and the rest of
+the startup owner's shutdown still have to be verified.
+
+The new fixture drives the register contract through seven NVM
+responses using the same BAR adapter to model device registers, not
+a direct call into the command parser. It also tests forbidden writes,
+wrong SRAM windows, misplaced DMA windows, stale scheduler address,
+an already-active data channel, changed scheduler enables, an
+uncertain doorbell, invalid RX completion and an engine that does
+not stop. It uses the exact pinned API-36 profile. This is still a
+register simulation: the one-FIFO setup has not been proven on
+the ThinkPad, and this adapter is deliberately not linked to the
+physical trial EFI or given access to live BARs. The field image and recovery remain unchanged.
+
+Hardware ABI references: [scheduler registers](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-prph.h),
+[legacy Flow Handler configuration and idle bits](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-fh.h),
+and [legacy command FIFO definitions](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwmreg.h).
+No Linux or OpenBSD driver source is imported.
