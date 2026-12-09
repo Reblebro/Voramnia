@@ -117,7 +117,7 @@ int iwl8265_link_leave(struct iwl8265_link*l){
 }
 
 int iwl8265_link_arm(struct iwl8265_link*l,uint64_t warm_bus){
- if(!l||l->attempted||l->kw_written||(l->stage!=IWL_LINK_MAILBOX&&l->stage!=IWL_LINK_RX_POINTERS)||
+ if(!l||l->attempted||l->kw_written||(l->stage!=IWL_LINK_MAILBOX&&l->stage!=IWL_LINK_RX_POINTERS&&l->stage!=IWL_LINK_ROUTE)||
     !warm_bus||(warm_bus&4095)||warm_bus>(1ULL<<32)-4096)return 0;
  l->stage=IWL_LINK_ASLEEP;
  if(!iwl8265_link_enter(l))return 0;

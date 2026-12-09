@@ -673,3 +673,46 @@ or new severe endpoint flag follows the existing early-stop and quarantine
 rules. No forced power setting, ACPI/VT-d change, interrupts, or new normal
 TX queue is introduced. This change is not evidence that the physical
 8265 fault is fixed; the ThinkPad remains off the active-radio test path.
+
+### Route Lab 21: verify the complete DMA route (not a field release)
+
+Earlier native trials enabled the Intel 8265 function as a PCI bus master
+but did not check its upstream PCIe port. The
+[Intel 7th/8th-generation mobile platform register reference](https://www.intel.la/content/dam/www/public/us/en/documents/datasheets/7th-and-8th-gen-core-family-mobile-u-y-processor-lines-i-o-datasheet-vol-2.pdf#page=839)
+describes how the root port can accept CPU-side traffic yet reject upstream
+device memory requests when its own Command BME bit is clear. The
+[Linux PCI core](https://github.com/torvalds/linux/blob/v6.12/drivers/pci/pci.c#L1982-L2021)
+ensures bridge forwarding separately from endpoint driver setup. Linux's
+successful startup therefore does not tell us whether this firmware boot
+already allowed upstream transactions. The symptom and code difference
+make this a concrete candidate, not a hardware diagnosis by themselves.
+
+Require a directly attributed, live Gen1 x1 link on an Intel integrated
+root port, exact identities/readback, and an unchanged path throughout
+startup and upload. If forwarding is already open, never modify the
+port. If closed, only the expected Intel built-in root-port family, one
+exact secondary bus, no other enumerated or hidden PCI function, D0, no
+active MSI/MSI-X, and no armed root/slot/legacy interrupt route may qualify.
+Keep the endpoint BME off until this check succeeds. Only the root port's
+16-bit Command.BME bit may then be changed, preserving the adjacent W1C
+Status register and all power and error controls. Restore only a change
+made by this trial, after endpoint shutdown or containment, and never
+release memory on an unverified restore. Retain the eight receive buffers,
+read-only IOMMU checks, and no automatic retry. Refuse ambiguous or shared
+routes without programming the endpoint's DMA engine.
+
+Route Lab 21 appends a tenth J hex digit to the Lab 20 report: 0 not
+checked, 1 already forwarding, 2 opened and read back, 3 refused, 4
+changed/disappeared, 5 restore uncertain. A synthetic host fixture checks
+closed and already-open routes, false or additional functions, interrupt
+and power restrictions, readback after partial write and safe refusal
+during restore. This is a lab checkpoint, not verified hardware Wi-Fi.
+
+For the owner's “likely to work” bar, passing a mock upload is not
+authorization to distribute a hardware kit. A boot that can only stop or
+show another QR is an internal diagnostic. For a working Wi-Fi preview,
+require strong evidence on the actual supported hardware path, an
+implemented and tested scan/join/IP path, the tested recovery path, and
+explicit offline-only failure behavior. A temporary Linux-backed option,
+if the owner chooses it, is a separate experiment with its own boot and
+network tests and must not be represented as a native Voramnia release.

@@ -1,6 +1,7 @@
 #include "native_init_trial.h"
 #include "io.h"
 #include "pcie_aer_read.h"
+#include "iwl8265_route.h"
 #include "iwl8265_probe.h"
 
 #include "uefi_8265_firmware.h"
@@ -14,6 +15,9 @@ struct trial {
  struct iwl8265_link_io link_io;
  struct iwl8265_fh fh;
  struct iwl8265_fh_io fh_io;
+ struct iwl8265_route route;
+ struct iwl8265_route_io route_io;
+ const struct pci_inventory*inventory;
  struct iwl_native_pci_errors pci_before,pci_ready;
  unsigned pci_before_ok,pci_ready_ok,pci_faults,emergency;
  struct pcie_ecam_view port[2]; /* endpoint, immediate upstream PCIe port */
@@ -36,12 +40,12 @@ static int command(void*ctx,uint16_t*out){
  return iwl_native_command_state(t->seed,cfg_read,0,out);
 }
 static int change(void*ctx,uint16_t from,uint16_t to){
- const struct trial*t=ctx;
+ struct trial*t=ctx;
  const struct iwl_native_seed*s=t->seed;
  uint16_t now=0;
  if((from^to)&~(P_MEM|P_BME|P_INTX_OFF)||((to&P_BME)&&
     ((to&(P_MEM|P_INTX_OFF))!=(P_MEM|P_INTX_OFF)||!t->dma.live||
-     t->link.stage!=IWL_LINK_MASTER))||!command(ctx,&now)||from!=now)return 0;
+     t->link.stage!=IWL_LINK_MASTER||!iwl8265_route_ready(&t->route)))||!command(ctx,&now)||from!=now)return 0;
  const uint32_t saved=inl(0xcf8);
  outl(0xcf8,config_addr(s->bus,s->slot,s->function,4));
  const int same=inw(0xcfc)==from;
@@ -61,6 +65,22 @@ static int contain(void*ctx,uint16_t own,uint16_t off){
  const uint16_t live=inw(0xcfc);
  if(live==own)outw(0xcfc,off);
  const int ok=(live==own||live==off)&&inw(0xcfc)==off;
+ outl(0xcf8,saved);
+ return ok;
+}
+static int route_command(void*ctx,const struct pcie_target*root,uint16_t from,uint16_t to){
+ const struct trial*t=ctx;
+ if((from^to)!=P_BME||root!=&t->route.root||root->bus||
+    cfg_read(0,root->bus,root->slot,root->function,0)!=root->id||
+    cfg_read(0,root->bus,root->slot,root->function,8)!=root->classrev||
+    !iwl_native_same_function(t->seed,cfg_read,0))return 0;
+ if((to&P_BME)&&(!t->dma.live||t->link.armed||t->link.held||
+    t->link.stage!=IWL_LINK_ROUTE))return 0;
+ const uint32_t saved=inl(0xcf8);
+ outl(0xcf8,config_addr(root->bus,root->slot,root->function,4));
+ const int same=inw(0xcfc)==from;
+ if(same)outw(0xcfc,to); /* Never acknowledge Status at 0x06. */
+ const int ok=same&&inw(0xcfc)==to;
  outl(0xcf8,saved);
  return ok;
 }
@@ -169,7 +189,8 @@ static int gate_setup(struct trial*t){
  const unsigned setup=(t->pci_before_ok&&t->pci_ready_ok)?
       iwl_native_pci_delta(&t->pci_before,&t->pci_ready):0;
  t->phase_aer[0]=pcie_aer_fallback(0,setup);
- if(!setup||!pcie_prep_can_submit(setup)){
+ if(!setup||!pcie_prep_can_submit(setup)||
+    (t->link.armed&&!iwl8265_route_ready(&t->route))){
   emergency_contain(t);
   return 0;
  }
@@ -189,6 +210,12 @@ static int start(void*ctx,const struct iwl8265_rx_layout*rx){
  t->fh.staging_bus=t->dma.base+IWL_RX_BYTES;
  const int primed=iwl8265_fh_prime_receive(&t->fh,rx);
  if(!gate_setup(t)||!primed)return 0;
+ t->link.stage=IWL_LINK_ROUTE;
+ if(!dma_allowed(t))return 0; /* Recheck live policy before changing a bridge. */
+ const struct pcie_target endpoint={IWL8265_PCI_ID,t->seed->class_revision,
+                                   t->seed->bus,t->seed->slot,t->seed->function};
+ const int route_open=iwl8265_route_open(&t->route,&t->route_io,t->inventory,&endpoint);
+ if(!gate_setup(t)||!route_open)return 0;
  const int armed=iwl8265_link_arm(&t->link,t->dma.base+IWL_NATIVE_WARM_OFFSET);
  if(t->link.attempted&&!gate_setup(t))return 0;
  if(!armed)return 0;
@@ -212,6 +239,7 @@ static int start(void*ctx,const struct iwl8265_rx_layout*rx){
 static int transfer(void*ctx,const struct iwl8265_chunk*c,const struct iwl8265_fh_write*w,uint32_t*a){
  struct trial*t=ctx;
  t->link.stage=IWL_LINK_UPLOAD;
+ if(!iwl8265_route_ready(&t->route)){emergency_contain(t);return 0;}
  /* First chunk uses the existing after-RX snapshot. More chunks get
     their own baseline so a later failure is not misattributed. */
  struct pcie_aer_status before[2];
@@ -260,6 +288,7 @@ static int cpu_done(void*ctx,unsigned cpu){
 static int sync_rx(void*ctx,unsigned us){
  struct trial*t=ctx;
  t->link.stage=IWL_LINK_WAIT_REPLY;
+ if(!iwl8265_route_ready(&t->route)){emergency_contain(t);return 0;}
  uint16_t cmd=0;
  uint32_t csr=0,fh=0;
  if(!delay(t,us)||!command(t,&cmd)||cmd!=t->link.dma||
@@ -268,7 +297,7 @@ static int sync_rx(void*ctx,unsigned us){
  __asm__ volatile("mfence":::"memory");
  return 1;
 }
-static int stop(void*ctx){
+static int stop_endpoint(void*ctx){
  struct trial*t=ctx;
  if(t->emergency)return 0; /* Never release quarantined DMA pages here. */
  if(!t->link.io)return 1;
@@ -283,6 +312,15 @@ static int stop(void*ctx){
  return release(t);
 }
 
+static int stop(void*ctx){
+ struct trial*t=ctx;
+ const int endpoint_quiet=stop_endpoint(t);
+ /* Only restore a bit our trial wrote, after the endpoint stop attempt.
+    This also isolates the link on uncertain stop without freeing RAM. */
+ const int route_restored=iwl8265_route_close(&t->route);
+ return endpoint_quiet&&route_restored;
+}
+
 void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct vm*v,struct physmem*m,
                      int config_ok,int own_paging,struct native_init_report*out){
  *out=(struct native_init_report){0};
@@ -291,7 +329,8 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
  struct iwl8265_native_platform platform={0};
  struct trial t;
  for(size_t i=0;i<sizeof t;i++)((volatile unsigned char*)&t)[i]=0;
- t.seed=&b->wlan;t.vm=v;
+ t.seed=&b->wlan;t.vm=v;t.inventory=list;
+ t.route_io=(struct iwl8265_route_io){&t,cfg_read,route_command};
  const int prepared=iwl8265_platform_prepare(&platform,&t.dma,b,v,m,list,cfg_read,0,own_paging);
  out->dma=platform.policy;
  if(!prepared){
@@ -318,12 +357,12 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
  out->result=iwl8265_native_boot_once(&t.dma,&ops,b->wlan_firmware,IWL8265_FIRMWARE_BYTES);
  out->stage=t.link.stage;
  out->chunks=t.fh.ticket;out->transfer=t.fh.phase;out->observations=t.fh.observations;
- out->faults=t.fh.faults;out->pci_faults=t.pci_faults;out->emergency=t.emergency;
+ out->faults=t.fh.faults;out->pci_faults=t.pci_faults;out->emergency=t.emergency;out->route=t.route.result;
  for(unsigned i=0;i<4;i++)out->phase_aer[i]=t.phase_aer[i];
 }
 
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
- static const char fmt[]="VORA-INIT6 T=20 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=000000000";
+ static const char fmt[]="VORA-INIT6 T=21 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000";
  _Static_assert(sizeof fmt==INIT_REPORT_LEN,"INIT report size");
  for(size_t i=0;i<sizeof fmt;i++)out[i]=fmt[i];
  const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,s->transfer,s->observations};
@@ -336,5 +375,5 @@ void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN
  for(unsigned i=0;i<4;i++){
   out[68+2*i]=hex[(s->phase_aer[i]>>4)&15];out[69+2*i]=hex[s->phase_aer[i]&15];
  }
- out[76]=hex[s->emergency&15];
+ out[76]=hex[s->emergency&15];out[77]=hex[s->route&15];
 }
