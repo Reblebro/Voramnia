@@ -370,3 +370,12 @@ VORAMNIA drive is mounted in Pop!_OS. It reuses Trial 14's verified Intel
 firmware and touches only the authenticated USB. F12 then T and Y starts the
 one-time test. Its photo shows the exact step at which the card responded or
 stopped. Power off after the report; the Trial 10 default is unchanged.
+
+### Trial 16 signed USB installer
+
+Run `python3 thinkpad_trial16.py` from its extracted kit in Pop!_OS.
+It requires signed Trial 15 active on the existing external USB and
+rechecks the existing pinned Intel image before writing the signed bundle.
+The internal disk and partitions are not targets. T then Y opts in for
+a single boot; the exact Trial 10 desktop remains the default and is
+recoverable using the kit's `thinkpad_restore10.py`.

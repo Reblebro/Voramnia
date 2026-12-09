@@ -5,12 +5,14 @@
 static struct mock {
  uint32_t regs[0x2000/4],bank;
  unsigned held,armed,finished,ticks,stale_stuck,late_summary,no_completion,no_raw;
- unsigned no_master,cleared,restored,bar_writes,buffer_publications;
+ unsigned no_master,cleared,restored,bar_writes,buffer_publications,tx_error_reads;
+ uint32_t fault_csr,fault_fh;
 } m;
 static int enter(void*c){(void)c;assert(!m.held);m.held=1;return 1;}
 static int leave(void*c){(void)c;assert(m.held);m.held=0;return 1;}
 static int read(void*c,uint32_t reg,uint32_t*out){
  (void)c;assert((m.held||reg==8||reg==16)&&reg<sizeof m.regs&&!(reg&3));
+ if(reg==0x1eb8)m.tx_error_reads++;
  *out=m.regs[reg/4];return 1;
 }
 static int write(void*c,uint32_t reg,uint32_t v){
@@ -26,6 +28,9 @@ static int write(void*c,uint32_t reg,uint32_t v){
 static int tick(void*c,unsigned us){
  (void)c;assert((m.held&&us==10)||(!m.held&&us==50));
  if(m.regs[0x1e20/4]&&++m.ticks==2&&!m.no_completion){
+  if(m.fault_csr||m.fault_fh){
+   m.regs[8/4]|=m.fault_csr;m.regs[16/4]|=m.fault_fh;return 1;
+  }
   if(!m.no_raw)m.regs[0x10/4]|=1;
   if(!m.late_summary&&(m.regs[12/4]&(1u<<27)))m.regs[8/4]|=1u<<27;
   m.finished++;
@@ -74,6 +79,16 @@ int main(void){
  fixture();m.no_completion=1;m.no_master=1;
  assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&m.ticks==10000&&m.bank==1);
  assert(!iwl8265_fh_stop(&t)&&m.cleared&&!m.restored&&m.bank==1);
+ fixture();m.fault_csr=1u<<29;m.fault_fh=1u<<31;m.regs[0x1eb8/4]=0xc0000001;
+ assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!ack&&t.failed&&m.tx_error_reads==1&&!m.held&&
+        t.phase==IWL_FH_FATAL&&t.observations==(IWL_FH_DOORBELL|IWL_FH_ERROR_SEEN)&&t.faults==249);
+ assert(m.regs[0x1eb8/4]==0xc0000001&&m.bank==1&&iwl8265_fh_stop(&t)&&!m.bank);
+ fixture();m.fault_csr=1u<<25;
+ assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&t.faults==2&&!m.tx_error_reads&&iwl8265_fh_stop(&t));
+ fixture();m.fault_csr=1u<<6;m.fault_fh=1u<<31;
+ assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&t.faults==12&&!m.tx_error_reads&&iwl8265_fh_stop(&t));
+ fixture();m.fault_csr=1u<<29;m.regs[0x1eb8/4]=UINT32_MAX;
+ assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&t.faults==1&&m.tx_error_reads==1&&iwl8265_fh_stop(&t));
  fixture();m.stale_stuck=1;m.regs[2]=1u<<27;m.regs[4]=1;
  assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!m.armed&&!m.bank);
  fixture();m.regs[0x1d00/4]=1u<<31;

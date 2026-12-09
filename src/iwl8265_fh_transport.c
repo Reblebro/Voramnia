@@ -1,6 +1,7 @@
 #include "iwl8265_fh_transport.h"
 enum { CSR_INT=8,CSR_INT_MASK=12,CSR_FH_INT=16,CSR_RESET=0x20,
-       INT_TX=1u<<27,INT_FATAL=(1u<<29)|(1u<<25)|(1u<<6),
+       INT_TX=1u<<27,INT_HW=1u<<29,INT_SW=1u<<25,INT_THERMAL=1u<<6,
+       INT_FATAL=INT_HW|INT_SW|INT_THERMAL,FH_TX_ERROR=0x1eb8,
        FH_TX=3u,FH_ERR=1u<<31, FH_SERVICE=0x1e20,FH_LOAD_STATUS=0x1af0,
        STOP_MASTER=0x200,MASTER_DISABLED=0x100, RELEASE_CPU=0x300c,
        LMPM_CHICK=0xa01ff8, EXTENDED=1, FH_ON=3u<<30 };
@@ -23,9 +24,29 @@ static int tx_off(const struct iwl8265_fh*t){
 static int sample(const struct iwl8265_fh*t,uint32_t*csr,uint32_t*fh){
  return rd(t,CSR_INT,csr)&&rd(t,CSR_FH_INT,fh)&&!(*csr&INT_FATAL)&&!(*fh&FH_ERR);
 }
+static void record_fault(struct iwl8265_fh*t,uint32_t csr,uint32_t fh,int acquired){
+ if(csr&INT_HW)t->faults|=1;
+ if(csr&INT_SW)t->faults|=2;
+ if(csr&INT_THERMAL)t->faults|=4;
+ if(fh&FH_ERR)t->faults|=8;
+ if((t->faults&9)&&!(t->faults&4)){
+  const int lease=acquired||t->io->nic_enter(ctx(t));
+  uint32_t err=0;
+  if(lease&&rd(t,FH_TX_ERROR,&err)){
+   t->faults|=16;
+   if(err&(1u<<31))t->faults|=32;
+   if(err&(1u<<30))t->faults|=64;
+   if(err&0x1feffu)t->faults|=128;
+  }
+  if(lease&&!acquired)(void)t->io->nic_leave(ctx(t));
+ }
+}
 static int clear_tx(struct iwl8265_fh*t){
  uint32_t c=0,f=0;
- if(!sample(t,&c,&f))return 0;
+ const int csr_ok=rd(t,CSR_INT,&c),fh_ok=rd(t,CSR_FH_INT,&f);
+ if(!csr_ok||!fh_ok||(c&INT_FATAL)||(f&FH_ERR)){
+  record_fault(t,csr_ok?c:0,fh_ok?f:0,1);return 0;
+ }
  if((f&FH_TX)&&!wr(t,CSR_FH_INT,f&FH_TX))return 0;
  if((c&INT_TX)&&!wr(t,CSR_INT,INT_TX))return 0;
  return sample(t,&c,&f)&&!(c&INT_TX)&&!(f&FH_TX);
@@ -62,7 +83,7 @@ int iwl8265_fh_transfer(struct iwl8265_fh*t,const struct iwl8265_chunk*c,
  if(ack)*ack=0;
  if(!usable(t)||t->failed||!t->booting||!c||!w||!ack||c->cpu!=t->cpu||
     c->ticket!=t->ticket+1||!c->ticket)return 0;
- t->phase=IWL_FH_PLAN;t->observations=0;
+ t->phase=IWL_FH_PLAN;t->observations=t->faults=0;
  struct iwl8265_fh_write official[IWL8265_FH_WRITES];
  if(!iwl8265_upload_fh(c,t->staging_bus,official))return sticky(t,0);
  for(unsigned i=0;i<IWL8265_FH_WRITES;i++)
@@ -99,13 +120,17 @@ int iwl8265_fh_transfer(struct iwl8265_fh*t,const struct iwl8265_chunk*c,
 
  for(unsigned i=0;i<=10000;i++){
   uint32_t csr=0,fh=0;
-  if(!rd(t,CSR_INT,&csr)||!rd(t,CSR_FH_INT,&fh)){
+  const int csr_ok=rd(t,CSR_INT,&csr),fh_ok=rd(t,CSR_FH_INT,&fh);
+  if(!csr_ok||!fh_ok){
+   if(csr_ok||fh_ok)record_fault(t,csr_ok?csr:0,fh_ok?fh:0,0);
+   if(t->faults)t->observations|=IWL_FH_ERROR_SEEN;
    t->phase=IWL_FH_FATAL;return sticky(t,0);
   }
   if(csr&INT_TX)t->observations|=IWL_FH_CSR_SEEN;
   if(fh&FH_TX)t->observations|=IWL_FH_RAW_SEEN;
   if((csr&INT_FATAL)||(fh&FH_ERR)){
    t->observations|=IWL_FH_ERROR_SEEN;t->phase=IWL_FH_FATAL;
+   record_fault(t,csr,fh,0);
    return sticky(t,0);
   }
   /* Upstream's non-ICT flow-handler completion uses the fresh CSR TX

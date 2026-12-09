@@ -25,6 +25,8 @@ struct iwl8265_fh {
  unsigned ticket,cpu,sections,failed,booting,closed,bank_changed;
  enum iwl8265_fh_phase phase;
  unsigned observations;
+ /* Offline fault classes only; no bus addresses or arbitrary register dump. */
+ unsigned faults;
 };
 int iwl8265_fh_start(struct iwl8265_fh*,const struct iwl8265_rx_layout*);
 int iwl8265_fh_transfer(struct iwl8265_fh*,const struct iwl8265_chunk*,

@@ -11,7 +11,7 @@ static struct mock {
  uint16_t cmd;
  unsigned calls,plugs,armed,transfers,stops,issued,stage_ok,buf_live;
  unsigned held,cpu_reset,ready_writes,waited,bme_writes,contained;
- unsigned deny,dmar_changed,queues_busy,unclear,no_reply,stale,broken,rf,cap_changed;
+ unsigned deny,dmar_changed,queues_busy,unclear,no_reply,stale,broken,rf,cap_changed,stuck_mail;
  struct iwl8265_link link;
  struct iwl8265_fh fh;
 } m;
@@ -52,6 +52,11 @@ static int write(void*c,uint32_t a,uint32_t v){
  }
  if(a==0x20&&(v&0x200)){m.stops++;if(!m.unclear)v|=0x100;}
  if(a==8||a==16){if(!m.stale)m.csr[a/4]&=~v;return 1;}
+ if(a==0x5c){
+  assert(!(m.cmd&4)&&v==6);
+  if(!m.stuck_mail)m.csr[0x54/4]&=~v;
+  return 1;
+ }
  if(a==0x444){assert(v==0x0300300c||v==0x03001ff8);m.prph_wr=v;}
  if(a==0x448)m.prph_rd=v;
  if(a==0x44c){
@@ -64,7 +69,14 @@ static int write(void*c,uint32_t a,uint32_t v){
  }
  if(a==0x1e20&&v){
   assert(m.issued&&m.stage_ok&&m.csr[0xc/4]==(1u<<27));
-  assert(m.csr[0x1948/4]==0x18101000&&m.csr[0x194c/4]);
+  assert(m.csr[0x1948/4]==0x18101000&&m.csr[0x194c/4]&&
+         (m.csr[0]&0xff0f)==0xfc05&&!(m.csr[0x54/4]&6));
+  if(!m.transfers){
+   /* Actual pinned INIT TLV #1: the 712-byte CPU1 header in shared SRAM. */
+   assert(m.csr[0x19c8/4]==0x00404000&&m.csr[0x194c/4]==0x2c8);
+   assert(m.csr[0x1e28/4]==0x00101003&&v==0x80100000);
+   assert(!memcmp(dma+IWL_RX_BYTES,firmware+0xc2b04,0x2c8));
+  }
   m.transfers++;
 
  }
@@ -136,14 +148,21 @@ static const struct iwl_boot_memory ram={&m,reserve,expose,free_buffers};
 static const struct iwl8265_boot_ops ops={&m,preflight,start,transfer,section,done,sync_rx,stop};
 static void reset(void){
  memset(&m,0,sizeof m);
- m.csr[0x24/4]=1|(1u<<27);m.csr[0x28/4]=0x230;
+ m.csr[0x24/4]=1|(1u<<27);m.csr[0x28/4]=0x235;
+ m.csr[0x54/4]=0x16;
  m.fh=(struct iwl8265_fh){.io=&fh,.staging_bus=0x18101000};
 }
 static enum iwl8265_boot_result boot(void){return iwl8265_boot_run(&ram,&ops,firmware,sizeof firmware);}
 int main(int argc,char**argv){
  assert(!iwl8265_init_register(0x1d00,1)&&!iwl8265_init_register(0x800,1));
  reset();assert(iwl8265_link_prepare(&m.link,&link));
- assert(m.cpu_reset==1&&m.cmd==0x402&&m.ready_writes==3); /* Ready twice, HAP bit. */
+ assert(m.cpu_reset==1&&m.cmd==0x402&&m.ready_writes==4); /* Ready twice, HAP, SKU. */
+ assert((m.csr[0]&(0xff0f|(1u<<19)|(1u<<22)))==(0xfc05|(1u<<19)|(1u<<22))&&m.csr[0x54/4]==0x10);
+ assert(!iwl8265_init_register(0x1eb8,1)&&iwl8265_init_register(0x1eb8,0));
+ reset();m.stuck_mail=1;assert(!iwl8265_link_prepare(&m.link,&link)&&!m.bme_writes&&
+                               m.link.stage==IWL_LINK_MAILBOX);
+ assert(iwl8265_link_release(&m.link)&&!(m.csr[0]&0xff0f)&&!m.cmd);
+ reset();assert(iwl8265_link_prepare(&m.link,&link));
  m.buf_live=m.stage_ok=1;
  assert(iwl8265_link_arm(&m.link)&&m.cmd==0x406);
  m.cap_changed=1;
@@ -160,8 +179,17 @@ int main(int argc,char**argv){
  if(argc!=2){puts("PASS: guarded ownership, no foreign takeover, and emergency BME containment");return 0;}
  FILE*f=fopen(argv[1],"rb");assert(f&&fread(firmware,1,sizeof firmware,f)==sizeof firmware&&fgetc(f)==EOF);
  fclose(f);
+ unsigned sku_records=0;
+ for(size_t at=88;at+8<sizeof firmware;){
+  uint32_t t=0,n=0;
+  for(unsigned i=0;i<4;i++){t|=(uint32_t)firmware[at+i]<<(8*i);n|=(uint32_t)firmware[at+4+i]<<(8*i);}
+  at+=8;assert(n<=sizeof firmware-at);
+  if(t==18){assert(n==4&&!memcmp(firmware+at,"\x7f\x4b\xfb\xfb",4));sku_records++;}
+  at+=(n+3u)&~3u;
+ }
+ assert(sku_records==1);
  reset();assert(boot()==IWL_BOOT_ALIVE&&m.transfers==11&&m.fh.ticket==11&&m.stops==1&&
-                m.plugs==12&&m.bme_writes==1&&!m.buf_live&&!m.cmd&&!m.held);
+                m.plugs==12&&m.bme_writes==1&&!m.buf_live&&!m.cmd&&!m.held&&!(m.csr[0]&0xff0f));
  reset();m.rf=1;assert(boot()==IWL_BOOT_START_FAILED&&m.link.stage==IWL_LINK_RF_BLOCKED&&!m.cmd&&!m.bme_writes);
  reset();m.queues_busy=1;assert(boot()==IWL_BOOT_START_FAILED&&!m.bme_writes&&!m.cmd);
  reset();m.dmar_changed=1;assert(boot()==IWL_BOOT_START_FAILED&&!m.bme_writes&&!m.cmd);

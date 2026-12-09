@@ -469,3 +469,28 @@ negative tests. A real hardware response still requires the physical trial.
 
 References: [legacy firmware upload and MAC lease](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c),
 [legacy TX completion interpretation](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/rx.c).
+
+### Trial 16: validate the 8265 startup prerequisites and retain fault class
+
+Trial 15 on the ThinkPad posted the first service descriptor, then observed
+a device-error bit without any transfer acknowledgement. It verified its
+shutdown. The old fault flag did not say which error register lit up, so it
+does not prove a bad address, bad payload or DMA problem.
+
+Trial 16 applies the 8000-family MAC revision and radio SKU settings from
+the live revision and the exact pinned Intel image. It clears the two
+firmware mailbox handshake bits checked by the reference driver before
+arming the transport, then checks the physical radio switch again. It
+cannot override a physically blocked switch. The previous SKU bits are
+restored during safe shutdown; unrelated ownership bits are preserved.
+References: [Intel MVM startup](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/mvm/ops.c#L72-L130)
+and [PCIe firmware startup](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c#L1350-L1419).
+
+The offline report becomes `VORA-INIT3 T=16 ... E=hh`. Only the following
+fault categories are exported, as a hex bitmask: 01 DMA hardware, 02
+microcode, 04 thermal, 08 flow handler, 10 read-only TX detail available, 20
+internal address, 40 host word count, 80 ordinary queue detail. A zero
+detail field does not rule out a read failure. No status is written back
+to discard a fault, and no raw memory, network credentials, identifiers,
+traffic or system logs are reported. No changes were made to bus mastering
+or quiescence guards, quarantine, firmware pinning, or the fallback.

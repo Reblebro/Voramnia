@@ -80,7 +80,7 @@ def choose_firmware(root, chosen, fetch, tell):
 
 def run(kit, status_only, chosen, *, key_hash, efi_hash, prior=13, target=14,
         ask=input, tell=print, fetch=urlopen):
-    if (prior, target) not in ((13, 14), (14, 15)):
+    if (prior, target) not in ((13, 14), (14, 15), (15, 16)):
         raise ValueError("Unsupported 8265 trial update.")
     mount = locate_trial_usb()
     medium = mount.stat().st_dev

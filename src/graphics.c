@@ -153,7 +153,7 @@ static const char*init_detail(const struct native_init_report*s){
   return sub[s->transfer];
  static const char*const stage[]={"NO DEVICE CHANGES","PCI ACCESS","CONTROL REGISTERS",
   "FIRMWARE OWNERSHIP","LOCAL CARD RESET","CLOCK WAKE","MAC ACCESS","RADIO SWITCH BLOCKED",
-  "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE"};
+  "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE","RADIO AND MAC SETUP","FIRMWARE MAILBOX"};
  return (unsigned)s->stage<sizeof stage/sizeof stage[0]?stage[s->stage]:"UNKNOWN STAGE";
 }
 static const char*init_label(const struct native_init_report*s){
@@ -181,7 +181,7 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  const int x=(cx1-620)/2,y=(cy1-414)/2;
  rect(0,0,cx1,cy1,0x0a1422);rect(x,y,620,414,0x64a4bf);
  rect(x+1,y+1,618,412,0x142239);rect(x+1,y+1,618,44,0x19506a);
- text(x+22,y+15,"VORAMNIA TRIAL 15",2,0xffffff);
+ text(x+22,y+15,"VORAMNIA TRIAL 16",2,0xffffff);
  text(x+20,y+68,"INTEL 8265 FIRMWARE STARTUP",2,0xa9daed);
  text(x+20,y+100,"NATIVE KERNEL / ONE-BOOT DIAGNOSTIC",1,0x8ecdc2);
  rect(x+18,y+124,584,34,0x0a1627);

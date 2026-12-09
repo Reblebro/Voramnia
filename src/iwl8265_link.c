@@ -1,7 +1,8 @@
 #include "iwl8265_link.h"
 enum { P_IO=1,P_MEM=2,P_MASTER=4,P_INTX_OFF=0x400,
        IFACE=0x000,INT=0x008,MASK=0x00c,FH_INT=0x010,RESET=0x020,GP=0x024,REV=0x028,
-       GIO=0x03c,MBOX=0x088,CHICKEN=0x100,HPET=0x240,
+       GIO=0x03c,GP1=0x054,GP1_CLR=0x05c,MBOX=0x088,CHICKEN=0x100,HPET=0x240,
+       SKU_MASK=0xff0f, PHY_TYPE_STEP_DASH=0xfc00, FW_RF_BLOCK=2, FW_CMD_BLOCK=4,
        PH_W=0x444,PH_R=0x448,PH_DW=0x44c,PH_DR=0x450,
        READY=1u<<22,ME_OWN=1u<<25,PREPARE=1u<<27,PERSIST=1u<<30,
        WRONG_OWNER=ME_OWN|PREPARE|PERSIST,
@@ -79,6 +80,21 @@ int iwl8265_link_prepare(struct iwl8265_link*l,const struct iwl8265_link_io*i){
     !modify(l,GP,INIT,INIT)||!poll(l,GP,CLOCK|ASLEEP,CLOCK,2500))return 0;
  uint32_t gp=0;
  if(!read(l,GP,&gp)||!(gp&RF_ALLOWED)){l->stage=IWL_LINK_RF_BLOCKED;return 0;}
+ /* Only reached by native boot with the exact matched API-36 image.
+    That image's PHY_SKU TLV is 0xfbfb4b7f; its type/step/dash bits all equal 3.
+    Apply only the 8000-family SKU fields and live MAC step/dash, not owner bits. */
+ l->stage=IWL_LINK_SKU;
+ uint32_t current=0,handshake=0;
+ if(!read(l,IFACE,&current)||(current&(READY|WRONG_OWNER))!=READY)return 0;
+ l->sku_before=current&SKU_MASK;
+ l->sku_changed=1;
+ if(!modify(l,IFACE,SKU_MASK,PHY_TYPE_STEP_DASH|(rev&15u)))return 0;
+ /* This is the firmware command mailbox, not the physical RF switch.
+    Refuse to arm DMA if the switch changed or either handshake sticks. */
+ l->stage=IWL_LINK_MAILBOX;
+ if(!write(l,GP1_CLR,FW_RF_BLOCK|FW_CMD_BLOCK)||!read(l,GP1,&handshake)||
+    (handshake&(FW_RF_BLOCK|FW_CMD_BLOCK))||!read(l,GP,&gp))return 0;
+ if(!(gp&RF_ALLOWED)){l->stage=IWL_LINK_RF_BLOCKED;return 0;}
  return 1;
 }
 
@@ -101,7 +117,7 @@ int iwl8265_link_leave(struct iwl8265_link*l){
 }
 
 int iwl8265_link_arm(struct iwl8265_link*l){
- if(!l||l->attempted||l->stage!=IWL_LINK_CLOCK)return 0;
+ if(!l||l->attempted||l->stage!=IWL_LINK_MAILBOX)return 0;
  l->stage=IWL_LINK_ASLEEP;
  if(!iwl8265_link_enter(l))return 0;
  l->stage=IWL_LINK_QUEUES;
@@ -148,6 +164,7 @@ int iwl8265_link_release(struct iwl8265_link*l){
  int good=1;
  if(command(l,l->pio)){
   if(l->held&&!iwl8265_link_leave(l))good=0;
+  if(l->sku_changed&&(!owned(l)||!modify(l,IFACE,SKU_MASK,l->sku_before)))good=0;
   if(l->settled&&(!owned(l)||!modify(l,GP,INIT,l->gp&INIT)))good=0;
   if(l->pio!=l->old&&(!l->io->change(ctx(l),l->pio,l->old)||!command(l,l->old)))good=0;
  }else if(!command(l,l->old)||l->settled)good=0;
@@ -159,8 +176,8 @@ int iwl8265_init_register(uint32_t n,int writing){
  switch(n){
  case 0:case 8:case 0xc:case 0x10:case 0x20:case 0x24:
  case 0x3c:case 0x100:case 0x240:return 1;
- case 0x28:case 0x450:return !writing;
- case 0x88:case 0x444:case 0x448:case 0x44c:return writing;
+ case 0x28:case 0x54:case 0x450:case 0x1eb8:return !writing;
+ case 0x5c:case 0x88:case 0x444:case 0x448:case 0x44c:return writing;
  case 0x1af0:case 0x1bc0:case 0x1bc4:case 0x1bc8:case 0x1bcc:
  case 0x1c00:case 0x1c08:case 0x1c10:case 0x1e20:return 1;
  case 0x1c44:return !writing;
