@@ -534,3 +534,44 @@ BME and RX, bad pointer geometry, reserved-page overlap, a fault during the
 pointer write, changed pointer and failed teardown, and stale PCIe latches
 versus fresh faults. OVMF verifies boot, signed image/fallback behavior and
 refusal without an 8265; it does not emulate the Intel radio.
+
+### PCIe investigation checkpoint (source only, not a boot release)
+
+Trial 17 still failed before acknowledging the first firmware chunk. It
+showed new nonfatal and fatal PCIe Device Status flags between the pre-DMA
+snapshot and the error. These flags do not identify the failing PCIe
+transaction or prove faulty hardware. The interval included RX setup as
+well as submission of the first firmware chunk.
+
+The next native checkpoint must distinguish two intervals: DMA/RX setup
+before submitting a chunk, and submission through the first outcome. Read
+the adapter and its unambiguous upstream link partner independently, and
+take the last snapshot before retiring the DMA reservation. Use only a
+firmware-described, uniquely attributed, proven read-only view of PCIe
+configuration space. Never widen the existing legacy CF8 view or guess an
+ECAM base. Do not acknowledge error status, log PCIe header dumps, change
+ASPM or reset the port as a diagnostic shortcut.
+
+The host-tested `pcie_aer_read` module interprets bounded extended
+capabilities from a caller-provided read-only view. It rejects cycles,
+duplicate capabilities, unreadable or changed snapshots, and reports
+only new fault classes, not raw packet headers. It has not been connected
+to live native config-space reads yet. The expected interpretations:
+
+- Link or replay failure: verify link state and root port first.
+- Completion timeout or abort: compare phase and link partner before
+  changing any DMA address or programming.
+- Unsupported request or malformed packet: inspect the transaction
+  setup against the working driver; do not mask the error.
+- Internal error: inspect adapter setup and first failing phase.
+- Missing, unchanged or reset sample: not evidence a transaction was safe.
+
+See [Linux PCIe AER register definitions](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/pci_regs.h#L713-L747).
+
+The optional `python3 tools/voramnia_wifi_baseline.py` captures the same
+adapter and upstream link speed, width, power state and available PCIe error
+counts from a normal Linux boot. It reads selected sysfs attributes only,
+requires no sudo or network, and emits no MAC address, SSID, interface name
+or machine identifier. Its counts are a Linux baseline and cannot recover
+what happened in an earlier Voramnia boot. This checkpoint does not change
+the Trial 17 binary, the USB, Pop!_OS, or the ThinkPad.

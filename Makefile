@@ -153,6 +153,7 @@ test: all
 	python3 tests/test_owner_vm.py
 	python3 tests/test_signed_vm_update.py
 	python3 tests/test_thinkpad_inventory.py
+	python3 tests/test_voramnia_wifi_baseline.py
 	python3 tests/test_thinkpad_usb.py
 	python3 tests/test_thinkpad_trial4.py
 	python3 tests/test_thinkpad_input_report.py
@@ -166,6 +167,8 @@ test: all
 	./build/test_iwl8265_handoff
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_NATIVE_8265_LAB -Isrc tests/test_iwl8265_native.c src/iwl8265_native.c src/iwl8265_native_clock.c src/iwl8265_probe.c src/uefi_iwl8265_native.c src/vm.c -o build/test_iwl8265_native
 	./build/test_iwl8265_native
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_pcie_aer_read.c src/pcie_aer_read.c -o build/test_pcie_aer_read
+	./build/test_pcie_aer_read
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_native_wifi_time.c src/native_wifi_time.c -o build/test_native_wifi_time
 	./build/test_native_wifi_time
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_FIRMWARE_DESKTOP -Isrc tests/test_firmware_composite.c src/graphics.c src/desktop.c src/report_qr.c -o build/test_firmware_composite
