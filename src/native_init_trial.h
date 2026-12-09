@@ -9,10 +9,10 @@ struct native_init_report {
  enum wifi_time_kind timer;
  enum iwl8265_link_stage stage;
  enum iwl8265_boot_result result;
- unsigned chunks, ran, observations, faults;
+ unsigned chunks, ran, observations, faults, pci_faults;
  enum iwl8265_fh_phase transfer;
 };
-enum { INIT_REPORT_LEN=61 };
+enum { INIT_REPORT_LEN=66 };
 void native_init_run(const struct boot_info*,struct pci_inventory*,struct vm*,struct physmem*,
                      int,int,struct native_init_report*);
 void native_init_text(const struct native_init_report*,char[INIT_REPORT_LEN]);

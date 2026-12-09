@@ -494,3 +494,43 @@ detail field does not rule out a read failure. No status is written back
 to discard a fault, and no raw memory, network credentials, identifiers,
 traffic or system logs are reported. No changes were made to bus mastering
 or quiescence guards, quarantine, firmware pinning, or the fallback.
+
+### Trial 17: reserve the legacy Keep Warm DMA page before startup
+
+On the real ThinkPad, Trial 16 submitted the first firmware transfer and
+observed a DMA hardware fault with no acknowledgement. Its read-only Flow
+Handler detail did not implicate an internal address, word count or normal
+TX queue. This finding does not identify the reason for the fault.
+
+The driver audit found that Voramnia had no Keep Warm page. The
+[Intel Flow Handler specification in Linux](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-fh.h#L24-L41)
+describes it as a required coherent, aligned 4 KiB page for the legacy TX
+and RX engines. The [Linux startup path](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/tx.c#L879-L929)
+programs its pointer before firmware transfer. Its omission is a concrete
+driver defect; the hardware test must still confirm whether it caused the
+observed error. No other packet TX queues or firmware features are enabled.
+
+The native allocator explicitly reserves the additional page outside the
+RX ring and firmware staging, verifies the entire reservation is identity
+mapped write-back RAM and outside reserved DMA ranges, and zeros it before
+publishing it. Install and verify its pointer with PCI bus mastering off.
+Only restore the prior pointer after a verified stop and BME clear. If
+hardware or the pointer changed unexpectedly, do not overwrite the new
+pointer and do not reuse the pages. This still refuses active or required
+VT-d translation; it does not turn off protections or change the BIOS.
+
+The offline report becomes `VORA-INIT4 T=17 ... E=hh H=hh`. H is the
+difference between read-only snapshots of endpoint status from before
+DMA arm and after a failed firmware transfer, before shutdown. Bit 0 says
+that both snapshots succeeded. Bits 1–3 group new parity, abort, and
+system-error latches; bits 4–7 report the four PCIe device error classes
+(correctable, nonfatal, fatal, unsupported request). H=01 means no new
+endpoint latches, not proof that no bus error occurred. H=00 is unavailable
+or not sampled. No config-space error bits are written or cleared.
+
+The register-model regressions cover the authentic pinned INIT image,
+including its exact first descriptor, the Keep Warm page established before
+BME and RX, bad pointer geometry, reserved-page overlap, a fault during the
+pointer write, changed pointer and failed teardown, and stale PCIe latches
+versus fresh faults. OVMF verifies boot, signed image/fallback behavior and
+refusal without an 8265; it does not emulate the Intel radio.

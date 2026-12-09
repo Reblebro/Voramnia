@@ -23,10 +23,10 @@ int iwl_native_bar(struct iwl_native_seed*s,const uint8_t*d,size_t n){
  if(!bar_values(s)){s->base=s->length=0;return 0;}
  return 1;
 }
-static enum iwl_native_result caps_ok(const struct iwl_native_seed*s,pci_read rd,void*ctx,uint32_t cmd){
+static enum iwl_native_result caps_ok(const struct iwl_native_seed*s,pci_read rd,void*ctx,uint32_t cmd,struct iwl_native_pci_errors*errors){
  if(!(cmd&(1u<<20)))return IWL_NATIVE_CAPS_UNKNOWN; /* Standard capability list absent. */
  unsigned offset=rd(ctx,s->bus,s->slot,s->function,0x34)&255u;
- uint64_t seen=0;int pm=0,d0=0;
+ uint64_t seen=0;int pm=0,d0=0,exp=0;
  for(unsigned step=0;offset;step++){
   if(step>=48||offset<0x40||offset>0xfc||(offset&3)||(seen&(1ull<<(offset/4))))
    return IWL_NATIVE_CAPS_UNKNOWN;
@@ -42,10 +42,17 @@ static enum iwl_native_result caps_ok(const struct iwl_native_seed*s,pci_read rd
   }
   case 5:if(h&(1u<<16))return IWL_NATIVE_ACTIVE;break; /* MSI enable. */
   case 0x11:if(h&(1u<<31))return IWL_NATIVE_ACTIVE;break; /* MSI-X enable. */
+  case 0x10:if(errors){
+   if(exp||offset>0xf4)return IWL_NATIVE_CAPS_UNKNOWN;
+   const uint32_t control_status=rd(ctx,s->bus,s->slot,s->function,(uint8_t)(offset+8));
+   if(control_status==UINT32_MAX)return IWL_NATIVE_CAPS_UNKNOWN;
+   errors->pcie=(control_status>>16)&15u;
+   exp=1;
+  }break;
   }
   offset=(h>>8)&255u;
  }
- if(!pm)return IWL_NATIVE_CAPS_UNKNOWN;
+ if(!pm||(errors&&!exp))return IWL_NATIVE_CAPS_UNKNOWN;
  return d0?IWL_NATIVE_WINDOW_READY:IWL_NATIVE_POWERED_DOWN;
 }
 enum iwl_native_result iwl_native_validate(const struct iwl_native_seed*s,const struct pci_inventory*list,
@@ -73,7 +80,7 @@ enum iwl_native_result iwl_native_validate(const struct iwl_native_seed*s,const 
  const uint32_t cmd=rd(ctx,s->bus,s->slot,s->function,4);
  if((uint16_t)cmd==UINT16_MAX||s->command==UINT16_MAX||
     ((cmd|s->command)&NEEDS_QUIESCENT))return IWL_NATIVE_ACTIVE;
- return caps_ok(s,rd,ctx,cmd);
+ return caps_ok(s,rd,ctx,cmd,0);
 }
 
 /* Used only after the one-shot transport has verified the inventory and
@@ -90,8 +97,25 @@ int iwl_native_command_state(const struct iwl_native_seed*s,pci_read rd,void*ctx
  if(!out||!iwl_native_same_function(s,rd,ctx))return 0;
  uint32_t v=rd(ctx,s->bus,s->slot,s->function,4);
  if((uint16_t)v==UINT16_MAX||((uint16_t)v&COMMAND_IO)||
-    caps_ok(s,rd,ctx,v)!=IWL_NATIVE_WINDOW_READY)return 0;
+    caps_ok(s,rd,ctx,v,0)!=IWL_NATIVE_WINDOW_READY)return 0;
  *out=(uint16_t)v;return 1;
+}
+int iwl_native_pci_snapshot(const struct iwl_native_seed*s,pci_read rd,void*ctx,
+                            struct iwl_native_pci_errors*out){
+ if(!out||!iwl_native_same_function(s,rd,ctx))return 0;
+ const uint32_t status=rd(ctx,s->bus,s->slot,s->function,4);
+ struct iwl_native_pci_errors sample={(uint16_t)((status>>16)&0xf900u),0};
+ if((uint16_t)status==UINT16_MAX||((uint16_t)status&COMMAND_IO)||
+    caps_ok(s,rd,ctx,status,&sample)!=IWL_NATIVE_WINDOW_READY)return 0;
+ *out=sample;
+ return 1;
+}
+unsigned iwl_native_pci_delta(const struct iwl_native_pci_errors*before,
+                              const struct iwl_native_pci_errors*after){
+ if(!before||!after)return 0;
+ const unsigned legacy=after->legacy&~before->legacy;
+ return 1|((legacy&0x8100)?2:0)|((legacy&0x3800)?4:0)|((legacy&0x4000)?8:0)|
+        (((after->pcie&~before->pcie)&15u)<<4);
 }
 static int native_map_bar(const struct iwl_native_seed*s,struct vm*v,const void*map,
                           size_t len,size_t stride,uint64_t bytes){

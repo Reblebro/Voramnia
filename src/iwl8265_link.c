@@ -8,7 +8,7 @@ enum { P_IO=1,P_MEM=2,P_MASTER=4,P_INTX_OFF=0x400,
        WRONG_OWNER=ME_OWN|PREPARE|PERSIST,
        CLOCK=1u,INIT=4u,REQUEST=8u,ASLEEP=16u,RF_ALLOWED=1u<<27,
        SW_RESET=0x80,MASTER_DISABLED=0x100,STOP_MASTER=0x200,
-       RX_CFG=0x1c00,RX_STATUS=0x1c44,RX_IDLE=1u<<24,FH_SERVICE=0x1e20,
+       RX_CFG=0x1c00,RX_STATUS=0x1c44,RX_IDLE=1u<<24,FH_SERVICE=0x1e20,FH_WARM=0x197c,
        ACTIVE=3u<<30 };
 static void*ctx(const struct iwl8265_link*l){return l->io->rx.ctx;}
 static int read(const struct iwl8265_link*l,uint32_t reg,uint32_t*v){
@@ -116,14 +116,27 @@ int iwl8265_link_leave(struct iwl8265_link*l){
  l->held=0;return 1;
 }
 
-int iwl8265_link_arm(struct iwl8265_link*l){
- if(!l||l->attempted||l->stage!=IWL_LINK_MAILBOX)return 0;
+int iwl8265_link_arm(struct iwl8265_link*l,uint64_t warm_bus){
+ if(!l||l->attempted||l->kw_written||l->stage!=IWL_LINK_MAILBOX||
+    !warm_bus||(warm_bus&4095)||warm_bus>(1ULL<<32)-4096)return 0;
  l->stage=IWL_LINK_ASLEEP;
  if(!iwl8265_link_enter(l))return 0;
  l->stage=IWL_LINK_QUEUES;
- const int quiet=queues_quiet(l);
+ int ok=queues_quiet(l)&&command(l,l->pio);
+ if(ok){
+  /* Intel's legacy FH needs its own aligned coherent page even when only
+     the service/receive engines are used. Install with BME still off. */
+  l->stage=IWL_LINK_WARM;
+  uint32_t after=0;
+  ok=read(l,FH_WARM,&l->kw_previous);
+  if(ok){
+   l->kw_ours=(uint32_t)(warm_bus>>4);
+   l->kw_written=1; /* A write can reach the device even if it reports failure. */
+   ok=write(l,FH_WARM,l->kw_ours)&&read(l,FH_WARM,&after)&&after==l->kw_ours;
+  }
+ }
  const int released=iwl8265_link_leave(l);
- if(!quiet||!released||!owned(l)||!command(l,l->pio))return 0;
+ if(!ok||!released||!owned(l)||!command(l,l->pio))return 0;
  l->stage=IWL_LINK_DMA_POLICY;
  if(!l->io->dma_allowed(ctx(l)))return 0;
  l->stage=IWL_LINK_MASTER;l->attempted=1;
@@ -158,12 +171,25 @@ int iwl8265_link_bus_off(struct iwl8265_link*l){
  l->armed=0;return 1;
 }
 
+static int restore_warm(struct iwl8265_link*l){
+ if(!l->kw_written)return 1;
+ if(l->armed||!command(l,l->pio)||!iwl8265_link_enter(l))return 0;
+ uint32_t current=0,after=0;
+ /* Never overwrite a pointer that unexpectedly changed while the card ran. */
+ int ok=read(l,FH_WARM,&current)&&
+        (current==l->kw_previous||(current==l->kw_ours&&
+          write(l,FH_WARM,l->kw_previous)&&read(l,FH_WARM,&after)&&after==l->kw_previous));
+ int left=iwl8265_link_leave(l);
+ if(ok&&left)l->kw_written=0;
+ return ok&&left;
+}
 int iwl8265_link_release(struct iwl8265_link*l){
  if(!l||!l->io)return 0;
  if(!l->modified)return 1; /* Failed before changing any PCI or NIC state. */
  int good=1;
  if(command(l,l->pio)){
   if(l->held&&!iwl8265_link_leave(l))good=0;
+  if(!restore_warm(l))good=0;
   if(l->sku_changed&&(!owned(l)||!modify(l,IFACE,SKU_MASK,l->sku_before)))good=0;
   if(l->settled&&(!owned(l)||!modify(l,GP,INIT,l->gp&INIT)))good=0;
   if(l->pio!=l->old&&(!l->io->change(ctx(l),l->pio,l->old)||!command(l,l->old)))good=0;
@@ -178,7 +204,7 @@ int iwl8265_init_register(uint32_t n,int writing){
  case 0x3c:case 0x100:case 0x240:return 1;
  case 0x28:case 0x54:case 0x450:case 0x1eb8:return !writing;
  case 0x5c:case 0x88:case 0x444:case 0x448:case 0x44c:return writing;
- case 0x1af0:case 0x1bc0:case 0x1bc4:case 0x1bc8:case 0x1bcc:
+ case 0x197c:case 0x1af0:case 0x1bc0:case 0x1bc4:case 0x1bc8:case 0x1bcc:
  case 0x1c00:case 0x1c08:case 0x1c10:case 0x1e20:return 1;
  case 0x1c44:return !writing;
  case 0x19c8:case 0x1948:case 0x194c:case 0x1e28:return writing;

@@ -153,7 +153,7 @@ static const char*init_detail(const struct native_init_report*s){
   return sub[s->transfer];
  static const char*const stage[]={"NO DEVICE CHANGES","PCI ACCESS","CONTROL REGISTERS",
   "FIRMWARE OWNERSHIP","LOCAL CARD RESET","CLOCK WAKE","MAC ACCESS","RADIO SWITCH BLOCKED",
-  "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE","RADIO AND MAC SETUP","FIRMWARE MAILBOX"};
+  "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE","RADIO AND MAC SETUP","FIRMWARE MAILBOX","KEEP WARM DMA PAGE"};
  return (unsigned)s->stage<sizeof stage/sizeof stage[0]?stage[s->stage]:"UNKNOWN STAGE";
 }
 static const char*init_label(const struct native_init_report*s){
@@ -178,10 +178,10 @@ static const char*init_label(const struct native_init_report*s){
 }
 void draw_native_init(const struct boot_info*b,const struct native_init_report*s){
  fb=b;cx0=cy0=0;cx1=(int)b->width;cy1=(int)b->height;
- const int x=(cx1-620)/2,y=(cy1-414)/2;
- rect(0,0,cx1,cy1,0x0a1422);rect(x,y,620,414,0x64a4bf);
- rect(x+1,y+1,618,412,0x142239);rect(x+1,y+1,618,44,0x19506a);
- text(x+22,y+15,"VORAMNIA TRIAL 16",2,0xffffff);
+ const int x=(cx1-680)/2,y=(cy1-414)/2;
+ rect(0,0,cx1,cy1,0x0a1422);rect(x,y,680,414,0x64a4bf);
+ rect(x+1,y+1,678,412,0x142239);rect(x+1,y+1,678,44,0x19506a);
+ text(x+22,y+15,"VORAMNIA TRIAL 17",2,0xffffff);
  text(x+20,y+68,"INTEL 8265 FIRMWARE STARTUP",2,0xa9daed);
  text(x+20,y+100,"NATIVE KERNEL / ONE-BOOT DIAGNOSTIC",1,0x8ecdc2);
  rect(x+18,y+124,584,34,0x0a1627);
@@ -189,6 +189,8 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  if(!s){text(x+22,y+185,"IF THIS STALLS, POWER OFF. TRIAL 10 STILL STARTS BY DEFAULT.",1,0xeef6fa);return;}
  text(x+252,y+182,"LAST STAGE:",1,0x8ecdc2);
  text(x+252,y+200,init_detail(s),1,0xeef6fa);
+ if(s->faults&1)text(x+252,y+211,"DMA HARDWARE FAULT",1,0xffcb99);
+ else if(s->faults&2)text(x+252,y+211,"FIRMWARE EXECUTION FAULT",1,0xffcb99);
  text(x+252,y+226,"FIRMWARE CHUNKS ACKNOWLEDGED:",1,0x8ecdc2);
  number(x+252,y+242,s->chunks,0xeef6fa);
  text(x+252,y+271,"NO NETWORK CONNECTION OR PASSWORDS",1,0xeef6fa);

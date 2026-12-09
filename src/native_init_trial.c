@@ -12,6 +12,8 @@ struct trial {
  struct iwl8265_link_io link_io;
  struct iwl8265_fh fh;
  struct iwl8265_fh_io fh_io;
+ struct iwl_native_pci_errors pci_before;
+ unsigned pci_before_ok,pci_faults;
 };
 static uint32_t config_addr(uint8_t b,uint8_t s,uint8_t f,uint8_t reg){
  return 0x80000000u|((uint32_t)b<<16)|((uint32_t)s<<11)|((uint32_t)f<<8)|(reg&0xfcu);
@@ -114,7 +116,10 @@ static int start(void*ctx,const struct iwl8265_rx_layout*rx){
  struct trial*t=ctx;
  if(!t->dma.live||!t->dma.base||
     ((uint64_t)rx->descriptor_reg<<8)!=t->dma.base||
-    !iwl8265_link_prepare(&t->link,&t->link_io)||!iwl8265_link_arm(&t->link))return 0;
+    !iwl8265_link_prepare(&t->link,&t->link_io))return 0;
+ __asm__ volatile("mfence":::"memory"); /* Publish the pre-zeroed Keep Warm page before BME. */
+ t->pci_before_ok=iwl_native_pci_snapshot(t->seed,cfg_read,0,&t->pci_before);
+ if(!iwl8265_link_arm(&t->link,t->dma.base+IWL_NATIVE_WARM_OFFSET))return 0;
  t->link.stage=IWL_LINK_RX;
  t->fh.staging_bus=t->dma.base+IWL_RX_BYTES;
  return iwl8265_fh_start(&t->fh,rx);
@@ -122,7 +127,13 @@ static int start(void*ctx,const struct iwl8265_rx_layout*rx){
 static int transfer(void*ctx,const struct iwl8265_chunk*c,const struct iwl8265_fh_write*w,uint32_t*a){
  struct trial*t=ctx;
  t->link.stage=IWL_LINK_UPLOAD;
- return iwl8265_fh_transfer(&t->fh,c,w,a);
+ const int ok=iwl8265_fh_transfer(&t->fh,c,w,a);
+ if(!ok&&t->pci_before_ok){
+  struct iwl_native_pci_errors after;
+  if(iwl_native_pci_snapshot(t->seed,cfg_read,0,&after))
+   t->pci_faults=iwl_native_pci_delta(&t->pci_before,&after);
+ }
+ return ok;
 }
 static int section(void*ctx,unsigned cpu,unsigned n){
  struct trial*t=ctx;return iwl8265_fh_section(&t->fh,cpu,n);
@@ -189,11 +200,11 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
  out->result=iwl8265_native_boot_once(&t.dma,&ops,b->wlan_firmware,IWL8265_FIRMWARE_BYTES);
  out->stage=t.link.stage;
  out->chunks=t.fh.ticket;out->transfer=t.fh.phase;out->observations=t.fh.observations;
- out->faults=t.fh.faults;
+ out->faults=t.fh.faults;out->pci_faults=t.pci_faults;
 }
 
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
- static const char fmt[]="VORA-INIT3 T=16 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00";
+ static const char fmt[]="VORA-INIT4 T=17 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00";
  _Static_assert(sizeof fmt==INIT_REPORT_LEN,"INIT report size");
  for(size_t i=0;i<sizeof fmt;i++)out[i]=fmt[i];
  const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,s->transfer,s->observations};
@@ -202,4 +213,5 @@ void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN
  }
  static const char hex[]="0123456789ABCDEF";
  out[58]=hex[(s->faults>>4)&15];out[59]=hex[s->faults&15];
+ out[63]=hex[(s->pci_faults>>4)&15];out[64]=hex[s->pci_faults&15];
 }

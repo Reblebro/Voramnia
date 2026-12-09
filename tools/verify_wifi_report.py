@@ -26,6 +26,10 @@ INIT_TRACE_PATTERN = re.compile(r"VORA-INIT2 T=15 P=([0-9]{2}) D=(0[0-4]) "
                                 r"X=([0-9]{2}) F=([0-9]{2})")
 INIT_FAULT_PATTERN = re.compile(INIT_TRACE_PATTERN.pattern.replace("INIT2 T=15", "INIT3 T=16")
                                 + r" E=([0-9A-F]{2})")
+INIT_HOST_PATTERN = re.compile(INIT_FAULT_PATTERN.pattern.replace("INIT3 T=16", "INIT4 T=17")
+                               + r" H=([0-9A-F]{2})")
+HOST_FAULTS = ("ENDPOINT STATUS SAMPLED", "PCI PARITY", "PCI ABORT", "PCI SYSTEM ERROR",
+               "PCIE CORRECTABLE", "PCIE NONFATAL", "PCIE FATAL", "PCIE UNSUPPORTED REQUEST")
 FAULTS = ("DMA HARDWARE ERROR", "MICROCODE ERROR", "THERMAL RADIO STOP", "FLOW HANDLER ERROR",
           "TX DETAIL AVAILABLE", "INTERNAL MEMORY ADDRESS ERROR", "HOST DWORD COUNT ERROR",
           "OTHER TX CHANNEL ERROR")
@@ -35,7 +39,7 @@ TRANSFER = ("NONE", "PLAN", "MAC LEASE", "UNEXPECTED TX QUEUE", "STALE COMPLETIO
             "ACK LEASE RELEASE", "CHUNK ACKNOWLEDGED", "CPU SECTION MARKER")
 INIT_STAGES = ("NONE", "PCI", "CSR", "OWNERSHIP", "RESET", "CLOCK", "MAC ACCESS",
                "RF SWITCH", "QUIET QUEUES", "LIVE DMA POLICY", "BME", "RX SETUP",
-               "FIRMWARE TRANSFER", "WAIT ALIVE", "SKU SETUP", "FIRMWARE MAILBOX")
+               "FIRMWARE TRANSFER", "WAIT ALIVE", "SKU SETUP", "FIRMWARE MAILBOX", "KEEP WARM DMA PAGE")
 INIT_RESULTS = ("NOT RUN", "FIRMWARE REJECTED", "NOT OWNED", "NO DMA", "START FAILED",
                 "TRANSFER FAILED", "ALIVE TIMEOUT", "BAD RX", "FIRMWARE ERROR",
                 "ALIVE RF BLOCKED", "ALIVE CONFIRMED", "SHUTDOWN UNCERTAIN")
@@ -50,20 +54,23 @@ def decode(path):
         code = zxingcpp.read_barcode(frame, formats=zxingcpp.BarcodeFormat.QRCode)
     if not code:
         raise ValueError("No supported offline Wi-Fi report in the image")
-    fault_trace = INIT_FAULT_PATTERN.fullmatch(code.text)
+    host_trace = INIT_HOST_PATTERN.fullmatch(code.text)
+    fault_trace = host_trace or INIT_FAULT_PATTERN.fullmatch(code.text)
     trace = fault_trace or INIT_TRACE_PATTERN.fullmatch(code.text)
     if match := trace or INIT_PATTERN.fullmatch(code.text):
         group = match.groups()
+        host = int(group[-1], 16) if host_trace else 0
+        group = group[:-1] if host_trace else group
         fault = int(group[-1], 16) if fault_trace else 0
         pci, dma, stage, result, timer, chunks, *more = map(int, group[:-1] if fault_trace else group)
-        if (not 0 < pci < len(NATIVE) or stage >= len(INIT_STAGES) - (0 if fault_trace else 2)
+        if (not 0 < pci < len(NATIVE) or stage >= len(INIT_STAGES) - (0 if host_trace else 1 if fault_trace else 3)
                 or result >= len(INIT_RESULTS) or chunks > 11
                 or (result and (pci != 10 or dma != 1 or not timer))
                 or (not result and (stage or timer or chunks))
                 or (chunks and stage not in (12, 13))
                 or (result in (6, 7, 8, 9, 10) and (stage, chunks) != (13, 11))):
             raise ValueError("Inconsistent Trial 14 INIT report")
-        info = {"trial": 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
+        info = {"trial": 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
                 "stage": INIT_STAGES[stage], "result": INIT_RESULTS[result],
                 "timer": TIMER[timer], "chunks": chunks, "raw_report": code.text}
         if trace:
@@ -81,6 +88,12 @@ def decode(path):
                     or (flags & 8 and not fault)):
                 raise ValueError("Inconsistent Trial 16 fault detail")
             info["faults"] = [label for i, label in enumerate(FAULTS) if fault & (1 << i)]
+        if host_trace:
+            if host and (not host & 1 or stage != 12 or result not in (5, 11)):
+                raise ValueError("Inconsistent Trial 17 endpoint details")
+            info["endpoint_status_sampled"] = bool(host & 1)
+            info["fresh_endpoint_faults"] = [
+                label for i, label in enumerate(HOST_FAULTS[1:], start=1) if host & (1 << i)]
         return info
     if match := DMA_PATTERN.fullmatch(code.text):
         pci, dma, units, bar = map(int, match.groups())

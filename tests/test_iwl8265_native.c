@@ -100,6 +100,22 @@ static enum iwl8265_clock_result transaction(void){
 }
 int main(void){
  reset();assert(observe()==IWL_NATIVE_WINDOW_READY);
+ struct iwl_native_pci_errors before,after;
+ assert(!iwl_native_pci_snapshot(&seed,read_cfg,&fake,&before)); /* PCIe capability omitted. */
+ cfg[0x60/4]|=0x70<<8;
+ cfg[0x70/4]=0x10;
+ cfg[1]|=0x80000000;
+ cfg[0x78/4]=1u<<16;
+ assert(iwl_native_pci_snapshot(&seed,read_cfg,&fake,&before)&&before.legacy==0x8000&&before.pcie==1);
+ assert(iwl_native_pci_delta(&before,&before)==1);
+ cfg[1]|=0x20000004u; /* New received master abort; BME is locally owned here. */
+ cfg[0x78/4]|=8u<<16;
+ assert(iwl_native_pci_snapshot(&seed,read_cfg,&fake,&after)&&
+        iwl_native_pci_delta(&before,&after)==0x85);
+ assert(cfg[1]==0xa0100004u&&cfg[0x78/4]==0x90000u&&!cmd_writes);
+ cfg[0x70/4]|=0x40<<8; /* Cycle. */
+ assert(!iwl_native_pci_snapshot(&seed,read_cfg,&fake,&after));
+ reset();
  assert(iwl_native_map_clock_page(&seed,&vm,descs,sizeof descs,40));
  assert(!vm_lookup(&vm,seed.base+4096,0,0));
  assert(!iwl_native_map_clock_page(&seed,&vm,descs,sizeof descs,40));

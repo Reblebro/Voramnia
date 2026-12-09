@@ -1,10 +1,11 @@
 #include "iwl8265_link.h"
-#include "iwl8265_boot_core.h"
+#include "iwl8265_native_dma.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
-static _Alignas(4096) unsigned char dma[IWL_RX_BYTES+IWL8265_CHUNK_MAX];
+static _Alignas(4096) unsigned char dma[IWL_NATIVE_DMA_BYTES];
+enum { WARM_BUS=0x18000000+IWL_NATIVE_WARM_OFFSET, WARM_PTR=WARM_BUS>>4, OLD_WARM=0x1f00000 };
 static unsigned char firmware[2432528];
 static struct mock {
  uint32_t csr[8192/4],bank,prph_rd,prph_wr;
@@ -12,6 +13,7 @@ static struct mock {
  unsigned calls,plugs,armed,transfers,stops,issued,stage_ok,buf_live;
  unsigned held,cpu_reset,ready_writes,waited,bme_writes,contained;
  unsigned deny,dmar_changed,queues_busy,unclear,no_reply,stale,broken,rf,cap_changed,stuck_mail;
+ unsigned warm_writes,warm_fail,warm_changed;
  struct iwl8265_link link;
  struct iwl8265_fh fh;
 } m;
@@ -19,7 +21,11 @@ static struct mock {
 static int command(void*c,uint16_t*cmd){assert(c==&m);if(m.cap_changed)return 0;*cmd=m.cmd;return 1;}
 static int change(void*c,uint16_t old,uint16_t word){
  assert(c==&m&&m.cmd==old&&((old^word)&~0x406u)==0);
- if(word&4){assert(m.buf_live&&m.stage_ok&&word==0x406);m.bme_writes++;}
+ if(word&4){
+  assert(m.buf_live&&m.stage_ok&&word==0x406&&m.csr[0x197c/4]==WARM_PTR&&m.warm_writes==1);
+  for(unsigned i=IWL_NATIVE_WARM_OFFSET;i<sizeof dma;i++)assert(dma[i]==0);
+  m.bme_writes++;
+ }
  m.cmd=word;return 1;
 }
 static int contain(void*c,uint16_t old,uint16_t off){
@@ -52,6 +58,12 @@ static int write(void*c,uint32_t a,uint32_t v){
  }
  if(a==0x20&&(v&0x200)){m.stops++;if(!m.unclear)v|=0x100;}
  if(a==8||a==16){if(!m.stale)m.csr[a/4]&=~v;return 1;}
+ if(a==0x197c){
+  assert(!(m.cmd&4)&&(v==WARM_PTR||v==OLD_WARM));
+  m.warm_writes++;
+  m.csr[a/4]=v;
+  return !m.warm_fail||v==OLD_WARM;
+ }
  if(a==0x5c){
   assert(!(m.cmd&4)&&v==6);
   if(!m.stuck_mail)m.csr[0x54/4]&=~v;
@@ -64,7 +76,7 @@ static int write(void*c,uint32_t a,uint32_t v){
   else{assert(m.prph_wr==0x03001ff8);m.bank=v;}
  }
  if(a==0x1c00){
-  assert((m.cmd&4)&&m.buf_live);
+  assert((m.cmd&4)&&m.buf_live&&m.csr[0x197c/4]==WARM_PTR);
   m.csr[0x1c44/4]=v?0:1u<<24;
  }
  if(a==0x1e20&&v){
@@ -98,7 +110,11 @@ static int leave(void*c){assert(c==&m);return iwl8265_link_leave(&m.link);}
 static int pr(void*c,uint32_t a,uint32_t*v){assert(c==&m);return iwl8265_link_prph_read(&m.link,a,v);}
 static int pw(void*c,uint32_t a,uint32_t v){assert(c==&m);return iwl8265_link_prph_write(&m.link,a,v);}
 static int bus_off(void*c){assert(c==&m);return iwl8265_link_bus_off(&m.link);}
-static int release_link(void*c){assert(c==&m);return iwl8265_link_release(&m.link);}
+static int release_link(void*c){
+ assert(c==&m&&!(m.cmd&4));
+ if(m.warm_changed)m.csr[0x197c/4]=0x1f80000;
+ return iwl8265_link_release(&m.link);
+}
 static const struct iwl8265_link_io link={
  {&m,8192,read,write,delay,publish},command,change,allow,contain
 };
@@ -123,7 +139,7 @@ static int start(void*c,const struct iwl8265_rx_layout*r){
  if(m.queues_busy)m.csr[0x1d00/4]=1u<<31;
  if(m.stale){m.csr[2]=1u<<27;m.csr[4]=1;}
  m.stage_ok=1;
- return iwl8265_link_arm(&m.link)&&iwl8265_fh_start(&m.fh,r);
+ return iwl8265_link_arm(&m.link,WARM_BUS)&&iwl8265_fh_start(&m.fh,r);
 }
 static int transfer(void*c,const struct iwl8265_chunk*x,const struct iwl8265_fh_write*w,uint32_t*a){
  assert(c==&m);return iwl8265_fh_transfer(&m.fh,x,w,a);
@@ -149,7 +165,7 @@ static const struct iwl8265_boot_ops ops={&m,preflight,start,transfer,section,do
 static void reset(void){
  memset(&m,0,sizeof m);
  m.csr[0x24/4]=1|(1u<<27);m.csr[0x28/4]=0x235;
- m.csr[0x54/4]=0x16;
+ m.csr[0x54/4]=0x16;m.csr[0x197c/4]=OLD_WARM;
  m.fh=(struct iwl8265_fh){.io=&fh,.staging_bus=0x18101000};
 }
 static enum iwl8265_boot_result boot(void){return iwl8265_boot_run(&ram,&ops,firmware,sizeof firmware);}
@@ -164,7 +180,9 @@ int main(int argc,char**argv){
  assert(iwl8265_link_release(&m.link)&&!(m.csr[0]&0xff0f)&&!m.cmd);
  reset();assert(iwl8265_link_prepare(&m.link,&link));
  m.buf_live=m.stage_ok=1;
- assert(iwl8265_link_arm(&m.link)&&m.cmd==0x406);
+ assert(!iwl8265_link_arm(&m.link,WARM_BUS+4)&&!m.warm_writes&&!m.bme_writes);
+ assert(!iwl8265_link_arm(&m.link,1ULL<<32)&&!m.warm_writes&&!m.bme_writes);
+ assert(iwl8265_link_arm(&m.link,WARM_BUS)&&m.cmd==0x406);
  m.cap_changed=1;
  assert(!iwl8265_link_bus_off(&m.link)&&m.contained==1&&m.cmd==0x402);
  reset();m.deny=1;m.csr[0]=1u<<25;
@@ -189,13 +207,19 @@ int main(int argc,char**argv){
  }
  assert(sku_records==1);
  reset();assert(boot()==IWL_BOOT_ALIVE&&m.transfers==11&&m.fh.ticket==11&&m.stops==1&&
-                m.plugs==12&&m.bme_writes==1&&!m.buf_live&&!m.cmd&&!m.held&&!(m.csr[0]&0xff0f));
+                m.plugs==12&&m.bme_writes==1&&!m.buf_live&&!m.cmd&&!m.held&&!(m.csr[0]&0xff0f)&&
+                m.warm_writes==2&&m.csr[0x197c/4]==OLD_WARM);
+ reset();m.warm_fail=1;assert(boot()==IWL_BOOT_START_FAILED&&m.link.stage==IWL_LINK_WARM&&
+                             !m.bme_writes&&m.warm_writes==2&&m.csr[0x197c/4]==OLD_WARM&&!m.buf_live);
+ reset();m.warm_changed=1;assert(boot()==IWL_BOOT_QUARANTINED&&m.warm_writes==1&&
+                                m.csr[0x197c/4]==0x1f80000&&m.buf_live&&!m.cmd);
  reset();m.rf=1;assert(boot()==IWL_BOOT_START_FAILED&&m.link.stage==IWL_LINK_RF_BLOCKED&&!m.cmd&&!m.bme_writes);
  reset();m.queues_busy=1;assert(boot()==IWL_BOOT_START_FAILED&&!m.bme_writes&&!m.cmd);
  reset();m.dmar_changed=1;assert(boot()==IWL_BOOT_START_FAILED&&!m.bme_writes&&!m.cmd);
  reset();m.no_reply=1;assert(boot()==IWL_BOOT_ALIVE_TIMEOUT&&m.transfers==11&&m.stops&&!m.buf_live);
  reset();m.stale=1;assert(boot()==IWL_BOOT_START_FAILED&&!m.transfers&&!m.buf_live);
  reset();m.broken=m.unclear=1;
- assert(boot()==IWL_BOOT_QUARANTINED&&m.transfers==1&&m.buf_live&&m.cmd==0x402);
+ assert(boot()==IWL_BOOT_QUARANTINED&&m.transfers==1&&m.buf_live&&m.cmd==0x402&&
+        m.warm_writes==1&&m.csr[0x197c/4]==WARM_PTR);
  puts("PASS: authentic 8265 image through ownership, 11 transfers, ALIVE, stop and failure containment (register model)");
 }

@@ -379,3 +379,11 @@ rechecks the existing pinned Intel image before writing the signed bundle.
 The internal disk and partitions are not targets. T then Y opts in for
 a single boot; the exact Trial 10 desktop remains the default and is
 recoverable using the kit's `thinkpad_restore10.py`.
+
+### Trial 17 signed USB installer
+
+Run `python3 thinkpad_trial17.py` from its extracted kit in Pop!_OS. It
+installs only over verified Trial 16 on the external Voramnia USB. It does
+not change drive partitions or the internal disk. Use F12 to boot the USB
+and T then Y to opt in. The same Trial 10 desktop remains the default and
+the kit’s `thinkpad_restore10.py` can recover it if the chooser fails.

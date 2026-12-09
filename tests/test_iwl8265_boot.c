@@ -6,9 +6,11 @@
 #include <string.h>
 enum { CASE_OK, CASE_OWNED, CASE_NO_DMA, CASE_START, CASE_STALE, CASE_TIMEOUT,
        CASE_BAD_RX, CASE_RFKILL, CASE_QUARANTINE, CASE_SHORT_MAP };
-_Alignas(4096) static struct {unsigned char receive[IWL_RX_BYTES],stage[IWL8265_CHUNK_MAX];} buffer;
+_Alignas(4096) static struct {unsigned char receive[IWL_RX_BYTES],stage[IWL8265_CHUNK_MAX],warm[PAGE_SIZE];} buffer;
 #define receive_buf buffer.receive
 #define staging buffer.stage
+_Static_assert(sizeof buffer==IWL_NATIVE_DMA_BYTES,"matches contiguous native allocation");
+_Static_assert(offsetof(__typeof__(buffer),warm)==IWL_NATIVE_WARM_OFFSET,"warm is separate from RX and staging");
 static unsigned char blob[IWL8265_LIMIT];
 static unsigned kind,preflight_calls,allocs,maps,unmaps,frees,start_calls,xfer_calls,polls,stop_calls;
 static unsigned phase,sections;
@@ -58,7 +60,11 @@ static int preflight(void*ctx){(void)ctx;preflight_calls++;return kind!=CASE_OWN
 static int start(void*ctx,const struct iwl8265_rx_layout*r){
  (void)ctx;assert((native?(native->live&&native->mem->owned_count==1):allocated==3)&&
                  r->posted==248&&r->descriptor_reg==0x180000);
- if(native)assert(iwl8265_legacy_rx_start(&rx_ops,r)&&native_doorbell==1);
+ if(native){
+  for(unsigned i=0;i<PAGE_SIZE;i++)assert(buffer.warm[i]==0);
+  assert(native->mem->owned[0].pages==IWL_NATIVE_DMA_BYTES/PAGE_SIZE);
+  assert(iwl8265_legacy_rx_start(&rx_ops,r)&&native_doorbell==1);
+ }
  live=1;start_calls++;phase=1;return kind!=CASE_START;
 }
 static int transfer(void*ctx,const struct iwl8265_chunk*c,const struct iwl8265_fh_write*w,uint32_t*ack){
@@ -123,6 +129,14 @@ static void test_native(size_t size,unsigned scenario,enum iwl8265_boot_result e
  if(scenario==25)guard.valid=0;
  if(scenario==26){mem.free[0].base=0xfff00000u;} /* Extent would straddle 4 GiB. */
  if(scenario==27)guard.segment0_covered=0;
+ if(scenario==28){
+  /* Only the newly added page is reserved. No way to fit to either side. */
+  guard.reserved[0].begin=0x18000000+IWL_NATIVE_WARM_OFFSET;
+  guard.reserved[0].end=0x18000000+IWL_NATIVE_DMA_BYTES;
+  mem.free[0]=(struct mem_range){0x18000000,IWL_NATIVE_DMA_BYTES/PAGE_SIZE};
+  mem.free_pages=mem.total_pages=IWL_NATIVE_DMA_BYTES/PAGE_SIZE;
+ }
+ memset(buffer.warm,0x7d,sizeof buffer.warm);
  assert(iwl8265_native_boot_once(&m,&ops,blob,size)==expected);
  assert(preflight_calls==1);
  if(expected==IWL_BOOT_ALIVE)assert(xfer_calls==11&&polls==3&&stop_calls==1);
@@ -133,7 +147,7 @@ static void test_native(size_t size,unsigned scenario,enum iwl8265_boot_result e
   assert(live&&m.live&&m.base==0x18000000&&mem.owned_count==1&&mem.free_pages<700);
   assert(iwl8265_native_boot_once(&m,&ops,blob,size)==IWL_BOOT_REJECTED);
  }else{
-  assert(!live&&!m.live&&!m.base&&mem.owned_count==0&&mem.count==1&&mem.free_pages==700);
+  assert(!live&&!m.live&&!m.base&&mem.owned_count==0&&mem.count==1&&mem.free_pages==mem.total_pages);
  }
  /* Disposal is the simulated power cycle, not a hardware release. */
  live=0;native=0;
@@ -174,7 +188,7 @@ int main(int argc,char**argv){
  test_native(n,CASE_TIMEOUT,IWL_BOOT_ALIVE_TIMEOUT);
  test_native(n,CASE_STALE,IWL_BOOT_TRANSFER_FAILED);
  test_native(n,CASE_QUARANTINE,IWL_BOOT_QUARANTINED);
- for(unsigned k=20;k<=27;k++)test_native(n,k,IWL_BOOT_NO_DMA);
+ for(unsigned k=20;k<=28;k++)test_native(n,k,IWL_BOOT_NO_DMA);
  puts("PASS: native allocation with real pinned INIT skipped reserved RAM; fake ALIVE and cleanup verified");
  puts("PASS: pinned 8265 init transfers and ALIVE in a fake transport; reject stale ACKs, unsafe teardown, and missing DMA");
 }
