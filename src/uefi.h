@@ -25,6 +25,9 @@ struct boot_info {uint64_t framebuffer,framebuffer_size;uint32_t width,height,st
 #ifdef VORAMNIA_NATIVE_8265_LAB
  struct iwl_native_seed wlan;
 #endif
+#ifdef VORAMNIA_8265_INIT_TRIAL
+ const unsigned char* wlan_firmware;
+#endif
 };
 _Static_assert(offsetof(struct system_table,boot)==96,"UEFI system table ABI");
 _Static_assert(offsetof(struct boot_services,fn)==24,"UEFI boot services ABI");

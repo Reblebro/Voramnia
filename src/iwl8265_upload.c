@@ -8,16 +8,19 @@ static const unsigned char pinned[32]={
  0xbb,0x57,0x11,0xbe,0x52,0x97,0x00,0x40,0x34,0x4a,0x75,0xa1,0x2f,0x27,0x6d,0x56
 };
 enum { EXT_BEGIN=0x40000, EXT_END_EXCLUSIVE=0x58000 };
+int iwl8265_firmware_matches(const void*source,size_t size){
+ if(!source||size!=2432528)return 0;
+ unsigned char sha[32];unsigned diff=0;
+ update_sha256(source,size,sha);
+ for(unsigned i=0;i<32;i++)diff|=(unsigned)(sha[i]^pinned[i]);
+ return !diff;
+}
 int iwl8265_upload_begin(struct iwl8265_upload*u,const void*source,size_t size,
                          unsigned phase,unsigned limit){
  if(!u)return 0;
  u->failed=1;u->pending=0;u->image.used=0;
- if(!source||size!=2432528||phase>IWL8265_RUNTIME||
-    limit<4096||limit>IWL8265_CHUNK_MAX||(limit&4095))return 0;
- unsigned char sha[32];unsigned diff=0;
- update_sha256(source,size,sha);
- for(unsigned i=0;i<32;i++)diff|=(unsigned)(sha[i]^pinned[i]);
- if(diff||!iwl8265_parse(source,size,&u->image))return 0;
+ if(phase>IWL8265_RUNTIME||limit<4096||limit>IWL8265_CHUNK_MAX||(limit&4095)||
+    !iwl8265_firmware_matches(source,size)||!iwl8265_parse(source,size,&u->image))return 0;
  u->phase=phase;u->cursor=u->offset=u->serial=0;u->max_chunk=limit;
  u->failed=0;
  return 1;

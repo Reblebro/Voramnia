@@ -16,6 +16,7 @@ struct iwl8265_upload {
  struct iwl8265_chunk current;
 };
 struct iwl8265_fh_write { uint32_t reg,value; };
+int iwl8265_firmware_matches(const void*,size_t);
 int iwl8265_upload_begin(struct iwl8265_upload*,const void*,size_t,unsigned phase,unsigned chunk_limit);
 /* Returns 1 for a chunk, 0 for complete or -1 for a failed/pending sequence. */
 int iwl8265_upload_next(struct iwl8265_upload*,struct iwl8265_chunk*);

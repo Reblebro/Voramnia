@@ -401,3 +401,45 @@ ownership/NIC-access state machine, exact PCI Command transitions at the
 DMA handoff, and a verified shutdown before releasing or reusing DMA memory.
 The INIT test must not start ordinary TX queues or associate with an access
 point. If quiescence cannot be shown, keep buffers reserved until power-off.
+
+### Trial 14: first native Intel INIT attempt
+
+This optional child, gated by `INIT_8265_TRIAL=1`, runs only after the signed
+USB chooser gets T then Y. Exact Trial 10 remains the default. On physical
+8265 hardware it can temporarily claim device access, load the original
+Intel API-36 INIT sections, wait for the first authenticated-image ALIVE
+notification, then stop the engines and verify containment. ALIVE confirms
+only firmware startup; network scan, association, IP and updates are absent.
+
+The installer stages an unmodified, digest-pinned firmware file from the
+local Linux installation, an explicit local path, or the version-pinned
+public linux-firmware archive. The package and source tree do not redistribute
+the firmware. The EFI child reads only `\\VORAMNIA\\FW8265.BIN` on its
+booting USB and checks the exact size and hash. The native upload core checks
+the hash again before making any flash-independent device changes.
+
+Native startup requires the same 8265 PCI function, BAR, power and interrupt
+state and the same boot's inactive DMA remappers. Device ownership and the
+MAC lease have bounded waits; there is no forced management-engine takeover.
+Only the firmware service channel and a finite RX queue are used. Bus
+mastering is armed only after safe buffers, quiet queues, and another live
+policy check. On uncertain shutdown, the test attempts to clear only its own
+BME bit and leaves all exposed buffers reserved until power-off. It never
+uses ordinary TX queues, sends network commands, or changes BIOS settings.
+
+The signed USB install, cancellation, tampered signature, tampered firmware,
+and Trial 10 restore were checked against a disposable replica. OVMF checked
+read-only firmware acquisition, rejection of altered firmware, the no-card
+report and unchanged Trial 10 recovery. The authentic Intel input completed
+eleven transfers and received simulated ALIVE through the combined register
+model, which also exercises policy change, queue contention, stale completion,
+timeout and uncertain shutdown. First actual card response is not yet known.
+
+`VORA-INIT1 T=14 P=pp D=dd L=ll A=aa R=rr C=cc` reports the PCI result,
+current DMA policy, last link stage, boot outcome, timer and acknowledged
+chunk count. It contains no MAC address, SSID, password, or user file data.
+Power off when finished or if it stalls; no state from this test is needed
+to reach the known-good desktop.
+
+References: [Intel's PCIe driver startup and shutdown](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c)
+and [Intel 8265 device configuration](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/cfg/8000.c).

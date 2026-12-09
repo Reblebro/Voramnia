@@ -76,6 +76,23 @@ enum iwl_native_result iwl_native_validate(const struct iwl_native_seed*s,const 
  return caps_ok(s,rd,ctx,cmd);
 }
 
+/* Used only after the one-shot transport has verified the inventory and
+ * taken responsibility for the exact command word. Recheck identity, PM,
+ * BAR and MSI state without rejecting the BME bit that this test owns. */
+int iwl_native_same_function(const struct iwl_native_seed*s,pci_read rd,void*ctx){
+ return s&&rd&&s->found&&s->slot<32&&s->function<8&&bar_values(s)&&
+    rd(ctx,s->bus,s->slot,s->function,0)==IWL8265_PCI_ID&&
+    rd(ctx,s->bus,s->slot,s->function,8)==s->class_revision&&
+    rd(ctx,s->bus,s->slot,s->function,0x10)==s->bar_low&&
+    (!(s->bar_low&4)||rd(ctx,s->bus,s->slot,s->function,0x14)==s->bar_high);
+}
+int iwl_native_command_state(const struct iwl_native_seed*s,pci_read rd,void*ctx,uint16_t*out){
+ if(!out||!iwl_native_same_function(s,rd,ctx))return 0;
+ uint32_t v=rd(ctx,s->bus,s->slot,s->function,4);
+ if((uint16_t)v==UINT16_MAX||((uint16_t)v&COMMAND_IO)||
+    caps_ok(s,rd,ctx,v)!=IWL_NATIVE_WINDOW_READY)return 0;
+ *out=(uint16_t)v;return 1;
+}
 static int native_map_bar(const struct iwl_native_seed*s,struct vm*v,const void*map,
                           size_t len,size_t stride,uint64_t bytes){
  if(!s||!s->found||!bar_values(s)||s->length<bytes||!v||!v->used||!map||

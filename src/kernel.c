@@ -7,6 +7,9 @@
 #include "vm.h"
 #include "timer.h"
 #include "virtio_state.h"
+#ifdef VORAMNIA_8265_INIT_TRIAL
+#include "native_init_trial.h"
+#endif
 #ifdef VORAMNIA_NATIVE_8265_TRIAL
 #include "native_wifi_trial.h"
 #endif
@@ -57,7 +60,16 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  value("VORAMNIA: ACPI RSDP VALID ",b->acpi.rsdp_valid);value("VORAMNIA: ACPI FADT VALID ",b->acpi.fadt_valid);
  uint32_t original=inl(0xcf8);outl(0xcf8,0x80000000u);const int pci_cfg_ok=inl(0xcf8)==0x80000000u;
  if(pci_cfg_ok){pci_scan(&pci,pci_port,0);value("VORAMNIA: PCI DEVICES ",pci.total);for(unsigned i=0;i<pci.count;i++){struct pci_device*p=&pci.devices[i];log("PCI ");hex(((uint64_t)p->bus<<16)|((uint64_t)p->slot<<8)|p->func);log(" ID ");hex(((uint64_t)p->vendor<<16)|p->device);log(" CLASS ");hex(((uint64_t)p->baseclass<<16)|((uint64_t)p->subclass<<8)|p->prog_if);log("\r\n");}}else log("VORAMNIA: PCI LEGACY CONFIG UNAVAILABLE\r\n");outl(0xcf8,original);
-#ifdef VORAMNIA_8265_DMA_PREFLIGHT
+#ifdef VORAMNIA_8265_INIT_TRIAL
+ log("VORAMNIA: NATIVE INTEL FIRMWARE INIT AFTER EXIT BOOT SERVICES\r\n");
+ draw_native_init(b,0);
+ struct native_init_report init;
+ native_init_run(b,&pci,&vm,&mem,pci_cfg_ok,own_paging,&init);
+ char report[INIT_REPORT_LEN];native_init_text(&init,report);
+ draw_native_init(b,&init);
+ log(report);log("\r\nVORAMNIA: NO NETWORK OR DISK WRITES\r\n");
+ halt();
+#elif defined(VORAMNIA_8265_DMA_PREFLIGHT)
  log("VORAMNIA: NATIVE DMA PREFLIGHT AFTER EXIT BOOT SERVICES\r\n");
  struct dmar_preflight_report dma;
  dmar_native_preflight(b,&vm,&pci,pci_port,pci_cfg_ok,own_paging,&dma);

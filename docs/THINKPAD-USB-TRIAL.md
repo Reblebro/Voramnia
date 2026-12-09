@@ -346,3 +346,18 @@ state. It does not upload firmware or start Wi-Fi. Share its QR so
 the upload path can be selected for the actual ThinkPad. Power off
 when it finishes; Trial 10 remains the USB default. No partitions,
 permanent boot settings or firmware security settings change.
+
+### Trial 14 signed USB installer
+
+With Trial 13 active on the verified external VORAMNIA drive, extract the
+Trial 14 kit in Downloads and run `python3 thinkpad_trial14.py` from Pop!_OS.
+The one explicit UPDATE confirmation stages only the pinned Intel firmware
+file and signed USB version. This does not write or partition the internal
+drive. The firmware stays on the USB as content-verified data so later boots
+do not need Pop!_OS to read it. The installer verifies file and boot readback.
+
+F12 boots the USB, then T followed by Y runs the one-time INIT trial. Take a
+photo of the final QR screen. Power off afterward and leave keys alone at the
+next chooser for exact Trial 10 recovery. If the chooser itself fails,
+`python3 thinkpad_restore10.py` restores the verified Trial 10 EFI from
+Pop!_OS; it does not need to remove the separate firmware data file.

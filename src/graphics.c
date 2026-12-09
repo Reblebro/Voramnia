@@ -1,5 +1,8 @@
 #include "graphics.h"
 #include "notes_font.h"
+#ifdef VORAMNIA_8265_INIT_TRIAL
+#include "native_init_trial.h"
+#endif
 #ifdef VORAMNIA_NATIVE_8265_TRIAL
 #include "native_wifi_trial.h"
 #endif
@@ -136,6 +139,64 @@ void draw_native_wifi(const struct boot_info*b,const struct native_wifi_status*s
   rect(qx,qy,S,S,0xffffff);
   for(unsigned r=0;r<REPORT_QR_SIDE;r++)for(unsigned c=0;c<REPORT_QR_SIDE;c++)
    if(q.cells[r][c]&1)rect(qx+(int)(c+4)*M,qy+(int)(r+4)*M,M,M,0);
+ }
+}
+#endif
+#ifdef VORAMNIA_8265_INIT_TRIAL
+static const char*init_detail(const struct native_init_report*s){
+ static const char*const stage[]={"NO DEVICE CHANGES","PCI ACCESS","CONTROL REGISTERS",
+  "FIRMWARE OWNERSHIP","LOCAL CARD RESET","CLOCK WAKE","MAC ACCESS","RADIO SWITCH BLOCKED",
+  "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE"};
+ return (unsigned)s->stage<sizeof stage/sizeof stage[0]?stage[s->stage]:"UNKNOWN STAGE";
+}
+static const char*init_label(const struct native_init_report*s){
+ if(!s)return "8265 STARTUP TEST RUNNING";
+ if(s->pci!=IWL_NATIVE_WINDOW_READY)return s->pci==IWL_NATIVE_MISSING?
+  "INTEL 8265 NOT DETECTED":"SAFE PCI ACCESS NOT AVAILABLE";
+ if(!s->ran)return s->timer?"STARTUP NOT ATTEMPTED":
+  s->dma==DMAR_IDENTITY?"SAFE TIMER UNAVAILABLE":"SAFE DMA PATH UNAVAILABLE";
+ switch(s->result){
+ case IWL_BOOT_ALIVE:return "8265 FIRMWARE REPLIED";
+ case IWL_BOOT_QUARANTINED:return "SHUTDOWN UNCERTAIN";
+ case IWL_BOOT_REJECTED:return "FIRMWARE FILE DID NOT VERIFY";
+ case IWL_BOOT_NO_DMA:return "DMA BUFFERS COULD NOT BE RESERVED";
+ case IWL_BOOT_START_FAILED:return "STARTUP STOPPED AT SAFETY CHECK";
+ case IWL_BOOT_TRANSFER_FAILED:return "FIRMWARE TRANSFER DID NOT COMPLETE";
+ case IWL_BOOT_ALIVE_TIMEOUT:return "TRANSFER DONE - NO FIRMWARE REPLY";
+ case IWL_BOOT_FIRMWARE_ERROR:return "FIRMWARE REPORTED AN ERROR";
+ case IWL_BOOT_RX_RADIO_BLOCKED:return "FIRMWARE REPLY - RADIO BLOCKED";
+ case IWL_BOOT_BAD_RX:return "FIRMWARE REPLY COULD NOT BE READ";
+ default:return "STARTUP DID NOT RUN";
+ }
+}
+void draw_native_init(const struct boot_info*b,const struct native_init_report*s){
+ fb=b;cx0=cy0=0;cx1=(int)b->width;cy1=(int)b->height;
+ const int x=(cx1-620)/2,y=(cy1-414)/2;
+ rect(0,0,cx1,cy1,0x0a1422);rect(x,y,620,414,0x64a4bf);
+ rect(x+1,y+1,618,412,0x142239);rect(x+1,y+1,618,44,0x19506a);
+ text(x+22,y+15,"VORAMNIA TRIAL 14",2,0xffffff);
+ text(x+20,y+68,"INTEL 8265 FIRMWARE STARTUP",2,0xa9daed);
+ text(x+20,y+100,"NATIVE KERNEL / ONE-BOOT DIAGNOSTIC",1,0x8ecdc2);
+ rect(x+18,y+124,584,34,0x0a1627);
+ text(x+26,y+135,init_label(s),2,s&&s->ran&&s->result==IWL_BOOT_ALIVE?0x89e0bf:0xeef6fa);
+ if(!s){text(x+22,y+185,"IF THIS STALLS, POWER OFF. TRIAL 10 STILL STARTS BY DEFAULT.",1,0xeef6fa);return;}
+ text(x+252,y+182,"LAST STAGE:",1,0x8ecdc2);
+ text(x+252,y+200,init_detail(s),1,0xeef6fa);
+ text(x+252,y+226,"FIRMWARE CHUNKS ACKNOWLEDGED:",1,0x8ecdc2);
+ number(x+252,y+242,s->chunks,0xeef6fa);
+ text(x+252,y+271,"NO NETWORK CONNECTION OR PASSWORDS",1,0xeef6fa);
+ text(x+252,y+295,"SEND A PHOTO OF THIS REPORT",1,0xeef6fa);
+ text(x+252,y+321,"POWER OFF WHEN FINISHED",1,0xeef6fa);
+ text(x+252,y+343,"TRIAL 10 STARTS BY DEFAULT",1,0xbdccdb);
+ char msg[INIT_REPORT_LEN];native_init_text(s,msg);
+ text(x+252,y+369,msg,1,0xbdccdb);
+ struct report_qr q;
+ if(report_qr_encode(&q,msg,sizeof msg-1)){
+  enum { M=5,S=(REPORT_QR_SIDE+8)*M };
+  const int px=x+22,py=y+176;
+  rect(px,py,S,S,0xffffff);
+  for(unsigned r=0;r<REPORT_QR_SIDE;r++)for(unsigned c=0;c<REPORT_QR_SIDE;c++)
+   if(q.cells[r][c]&1)rect(px+(int)(c+4)*M,py+(int)(r+4)*M,M,M,0);
  }
 }
 #endif

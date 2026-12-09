@@ -24,10 +24,10 @@ static int write(void*c,uint32_t reg,uint32_t v){
  return 1;
 }
 static int tick(void*c,unsigned us){
- (void)c;assert(m.held&&us==10);
+ (void)c;assert(m.held&&(us==10||us==50));
  if(m.regs[0x1e20/4]&&++m.ticks==2&&!m.no_completion){
   m.regs[0x10/4]|=1;
-  if(!m.late_summary)m.regs[8/4]|=1u<<27;
+  if(!m.late_summary&&(m.regs[12/4]&(1u<<27)))m.regs[8/4]|=1u<<27;
   m.finished++;
  }
  return 1;
@@ -67,7 +67,7 @@ int main(void){
  assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!ack&&m.bank==1&&t.failed);
  assert(iwl8265_fh_stop(&t)&&!m.bank);
  fixture();m.no_completion=1;m.no_master=1;
- assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&m.ticks==1000&&m.bank==1);
+ assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&m.ticks==10000&&m.bank==1);
  assert(!iwl8265_fh_stop(&t)&&m.cleared&&!m.restored&&m.bank==1);
  fixture();m.stale_stuck=1;m.regs[2]=1u<<27;m.regs[4]=1;
  assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!m.armed&&!m.bank);

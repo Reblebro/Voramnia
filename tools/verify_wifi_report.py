@@ -19,6 +19,14 @@ NATIVE = ("NOT RUN", "CARD NOT FOUND", "AMBIGUOUS PCI", "NO FIRMWARE BAR EVIDENC
 TIMER = ("NOT USED", "ACPI PM", "CPU REFERENCE")
 DMA_PATTERN = re.compile(r"VORA-DMA1 T=13 P=([0-9]{2}) D=(0[01234]) N=(0[0-8]) B=(0[01])")
 DMA_MODE = ("UNKNOWN", "TRANSLATION INACTIVE", "PROTECTION ACTIVE", "PROTECTION REQUIRED", "SCOPE NOT PROVED")
+INIT_PATTERN = re.compile(r"VORA-INIT1 T=14 P=([0-9]{2}) D=(0[0-4]) "
+                          r"L=([0-9]{2}) A=([0-9]{2}) R=(0[0-2]) C=([0-9]{2})")
+INIT_STAGES = ("NONE", "PCI", "CSR", "OWNERSHIP", "RESET", "CLOCK", "MAC ACCESS",
+               "RF SWITCH", "QUIET QUEUES", "LIVE DMA POLICY", "BME", "RX SETUP",
+               "FIRMWARE TRANSFER", "WAIT ALIVE")
+INIT_RESULTS = ("NOT RUN", "FIRMWARE REJECTED", "NOT OWNED", "NO DMA", "START FAILED",
+                "TRANSFER FAILED", "ALIVE TIMEOUT", "BAD RX", "FIRMWARE ERROR",
+                "ALIVE RF BLOCKED", "ALIVE CONFIRMED", "SHUTDOWN UNCERTAIN")
 RESULTS = ("NOT RUN", "CLOCK READY", "CLOCK TIMEOUT", "CARD NOT FOUND",
            "MATCH AMBIGUOUS", "BAR UNAVAILABLE", "ACCESS FAILED", "RESTART NEEDED",
            "TEST UNAVAILABLE", "FIRMWARE OWNER", "DMA ENABLED", "MAC BUSY",
@@ -30,6 +38,18 @@ def decode(path):
         code = zxingcpp.read_barcode(frame, formats=zxingcpp.BarcodeFormat.QRCode)
     if not code:
         raise ValueError("No supported offline Wi-Fi report in the image")
+    if match := INIT_PATTERN.fullmatch(code.text):
+        pci, dma, stage, result, timer, chunks = map(int, match.groups())
+        if (not 0 < pci < len(NATIVE) or stage >= len(INIT_STAGES)
+                or result >= len(INIT_RESULTS) or chunks > 11
+                or (result and (pci != 10 or dma != 1 or not timer))
+                or (not result and (stage or timer or chunks))
+                or (chunks and stage not in (12, 13))
+                or (result in (6, 7, 8, 9, 10) and (stage, chunks) != (13, 11))):
+            raise ValueError("Inconsistent Trial 14 INIT report")
+        return {"trial": 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
+                "stage": INIT_STAGES[stage], "result": INIT_RESULTS[result],
+                "timer": TIMER[timer], "chunks": chunks, "raw_report": code.text}
     if match := DMA_PATTERN.fullmatch(code.text):
         pci, dma, units, bar = map(int, match.groups())
         if not 0 < pci < len(NATIVE) or (bar and pci != 10) or (dma and not units):

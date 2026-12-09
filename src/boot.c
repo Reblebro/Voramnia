@@ -8,6 +8,11 @@
 #ifdef VORAMNIA_RELAY_LAB
 #include "uefi_relay_lab.h"
 #endif
+#ifdef VORAMNIA_8265_INIT_TRIAL
+#include "uefi_8265_firmware.h"
+#include "iwl8265_upload.h"
+static _Alignas(4096) unsigned char wlan_firmware[IWL8265_FIRMWARE_BYTES];
+#endif
 static struct boot_info info;
 static _Alignas(16) unsigned char memory_map[262144];
 static struct guid gop_id={0x9042a9de,0x23dc,0x4a38,{0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
@@ -36,6 +41,13 @@ status efi_main(handle image,struct system_table*s){
 #ifdef VORAMNIA_NATIVE_8265_LAB
  /* Only immutable PCI values, captured before fetching the final map key. */
  efi_iwl_native_seed(s,&info.wlan);
+#endif
+#ifdef VORAMNIA_8265_INIT_TRIAL
+ if(efi_8265_firmware(image,s,wlan_firmware,sizeof wlan_firmware)&&
+    iwl8265_firmware_matches(wlan_firmware,sizeof wlan_firmware))
+  info.wlan_firmware=wlan_firmware;
+ message(s,info.wlan_firmware?L"8265 firmware verified from this USB.\r\n":
+                            L"8265 firmware missing or hash failed on this USB.\r\n");
 #endif
 #ifdef VORAMNIA_RELAY_LAB
  int lab_done=0;

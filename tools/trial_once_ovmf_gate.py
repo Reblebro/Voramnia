@@ -15,7 +15,7 @@ DESKTOP = b"entering firmware input desktop"
 FIXTURE = b"RECOVERY FIXTURE: TEST ENTERED"
 
 
-def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False):
+def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False, init=False, init_missing=False):
     out = out.resolve()
     out.mkdir()
     variables, serial = out/"vars.fd", out/"serial.log"
@@ -30,7 +30,7 @@ def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False):
                "-drive", f"if=none,id=usap,format=raw,readonly=on,file={image.resolve()}",
                "-device", "usb-storage,bus=usb.0,drive=usap,removable=true,bootindex=1",
                "-serial", f"file:{serial}", "-qmp", "stdio"]
-    if dma:
+    if dma or init:
         command += ["-device", "intel-iommu,intremap=off,caching-mode=on"]
     with (out/"qemu.stderr").open("wb") as err:
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err) as proc:
@@ -80,17 +80,24 @@ def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False):
                     marker = b"VORA-WIFI3 T=12 P=01 R=00 D=00"
                 if dma:
                     marker = b"VORA-DMA1 T=13 P=01 D=04 N=01 B=00"
+                if init:
+                    marker = b"VORA-INIT1 T=14 P=01 D=00 L=00 A=00 R=00 C=00"
+                    step(b"8265 firmware missing or hash failed on this USB." if init_missing else
+                         b"8265 firmware verified from this USB.", off)
                 state = step(marker, off)
                 assert STABLE not in state and DESKTOP not in state
-                if native or dma:
+                if native or dma or init:
                     assert state.index(b"VORAMNIA: EXIT_BOOT_SERVICES OK") < state.index(marker)
-                if clock or native or dma:
+                if clock or native or dma or init:
                     from time import sleep
                     from verify_wifi_report import decode
                     sleep(0.5)
                     screenshot(qmp, out, "wifi-clock-qr")
                     assert decode(out/"wifi-clock-qr.ppm")["raw_report"].encode() == marker
-                    if dma:
+                    if init:
+                        step(b"VORAMNIA: NO NETWORK OR DISK WRITES", off)
+                        print("PASS: Trial 14 validated the USB firmware policy, refused a missing 8265 and displayed the offline report")
+                    elif dma:
                         step(b"VORAMNIA: NO DMA OR DEVICE WRITES", off)
                         print("PASS: real emulated VT-d registers checked read-only; decoded Trial 13 QR")
                     else:
@@ -123,8 +130,10 @@ def main():
                    help="Use the real Trial 12 native candidate instead of the EFI test")
     p.add_argument("--dma", action="store_true",
                    help="Use the Trial 13 DMA preflight with emulated Intel VT-d")
+    p.add_argument("--init", action="store_true", help="Verify Trial 14 with the exact firmware on USB")
+    p.add_argument("--init-missing", action="store_true", help="Expect Trial 14 to refuse missing or changed firmware")
     a = p.parse_args()
-    run(a.qemu, a.code, a.vars, a.image, a.out, a.clock, a.native, a.dma)
+    run(a.qemu, a.code, a.vars, a.image, a.out, a.clock, a.native, a.dma, a.init or a.init_missing, a.init_missing)
 
 
 if __name__ == "__main__":

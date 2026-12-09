@@ -29,7 +29,7 @@ int iwl8265_legacy_rx_start(const struct iwl8265_rx_io*io,const struct iwl8265_r
     !io->publish_buffers(io->ctx))return 0;
  /* Legacy 256 x 4-KiB ring. This policy polls status, no host IRQ routing. */
  if(!io->write(io->ctx,RX_CONFIG,RX_ACTIVE|RX_256|RX_TIMEOUT|RX_IGNORE_FIFO_EMPTY)||
-    !io->read(io->ctx,RX_CONFIG,&cfg)||(cfg&RX_ENABLE_MASK)!=RX_ACTIVE)return 0;
+    !io->read(io->ctx,RX_CONFIG,&cfg)||(cfg&RX_ENABLE_MASK)!=(uint32_t)RX_ACTIVE)return 0;
  return io->write(io->ctx,RX_POST,r->posted)!=0;
 }
 int iwl8265_legacy_rx_stop(const struct iwl8265_rx_io*io){

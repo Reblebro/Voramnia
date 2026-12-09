@@ -48,6 +48,9 @@ int iwl8265_fh_start(struct iwl8265_fh*t,const struct iwl8265_rx_layout*r){
  int ok=tx_off(t)&&rd(t,FH_SERVICE,&cfg)&&!(cfg&FH_ON)&&
         wr(t,CSR_INT_MASK,0)&&rd(t,CSR_INT_MASK,&cfg)&&!cfg&&clear_tx(t)&&
         iwl8265_legacy_rx_start(&t->io->rx,r)&&
+        /* Device completion gate only: the native link keeps PCI INTx, MSI
+           and MSI-X disabled. No CPU interrupt handler is installed. */
+        wr(t,CSR_INT_MASK,INT_TX)&&rd(t,CSR_INT_MASK,&cfg)&&cfg==INT_TX&&
         t->io->prph_write(ctx(t),RELEASE_CPU,1u<<24);
  int leave=t->io->nic_leave(ctx(t));
  if(!ok||!leave)return sticky(t,0);
@@ -81,11 +84,11 @@ int iwl8265_fh_transfer(struct iwl8265_fh*t,const struct iwl8265_chunk*c,
  }
  /* Poll latched status with PCI INTx disabled by the owning backend.
     Do not use a previously pending reply or any ordinary TX queue. */
- for(unsigned i=0;ok&&i<=1000;i++){
+ for(unsigned i=0;ok&&i<=10000;i++){
   uint32_t a=0,b=0;
   if(!sample(t,&a,&b)||!tx_off(t)){ok=0;break;}
   if((a&INT_TX)&&(b&FH_TX)){complete=clear_tx(t);break;}
-  if(i==1000||!t->io->rx.wait_us(ctx(t),10))break;
+  if(i==10000||!t->io->rx.wait_us(ctx(t),50))break;
  }
  /* On a partial or timed-out transfer, only the shutdown path can
     establish that it is safe to change the SRAM window again. */

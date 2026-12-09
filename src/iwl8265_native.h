@@ -21,6 +21,8 @@ enum iwl_native_result {
 int iwl_native_bar(struct iwl_native_seed*,const uint8_t*,size_t);
 enum iwl_native_result iwl_native_validate(const struct iwl_native_seed*,const struct pci_inventory*,
                                           pci_read,void*);
+int iwl_native_same_function(const struct iwl_native_seed*,pci_read,void*);
+int iwl_native_command_state(const struct iwl_native_seed*,pci_read,void*,uint16_t*);
 int iwl_native_map_clock_page(const struct iwl_native_seed*,struct vm*,const void*,size_t,size_t);
 int iwl_native_map_flow_pages(const struct iwl_native_seed*,struct vm*,const void*,size_t,size_t);
 #ifdef VORAMNIA_NATIVE_8265_LAB

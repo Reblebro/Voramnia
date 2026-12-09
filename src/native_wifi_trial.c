@@ -1,11 +1,10 @@
 #include "native_wifi_trial.h"
 #include "io.h"
+#include "native_wifi_timer.h"
 
 struct clock_backend {
  const struct iwl_native_seed*s;
- struct wifi_pm pm;
- uint64_t hz,mask;
- enum wifi_time_kind kind;
+ struct native_wifi_timer timer;
  unsigned page_live;
 };
 
@@ -53,51 +52,9 @@ static int csr_write(void*context,uint64_t addr,uint32_t v){
  const uint32_t after=*p;               /* Flush posted write and verify. */
  return after!=UINT32_MAX&&!((after^v)&4);
 }
-static void cpuid(uint32_t leaf,uint32_t*r){
- __asm__ volatile("cpuid":"=a"(r[0]),"=b"(r[1]),"=c"(r[2]),"=d"(r[3]):"a"(leaf),"c"(0));
-}
-static uint64_t exact_tsc_hz(void){
- uint32_t r[4];
- cpuid(0,r);
- if(r[0]<0x15||r[1]!=0x756e6547||r[3]!=0x49656e69||r[2]!=0x6c65746e)return 0;
- cpuid(1,r);if(!(r[3]&(1u<<4))||!(r[3]&(1u<<26)))return 0; /* RDTSC and LFENCE. */
- cpuid(0x80000000u,r);if(r[0]<0x80000007u)return 0;
- cpuid(0x80000007u,r);if(!(r[3]&(1u<<8)))return 0;
- cpuid(0x15,r);
- if(!r[0]||!r[1]||!r[2])return 0; /* No assumed frequency from model or boost. */
- uint64_t hz=((uint64_t)r[2]*r[1]+r[0]-1)/r[0];
- return hz>=100000000&&hz<=10000000000ull?hz:0;
-}
-static int tick(void*ctx,uint64_t*out){
- const struct clock_backend*c=ctx;
- __asm__ volatile("pause":::"memory");
- if(c->kind==WIFI_TIME_PM){
-  const uint32_t raw=inl(c->pm.port);
-  if(raw==UINT32_MAX)return 0;
-  *out=raw&c->pm.mask;return 1;
- }
- if(c->kind==WIFI_TIME_TSC){
-  uint32_t lo,hi;
-  __asm__ volatile("lfence; rdtsc; lfence":"=a"(lo),"=d"(hi)::"memory");
-  *out=((uint64_t)hi<<32)|lo;return 1;
- }
- return 0;
-}
-static int pause_us(void*context,unsigned us){
- struct clock_backend*c=context;
- return wifi_wait_ticks(tick,c,c->mask,wifi_ticks_for_us(c->hz,us),100000);
-}
-static void init_timer(struct clock_backend*c){
- uint64_t hz=exact_tsc_hz();
- if(hz){
-  c->kind=WIFI_TIME_TSC;c->hz=hz;c->mask=UINT64_MAX;
-  if(pause_us(c,2))return;
- }
- if(c->pm.port){
-  c->kind=WIFI_TIME_PM;c->hz=3579545;c->mask=c->pm.mask;
-  if(pause_us(c,2))return;
- }
- c->kind=WIFI_TIME_NONE;
+static int pause_us(void*ctx,unsigned us){
+ struct clock_backend*c=ctx;
+ return native_wifi_delay(&c->timer,us);
 }
 
 void native_wifi_run(const struct boot_info*b,const struct pci_inventory*list,struct vm*v,
@@ -108,10 +65,10 @@ void native_wifi_run(const struct boot_info*b,const struct pci_inventory*list,st
  out->guard=iwl_native_validate(&b->wlan,list,cfg_read,0);
  if(out->guard!=IWL_NATIVE_WINDOW_READY)return;
  if(!own_paging){out->guard=IWL_NATIVE_BAD_MAPPING;return;}
- struct clock_backend link={.s=&b->wlan,.pm=b->acpi.wlan_pm};
- init_timer(&link);
- out->timer=link.kind;
- if(!link.kind){out->clock=IWL_CLOCK_UNAVAILABLE;return;}
+ struct clock_backend link={.s=&b->wlan};
+ native_wifi_timer_init(&link.timer,b->acpi.wlan_pm);
+ out->timer=link.timer.kind;
+ if(!link.timer.kind){out->clock=IWL_CLOCK_UNAVAILABLE;return;}
  out->clock=iwl_native_clock_once(&b->wlan,list,v,b->memory_map,b->map_size,b->descriptor_size,&ops,&link);
  if(out->clock==IWL_CLOCK_NO_BAR)out->guard=IWL_NATIVE_BAD_MAPPING;
 }

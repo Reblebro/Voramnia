@@ -4,6 +4,7 @@
 #include "iwl8265_native_dma.h"
 struct iwl8265_native_platform {
  struct dmar_native_probe probe;
+ enum dmar_identity policy;
  const struct boot_info*boot; /* kernel-owned boot handoff values and final memory map */
  const struct vm*vm;
 };

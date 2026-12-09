@@ -39,7 +39,8 @@ int iwl8265_platform_prepare(struct iwl8265_native_platform*p,struct iwl8265_nat
  if(!p||!dma||!b||!v||!m||!own_paging||!m->free_pages||
     dma->consumed||dma->live||dma->base||p->boot||
     iwl_native_validate(&b->wlan,inv,pci,ctx)!=IWL_NATIVE_WINDOW_READY)return 0;
- if(dmar_native_prepare(b,v,own_paging,&p->probe)!=DMAR_IDENTITY||
+ p->policy=dmar_native_prepare(b,v,own_paging,&p->probe);
+ if(p->policy!=DMAR_IDENTITY||
     !iwl_native_map_flow_pages(&b->wlan,v,b->memory_map,b->map_size,b->descriptor_size))
   return 0;
  p->boot=b;p->vm=v;
