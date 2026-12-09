@@ -18,7 +18,7 @@ static struct iwl8265_cmd_bus bus;
 static struct fake {
  uint32_t mmio[8192/4],prph[0x400/4],sram[IWL_CMD_SCD_END/4];
  unsigned held,good,contained,writes,kicks,sent,flush,to_cpu,stuck,uncertain,route_loss,abort_fails;
- unsigned stop_waits,rx_post_changes,read_scd_count,fail_scd;
+ unsigned stop_waits,rx_post_changes,read_scd_count,fail_scd,allow_cal;
  uint32_t rprph,wprph,rsram,wsram;
 } f;
 static unsigned le16(const uint8_t*p){return p[0]|((unsigned)p[1]<<8);}
@@ -56,7 +56,20 @@ static int write(void*ctx,enum iwl_cmd_space s,uint32_t a,uint32_t v){
   f.prph[0x18/4]=v;
   if(v){
    const uint8_t*wire=tx+IWL_CMD_RING_BYTES+(size_t)(v-1)*IWL_CMD_STRIDE;
-   assert(v==f.kicks+1&&wire[0]==0x88&&!wire[4]&&!wire[5]&&le16(wire+2)==v-1);
+   assert(v==f.kicks+1&&le16(wire+2)==v-1&&!wire[1]);
+   if(!f.allow_cal||v<=7)assert(wire[0]==0x88&&!wire[4]&&!wire[5]);
+   else {
+    const uint8_t *tfd=tx+(size_t)(v-1)*IWL_CMD_TFD_BYTES;
+    const unsigned size=le16(tfd+8)>>4;
+    if(v==8){
+     assert(wire[0]==0x98&&size==8&&le16(wire+4)==3&&!le16(wire+6));
+    }else{
+     assert(v==9&&wire[0]==0x6a&&size==16);
+     assert((le16(wire+4)|(uint32_t)le16(wire+6)<<16)==profile.phy_sku);
+     assert((le16(wire+8)|(uint32_t)le16(wire+10)<<16)==profile.init_cal.flow);
+     assert((le16(wire+12)|(uint32_t)le16(wire+14)<<16)==profile.init_cal.event);
+    }
+   }
    assert(f.prph[0x10/4]==0x80&&f.prph[0x254/4]==1&&f.mmio[TX7/4]==0x80000008u);
    assert(f.flush>f.sent);f.sent=f.flush;f.kicks++;
    if(f.route_loss)f.good=0;
@@ -133,14 +146,16 @@ enum session_case {
  SESSION_GOOD, SESSION_BAD_BUS, SESSION_BAD_CPU, SESSION_WAIT_ALIVE, SESSION_DROP_REPLY,
  SESSION_SCD_MISMATCH, SESSION_SCD_UNCERTAIN, SESSION_BAD_BOARD, SESSION_BAD_CLOCK,
  SESSION_LATE_REPLY, SESSION_DOORBELL_UNKNOWN, SESSION_STUCK_QUEUE,
- SESSION_STOP_FAILED, SESSION_RELEASE_FAILED
+ SESSION_STOP_FAILED, SESSION_RELEASE_FAILED,SESSION_CAL_OK,
+ SESSION_CAL_COMPLETE_BEFORE_ACK,SESSION_CAL_BAD_ACK,SESSION_CAL_MISSING_RECORD,
+ SESSION_CAL_TIMEOUT,SESSION_CAL_STOP_FAILED
 };
 #define STAGE_BUS 0xe50000000ull
 static _Alignas(4096) uint8_t staging[IWL8265_CHUNK_MAX];
 static struct iwl8265_init_session session;
 static struct {
  unsigned scenario,prepared,exposed,started,chunks,cpu,sections,rx_pages,answered,
-          waits,ticks,stopped,released,late;
+          waits,ticks,stopped,released,late,duration,notes;
 } integrated;
 static int ses_prepare(void*ctx,struct iwl8265_init_windows*w){
  assert(ctx==&f&&!integrated.prepared++&&!f.writes);
@@ -193,14 +208,16 @@ static int ses_cpu_done(void*ctx,unsigned cpu){
 }
 static int ses_wait_begin(void*ctx,unsigned us){
  assert(ctx==&f&&integrated.cpu==3&&!f.held);
- assert((!integrated.waits&&us==IWL_FW_ALIVE_US)||(integrated.waits&&us==IWL_INIT_REPLY_US));
+ assert((!integrated.waits&&us==IWL_FW_ALIVE_US)||
+        (integrated.waits&&(us==IWL_INIT_REPLY_US||(f.allow_cal&&us==IWL_INIT_CAL_US))));
+ integrated.duration=us;
  integrated.ticks=integrated.late=0;integrated.waits++;return 1;
 }
 static enum iwl_wait_state ses_wait_poll(void*ctx,int force){
  assert(ctx==&f&&force&&!f.held);
  if(integrated.scenario==SESSION_BAD_CLOCK&&f.kicks==2&&integrated.ticks==1)return IWL_WAIT_CLOCK;
  if(integrated.scenario==SESSION_LATE_REPLY&&f.kicks==7&&integrated.ticks==2&&integrated.late++)return IWL_WAIT_TIMEOUT;
- const unsigned timeout=integrated.waits==1?IWL_FW_ALIVE_US:IWL_INIT_REPLY_US;
+ const unsigned timeout=integrated.duration;
  return integrated.ticks*IWL_FW_ALIVE_STEP>=timeout?IWL_WAIT_TIMEOUT:IWL_WAIT_READY;
 }
 static void ses_packet(unsigned bytes){
@@ -224,9 +241,55 @@ static void ses_packet(unsigned bytes){
  }
  w16(rx+IWL_RX_STATUS,integrated.rx_pages);
 }
+static uint8_t *cal_page(void){
+ assert(integrated.rx_pages<f.mmio[RX_POST/4]);
+ return rx+(size_t)(++integrated.rx_pages)*4096;
+}
+static void cal_closed(void){w16(rx+IWL_RX_STATUS,integrated.rx_pages);}
+static void cal_ack(uint8_t*p,unsigned opcode,unsigned seq){
+ w32(p,4);p[4]=(uint8_t)opcode;w16(p+6,seq);w32(p+64,0x55550000);
+}
+static void cal_note(unsigned type,unsigned group){
+ uint8_t*p=cal_page();
+ const unsigned bytes=type==5?6:2;
+ w32(p,8+bytes);p[4]=0x6b;w16(p+6,0x8000);
+ w16(p+8,type);w16(p+10,bytes);w16(p+12,group);w32(p+64,0x55550000);
+ cal_closed();
+}
+static int cal_rx(void){
+ if(f.kicks==8&&integrated.ticks==2){
+  uint8_t*p=cal_page();
+  cal_ack(p,0x88,6); /* A stale NVM reply in the same DMA page is ignored. */
+  cal_ack(p+64,integrated.scenario==SESSION_CAL_BAD_ACK?0x6a:0x98,7);
+  f.prph[0x68/4]=8;cal_closed();
+ }
+ if(f.kicks==9){
+  const int early=integrated.scenario==SESSION_CAL_COMPLETE_BEFORE_ACK;
+  if(!early&&integrated.ticks==2){
+   cal_ack(cal_page(),0x6a,8);f.prph[0x68/4]=9;cal_closed();
+  }
+  if(integrated.scenario==SESSION_CAL_TIMEOUT)return 1;
+  if(integrated.ticks<3)return 1;
+  const unsigned n=integrated.notes++;
+  if(integrated.scenario==SESSION_CAL_MISSING_RECORD&&n==2){
+   uint8_t*p=cal_page();w32(p,4);p[4]=4;w16(p+6,0x8000);w32(p+64,0x55550000);cal_closed();return 1;
+  }
+  if(n==0)cal_note(1,0x1234);
+  else if(n==1)cal_note(2,0x4321);
+  else if(n<4)cal_note(4,3-n);
+  else if(n<20)cal_note(5,19-n);
+  else if(n==20){
+   uint8_t*p=cal_page();w32(p,4);p[4]=4;w16(p+6,0x8000);w32(p+64,0x55550000);
+   if(early){cal_ack(p+64,0x6a,8);f.prph[0x68/4]=9;}
+   cal_closed();
+  }
+ }
+ return 1;
+}
 static int ses_sync(void*ctx,unsigned us){
  assert(ctx==&f&&us==IWL_FW_ALIVE_STEP&&integrated.waits&&!f.held);
  integrated.ticks++;
+ if(f.kicks>7)return cal_rx();
  if(!f.kicks){
   if(integrated.ticks==2&&integrated.scenario!=SESSION_WAIT_ALIVE)ses_packet(0);
  }else if(f.kicks>integrated.answered&&integrated.ticks==2&&
@@ -240,7 +303,7 @@ static int ses_sync(void*ctx,unsigned us){
 static int ses_stop(void*ctx){
  assert(ctx==&f&&integrated.started&&!integrated.stopped++&&!f.held&&!f.contained);
  assert(!f.mmio[TX7/4]);
- return integrated.scenario!=SESSION_STOP_FAILED;
+ return integrated.scenario!=SESSION_STOP_FAILED&&integrated.scenario!=SESSION_CAL_STOP_FAILED;
 }
 static void run_session(unsigned scenario,enum iwl_init_session_result expected){
  const struct iwl8265_boot_ops boot={
@@ -250,9 +313,10 @@ static void run_session(unsigned scenario,enum iwl_init_session_result expected)
  };
  const struct iwl8265_init_memory memory={&f,ses_prepare,ses_expose,ses_release};
  const struct iwl8265_init_ops ops={.boot=&boot,.bar=&bar,.sram_start=SCD-0x1000,
-  .sram_end=SCD+0x1000,.epoch=EPOCH};
+  .sram_end=SCD+0x1000,.epoch=EPOCH,.cal_adapter=scenario>=SESSION_CAL_OK?0x095a:0};
  struct iwl8265_scan_board result={.rx20=99,.nvm_version=88};
  memset(&f,0,sizeof f);f.good=1;f.prph[0]=SCD;
+ f.allow_cal=scenario>=SESSION_CAL_OK;
  f.uncertain=scenario==SESSION_DOORBELL_UNKNOWN;
  f.fail_scd=scenario==SESSION_SCD_UNCERTAIN;
  if(scenario==SESSION_SCD_MISMATCH)f.prph[0]=SCD+4;
@@ -262,7 +326,7 @@ static void run_session(unsigned scenario,enum iwl_init_session_result expected)
  integrated.scenario=scenario;
  const enum iwl_init_session_result got=iwl8265_init_session_run(&session,&memory,&ops,firmware,sizeof firmware,&result);
  assert(got==expected);
- if(expected==IWL_INIT_BOARD_READY)
+ if(expected==IWL_INIT_BOARD_READY||expected==IWL_INIT_CALIBRATED)
   assert(result.nvm_version==0xe39&&result.rx20==1&&result.bands==3&&result.lar&&result.tx_ant==3&&result.rx_ant==3);
  else assert(!result.rx20&&!result.nvm_version&&!result.bands&&!result.lar&&!result.tx_ant&&!result.rx_ant);
  if(expected==IWL_INIT_DMA_UNAVAILABLE)assert(!integrated.exposed&&!f.writes&&!integrated.started);
@@ -271,13 +335,19 @@ static void run_session(unsigned scenario,enum iwl_init_session_result expected)
   assert(integrated.exposed);
   if(scenario==SESSION_RELEASE_FAILED)assert(integrated.stopped&&integrated.released);
   else assert(!integrated.released);
-  if(scenario!=SESSION_STOP_FAILED&&scenario!=SESSION_RELEASE_FAILED)assert(f.contained==1&&!integrated.stopped);
+  if(scenario!=SESSION_STOP_FAILED&&scenario!=SESSION_RELEASE_FAILED&&scenario!=SESSION_CAL_STOP_FAILED)
+   assert(f.contained==1&&!integrated.stopped);
  }else assert(integrated.released&&!integrated.exposed&&!f.contained);
  if(scenario==SESSION_GOOD)assert(f.kicks==7&&integrated.answered==7&&f.read_scd_count>1&&integrated.stopped);
  if(scenario==SESSION_WAIT_ALIVE)assert(!f.read_scd_count&&!f.kicks);
  if(scenario==SESSION_DROP_REPLY)assert(f.kicks==3&&integrated.answered==2);
  if(scenario==SESSION_LATE_REPLY)assert(f.kicks==7&&integrated.answered==7);
  if(scenario==SESSION_DOORBELL_UNKNOWN)assert(f.kicks==1&&!integrated.answered);
+ if(expected==IWL_INIT_CALIBRATED){
+  assert(f.kicks==9&&f.rx_post_changes>=3&&integrated.notes==21&&integrated.stopped);
+  assert(session.calibration.phase==IWL_CAL_SEALED&&session.calibration.epoch==EPOCH&&
+         session.calibration.adapter==0x095a&&session.calibration.papd==2&&session.calibration.txp==16);
+ }else assert(session.calibration.phase==IWL_CAL_FAILED&&!session.calibration.used);
  for(size_t i=0;i<sizeof session.nvm;i++)assert(!session.nvm[i]);
  assert(iwl8265_init_session_run(&session,&memory,&ops,firmware,sizeof firmware,&result)==IWL_INIT_REJECTED);
 }
@@ -296,6 +366,13 @@ static void sessions(void){
  run_session(SESSION_STUCK_QUEUE,IWL_INIT_QUARANTINED);
  run_session(SESSION_STOP_FAILED,IWL_INIT_QUARANTINED);
  run_session(SESSION_RELEASE_FAILED,IWL_INIT_QUARANTINED);
+ run_session(SESSION_CAL_OK,IWL_INIT_CALIBRATED);
+ run_session(SESSION_CAL_COMPLETE_BEFORE_ACK,IWL_INIT_CALIBRATED);
+ run_session(SESSION_CAL_BAD_ACK,IWL_INIT_QUARANTINED);
+ run_session(SESSION_CAL_MISSING_RECORD,IWL_INIT_QUARANTINED);
+ run_session(SESSION_CAL_TIMEOUT,IWL_INIT_CAL_TIMEOUT);
+ run_session(SESSION_CAL_STOP_FAILED,IWL_INIT_QUARANTINED);
+ puts("PASS: two guarded INIT calibration commands, 20 notices, async refill, both completion orders and four failure paths");
  puts("PASS: authentic INIT upload to validated board data on one owned queue; 13 fault paths and complete teardown");
 }
 int main(int argc,char**argv){

@@ -119,18 +119,34 @@ int iwl8265_cmd_hw_open(struct iwl8265_cmd_hw*q,const struct iwl8265_cmd_hw_io*i
     !active(q)||!release(q))return refuse(q);
  q->phase=IWL_CMD_HW_ACTIVE;return 1;
 }
+static int refill_held(struct iwl8265_cmd_hw*q){
+ if(q->rx->next>q->rx->posted)return 0;
+ if(q->rx->posted-q->rx->next<=IWL_RX_POST&&q->rx->posted<IWL_INIT_RX_PAGES){
+  uint32_t index=0;
+  if(!iwl8265_init_rx_stage(q->rx)||q->io->sync(q->io->ctx,IWL_CMD_TO_DEVICE)!=1||
+     !iwl8265_init_rx_publish(q->rx,&index)||
+     !owns(q)||!commit(q,IWL_CMD_MMIO,RX_PTR,index))return 0;
+ }
+ return q->rx->next<q->rx->posted;
+}
+#ifdef VORAMNIA_8265_CAL_LAB
+int iwl8265_cmd_hw_refill_cal(struct iwl8265_cmd_hw*q){
+ if(!q||q->phase!=IWL_CMD_HW_ACTIVE||!q->cmd->cal)return 0;
+ if(q->cmd->state==IWL_CMD_DONE)return 1;
+ if(q->cmd->state!=IWL_CMD_PENDING&&q->cmd->state!=IWL_CMD_CAL_WAIT)return 0;
+ if(q->rx->next<=q->rx->posted&&q->rx->posted-q->rx->next>IWL_RX_POST)return 1;
+ if(!hold(q)||!active(q)||!is(q,IWL_CMD_PRPH,SCD_WR0,255,q->cmd->producer)||
+    !refill_held(q)||!release(q))return refuse(q);
+ return 1;
+}
+#endif
 int iwl8265_cmd_hw_issue(struct iwl8265_cmd_hw*q){
  if(!q||q->phase!=IWL_CMD_HW_ACTIVE||q->cmd->state!=IWL_CMD_IDLE)return 0;
  if(!hold(q)||!active(q))return refuse(q);
  if(q->rx->next>q->rx->posted||
     !is(q,IWL_CMD_PRPH,SCD_RD0,255,q->cmd->producer)||
     !is(q,IWL_CMD_PRPH,SCD_WR0,255,q->cmd->producer))return refuse(q);
- if(q->rx->posted-q->rx->next<=IWL_RX_POST&&q->rx->posted<IWL_INIT_RX_PAGES){
-  uint32_t index=0;
-  if(!iwl8265_init_rx_stage(q->rx)||q->io->sync(q->io->ctx,IWL_CMD_TO_DEVICE)!=1||
-     !iwl8265_init_rx_publish(q->rx,&index)||
-     !owns(q)||!commit(q,IWL_CMD_MMIO,RX_PTR,index))return refuse(q);
- }
+ if(!refill_held(q))return refuse(q);
  uint32_t kick=0;
  if(q->rx->posted<=q->rx->next||!iwl8265_command_stage(q->cmd)||
     q->io->sync(q->io->ctx,IWL_CMD_TO_DEVICE)!=1||

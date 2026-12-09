@@ -169,6 +169,11 @@ static const char*init_label(const struct native_init_report*s){
  case IWL_BOOT_COMMAND_FAILED:return "8265 COMMAND QUEUE STOPPED";
  case IWL_BOOT_COMMAND_TIMEOUT:return "8265 BOARD READ TIMED OUT";
  case IWL_BOOT_BAD_BOARD:return "8265 BOARD DATA NOT USABLE";
+#ifdef VORAMNIA_8265_CAL_LAB
+ case IWL_BOOT_CALIBRATED:return "8265 INIT CALIBRATION VERIFIED";
+ case IWL_BOOT_CAL_FAILED:return "8265 CALIBRATION STOPPED";
+ case IWL_BOOT_CAL_TIMEOUT:return "8265 CALIBRATION TIMED OUT";
+#endif
 #endif
  case IWL_BOOT_QUARANTINED:return "SHUTDOWN UNCERTAIN";
  case IWL_BOOT_REJECTED:return "FIRMWARE FILE DID NOT VERIFY";
@@ -187,7 +192,9 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  const int x=(cx1-680)/2,y=(cy1-414)/2;
  rect(0,0,cx1,cy1,0x0a1422);rect(x,y,680,414,0x64a4bf);
  rect(x+1,y+1,678,412,0x142239);rect(x+1,y+1,678,44,0x19506a);
-#ifdef VORAMNIA_8265_COMMAND_LAB
+#ifdef VORAMNIA_8265_CAL_LAB
+ text(x+22,y+15,"VORAMNIA WIFI LAB 32",2,0xffffff);
+#elif defined(VORAMNIA_8265_COMMAND_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 31",2,0xffffff);
 #else
  text(x+22,y+15,"VORAMNIA WIFI LAB 22",2,0xffffff);

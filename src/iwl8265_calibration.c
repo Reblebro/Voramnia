@@ -5,7 +5,10 @@ static unsigned le16(const uint8_t*p){return p[0]|((unsigned)p[1]<<8);}
 static void w16(uint8_t*p,unsigned v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
 static void w32(uint8_t*p,uint32_t v){w16(p,v);w16(p+2,v>>16);}
 void iwl8265_cal_discard(struct iwl8265_calibration*c){
- if(c)*c=(struct iwl8265_calibration){0};
+ if(c){
+  volatile uint8_t*p=(volatile uint8_t*)c;
+  for(size_t i=0;i<sizeof(*c);i++)p[i]=0;
+ }
 }
 int iwl8265_cal_init(struct iwl8265_calibration*c,const struct iwl8265_fw_profile*f,
  const struct iwl8265_scan_board*b,uint64_t adapter,uint64_t epoch,unsigned flags){
@@ -118,6 +121,7 @@ int iwl8265_cal_note(struct iwl8265_calibration*c,uint64_t epoch,unsigned opcode
 failed:
  iwl8265_cal_discard(c);return -1;
 }
+#ifndef VORAMNIA_8265_CAL_INIT_ONLY
 int iwl8265_cal_runtime(struct iwl8265_calibration*c,const struct iwl8265_pager*p,
  uint64_t adapter,uint64_t epoch,unsigned flags){
  if(!c||c->phase!=IWL_CAL_SEALED||c->pending||adapter!=c->adapter||epoch<=c->epoch||
@@ -136,3 +140,5 @@ int iwl8265_cal_scan(const struct iwl8265_calibration*c,uint64_t adapter,uint64_
  }
  return iwl8265_scan_build(f,b,flags|IWL_SCAN_CALIBRATED,firmware,platform,uid,mac,out);
 }
+
+#endif

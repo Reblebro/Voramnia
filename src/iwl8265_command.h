@@ -1,13 +1,16 @@
 #ifndef VORAMNIA_IWL8265_COMMAND_H
 #define VORAMNIA_IWL8265_COMMAND_H
 #include "iwl8265_nvm.h"
+#ifdef VORAMNIA_8265_CAL_LAB
+#include "iwl8265_calibration.h"
+#endif
 
 enum {
  IWL_CMD_SLOTS=256, IWL_CMD_TFD_BYTES=128, IWL_CMD_RING_BYTES=IWL_CMD_SLOTS*IWL_CMD_TFD_BYTES,
  IWL_CMD_LIMIT=64, IWL_CMD_STRIDE=64, IWL_CMD_ARENA_BYTES=IWL_CMD_RING_BYTES+IWL_CMD_LIMIT*IWL_CMD_STRIDE,
  IWL_CMD_SCD_END=0x820
 };
-enum iwl_cmd_state { IWL_CMD_FAILED, IWL_CMD_IDLE, IWL_CMD_STAGED, IWL_CMD_PENDING, IWL_CMD_DONE };
+enum iwl_cmd_state { IWL_CMD_FAILED, IWL_CMD_IDLE, IWL_CMD_STAGED, IWL_CMD_PENDING, IWL_CMD_DONE, IWL_CMD_CAL_WAIT };
 struct iwl8265_command {
  struct iwl_nvm_reader nvm;
  uint8_t *arena;
@@ -15,6 +18,11 @@ struct iwl8265_command {
  uint32_t scheduler_sram, ring_base_units;
  unsigned producer;
  enum iwl_cmd_state state;
+#ifdef VORAMNIA_8265_CAL_LAB
+ struct iwl8265_calibration *cal;
+ uint32_t cal_ticket;
+ uint8_t cal_op,cal_len,cal_payload[12];
+#endif
 };
 /* INIT only, host model. arena is a fresh unexposed 4K-aligned coherent
  * TX window, disjoint from the private result buffer and all other DMA.
@@ -23,7 +31,12 @@ struct iwl8265_command {
  * No MMIO, RF, descriptor reuse, or reclamation is performed here. */
 int iwl8265_command_begin(struct iwl8265_command*,unsigned,const struct iwl8265_fw_profile*,
  const void*,size_t,uint32_t,uint32_t,uint32_t,void*,size_t,uint64_t,void*,size_t);
-/* Stage exactly one whitelisted cached NVM read. */
+#ifdef VORAMNIA_8265_CAL_LAB
+/* One-way transition on the still-live INIT queue after NVM completes.
+ * Subsequent commands are only INIT antenna and PHY calibration. */
+int iwl8265_command_calibrate(struct iwl8265_command*,struct iwl8265_calibration*);
+#endif
+/* Stage one whitelisted request; never accept caller-supplied wire bytes. */
 int iwl8265_command_stage(struct iwl8265_command*);
 /* Hand the exact next pointer to the transport only after output sync.
  * Caller must not feed replies unless it actually rang the doorbell.

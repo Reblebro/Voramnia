@@ -34,8 +34,12 @@ struct iwl8265_cmd_hw {
  * already agree on their generation. No automatic hardware start. */
 int iwl8265_cmd_hw_open(struct iwl8265_cmd_hw*,const struct iwl8265_cmd_hw_io*,
  struct iwl8265_init_rx*,uint64_t epoch,void*bc,size_t bc_size,uint64_t bc_bus);
-/* Publish one exact read-only NVM request; no arbitrary host command. */
+/* Publish one whitelisted INIT request, never an arbitrary host command. */
 int iwl8265_cmd_hw_issue(struct iwl8265_cmd_hw*);
+#ifdef VORAMNIA_8265_CAL_LAB
+/* Keep RX ahead of asynchronous calibration without issuing another TX. */
+int iwl8265_cmd_hw_refill_cal(struct iwl8265_cmd_hw*);
+#endif
 enum iwl_nvm_result iwl8265_cmd_hw_poll(struct iwl8265_cmd_hw*);
 /* Close or abort after bounded timeout. QUIET means only our command
  * TX channel stopped. The caller must still verify full TX/RX, clocks

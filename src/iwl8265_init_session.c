@@ -40,6 +40,36 @@ static int observe_scd(void*ctx,uint32_t*out){
  if(answer!=1||(s->ops->sram_allowed&&!s->ops->sram_allowed(s->observed)))return 0;
  *out=s->observed;return 1;
 }
+#ifdef VORAMNIA_8265_CAL_LAB
+static enum iwl_init_session_result calibrate(struct iwl8265_init_session*s,
+ const struct iwl8265_init_ops*o,const struct iwl8265_fw_profile*f,
+ const struct iwl8265_scan_board*board,struct iwl8265_cmd_hw*hw,unsigned *budget){
+ const struct iwl8265_boot_ops*b=o->boot;
+ if(!iwl8265_cal_init(&s->calibration,f,board,o->cal_adapter,o->epoch,IWL_CAL_INIT_OK)||
+    !iwl8265_command_calibrate(hw->cmd,&s->calibration))return IWL_INIT_CAL_FAILED;
+ for(unsigned step=0;step<2;step++){
+  const unsigned duration=step?IWL_INIT_CAL_US:IWL_INIT_REPLY_US;
+  if(!*budget)return IWL_INIT_CAL_TIMEOUT;
+  if(b->wait.begin(b->ctx,duration)!=1||b->wait.poll(b->ctx,1)!=IWL_WAIT_READY||
+     !iwl8265_cmd_hw_issue(hw))return IWL_INIT_CAL_FAILED;
+  for(unsigned t=0;t<duration/IWL_FW_ALIVE_STEP&&*budget;t++){
+   --*budget;
+   if(b->sync_rx(b->ctx,IWL_FW_ALIVE_STEP)!=1)return IWL_INIT_CAL_FAILED;
+   const enum iwl_wait_state before=b->wait.poll(b->ctx,1);
+   if(before!=IWL_WAIT_READY)return before==IWL_WAIT_TIMEOUT?IWL_INIT_CAL_TIMEOUT:IWL_INIT_CAL_FAILED;
+   if(iwl8265_cmd_hw_poll(hw)==IWL_NVM_ERROR)return IWL_INIT_CAL_FAILED;
+   const enum iwl_wait_state after=b->wait.poll(b->ctx,1);
+   if(after!=IWL_WAIT_READY)return after==IWL_WAIT_TIMEOUT?IWL_INIT_CAL_TIMEOUT:IWL_INIT_CAL_FAILED;
+   if(step&&hw->cmd->state==IWL_CMD_DONE&&s->calibration.phase==IWL_CAL_SEALED)
+    return IWL_INIT_CALIBRATED;
+   if(!step&&hw->cmd->state==IWL_CMD_IDLE&&s->calibration.phase==IWL_CAL_INIT_PHY)break;
+   if(!iwl8265_cmd_hw_refill_cal(hw))return IWL_INIT_CAL_FAILED;
+  }
+  if(step||s->calibration.phase!=IWL_CAL_INIT_PHY)return IWL_INIT_CAL_TIMEOUT;
+ }
+ return IWL_INIT_CAL_FAILED;
+}
+#endif
 enum iwl_init_session_result iwl8265_init_session_run(struct iwl8265_init_session*s,
  const struct iwl8265_init_memory*m,const struct iwl8265_init_ops*o,
  const void*fw,size_t n,struct iwl8265_scan_board*out){
@@ -73,6 +103,9 @@ enum iwl_init_session_result iwl8265_init_session_run(struct iwl8265_init_sessio
  uint32_t index=0;
  s->consumed=1;
  scrub(s);
+#ifdef VORAMNIA_8265_CAL_LAB
+ iwl8265_cal_discard(&s->calibration);
+#endif
  if(m->prepare(m->ctx,&w)!=1||!windows_ok(&w,s,fw,n,out)||
     !iwl8265_init_rx_prepare(&rx,w.rx.host,w.rx.bytes,w.rx.bus)||
     !iwl8265_init_rx_stage(&rx)||!iwl8265_init_rx_publish(&rx,&index)||
@@ -128,6 +161,10 @@ enum iwl_init_session_result iwl8265_init_session_run(struct iwl8265_init_sessio
   if(reply==IWL_NVM_IGNORE){result=IWL_INIT_REPLY_TIMEOUT;goto stop;}
   if(reply==IWL_NVM_COMPLETE){
    result=iwl8265_scan_board_read(&command.nvm,&board)?IWL_INIT_BOARD_READY:IWL_INIT_INVALID_BOARD;
+#ifdef VORAMNIA_8265_CAL_LAB
+   if(result==IWL_INIT_BOARD_READY&&o->cal_adapter)
+    result=calibrate(s,o,&profile,&board,&hw,&budget);
+#endif
    break;
   }
  }
@@ -135,14 +172,19 @@ stop:
  if(source.uncertain){
   (void)bar->contain(bar->ctx,o->epoch);
   scrub(s);
+#ifdef VORAMNIA_8265_CAL_LAB
+  iwl8265_cal_discard(&s->calibration);
+#endif
   return IWL_INIT_QUARANTINED;
  }
  if(hw.phase==IWL_CMD_HW_ACTIVE&&!iwl8265_cmd_hw_close(&hw))result=IWL_INIT_COMMAND_FAILED;
  scrub(s);
  /* No further BAR operations after a possibly delivered or untrusted
   * register write. The owner must retain all pages until reset. */
- if(hw.contained)return IWL_INIT_QUARANTINED;
- if(b->stop(b->ctx)!=1||m->release(m->ctx,1)!=1)return IWL_INIT_QUARANTINED;
- if(result==IWL_INIT_BOARD_READY)*out=board;
+ if(hw.contained||b->stop(b->ctx)!=1||m->release(m->ctx,1)!=1)result=IWL_INIT_QUARANTINED;
+#ifdef VORAMNIA_8265_CAL_LAB
+ if(result!=IWL_INIT_CALIBRATED)iwl8265_cal_discard(&s->calibration);
+#endif
+ if(result==IWL_INIT_BOARD_READY||result==IWL_INIT_CALIBRATED)*out=board;
  return result;
 }

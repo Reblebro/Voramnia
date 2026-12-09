@@ -366,3 +366,38 @@ and host allocation fixtures cover the active code paths, not a physical
 8265. This unsigned internal build is not an owner USB update. Actual
 INIT calibration, normal firmware operation and the first passive scan
 are still required before a meaningful network test.
+
+## Lab 32: run INIT radio calibration on the same native command ring
+
+The new `NATIVE_8265_CAL_LAB=1` mode requires the guarded command
+lab. After the authenticated INIT image replies and cached board reads
+succeed, the driver derives the allowable antenna chains from the
+board and the firmware. It can then issue only the INIT antenna and
+PHY configuration commands. The original implementation follows the
+[API-36 command families](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/commands.h)
+and the [PHY payload ABI](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/phy.h);
+neither Linux nor BSD driver code is built or embedded.
+
+The same descriptor queue accepts only an exact, empty command ACK
+with the expected opcode, group and sequence. Calibration records
+are unsolicited, and cannot retire a pending command. The receive
+ring posts fresh pages while the PHY command is still pending or the
+firmware is delivering calibration records, without ringing a second
+TX doorbell. Either ordering of the PHY ACK and INIT completion is
+allowed. Both are required, together with a complete calibration
+record set and confirmed full DMA shutdown, before retaining records
+in private RAM. Wrong ACKs, bad records, uncertain ownership and
+shutdown failures discard the calibration. The measured six-second
+command lease still applies; the PHY command and its asynchronous
+records have a two-second window inside it. No retry can reuse an
+ambiguous TX slot or RX page.
+
+The register fixture uses the genuine pinned INIT image and modeled
+board/firmware replies. It checks both completion orders, more
+notifications than the first receive batches can hold, a stale ACK,
+malformed progress and timeout, and refusal to keep results after
+unverified full stop. The ordinary USB image remains unaffected. On
+real hardware this is still an unsigned internal lab, not a Wi-Fi
+release: a new runtime firmware epoch must replay the retained
+records, then pass the regulatory and scan gates before the network
+picker can see an access point.

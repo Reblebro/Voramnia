@@ -251,7 +251,11 @@ static int wait_begin(void*ctx,unsigned us){
  struct trial*t=ctx;
  if(t->emergency)return 0;
 #ifdef VORAMNIA_8265_COMMAND_LAB
- if(us==IWL_INIT_REPLY_US){
+ if(us==IWL_INIT_REPLY_US
+#ifdef VORAMNIA_8265_CAL_LAB
+    ||(us==IWL_INIT_CAL_US&&t->command_clock)
+#endif
+   ){
   if(!t->command_clock){
    if(t->link.stage!=IWL_LINK_WAIT_REPLY||
       native_wifi_deadline_poll(&t->timer,&t->total)!=1||
@@ -484,6 +488,9 @@ static enum iwl8265_boot_result command_result(enum iwl_init_session_result r){
  case IWL_INIT_REPLY_TIMEOUT:return IWL_BOOT_COMMAND_TIMEOUT;
  case IWL_INIT_INVALID_BOARD:return IWL_BOOT_BAD_BOARD;
  case IWL_INIT_BOARD_READY:return IWL_BOOT_BOARD_READY;
+ case IWL_INIT_CALIBRATED:return IWL_BOOT_CALIBRATED;
+ case IWL_INIT_CAL_FAILED:return IWL_BOOT_CAL_FAILED;
+ case IWL_INIT_CAL_TIMEOUT:return IWL_BOOT_CAL_TIMEOUT;
  default:return IWL_BOOT_QUARANTINED;
  }
 }
@@ -528,7 +535,13 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 #ifdef VORAMNIA_8265_COMMAND_LAB
  const struct iwl8265_cmd_bar cb={&t,cmd_guard,cmd_hold,cmd_leave,cmd_read32,cmd_write32,cmd_sync,delay,cmd_contain};
  const struct iwl8265_init_ops init_ops={.boot=&ops,.bar=&cb,.sram_start=IWL_DEVICE_SMEM,
-  .sram_end=IWL_DEVICE_DCCM_END,.epoch=CMD_EPOCH,.sram_allowed=iwl_native_cmd_scheduler};
+  .sram_end=IWL_DEVICE_DCCM_END,.epoch=CMD_EPOCH,.sram_allowed=iwl_native_cmd_scheduler
+#ifdef VORAMNIA_8265_CAL_LAB
+  ,.cal_adapter=(uint64_t)IWL8265_PCI_ID<<32|(uint64_t)t.seed->bus<<16|
+                (uint64_t)t.seed->slot<<8|t.seed->function
+#endif
+ };
+
  struct iwl8265_scan_board board;
  out->result=command_result(iwl8265_native_init_once(&t.dma,&init_session,&init_ops,
                     b->wlan_firmware,IWL8265_FIRMWARE_BYTES,&board));
@@ -542,7 +555,9 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 }
 
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
-#ifdef VORAMNIA_8265_COMMAND_LAB
+#ifdef VORAMNIA_8265_CAL_LAB
+ #define TRIAL_REVISION "32"
+#elif defined(VORAMNIA_8265_COMMAND_LAB)
  #define TRIAL_REVISION "31"
 #else
  #define TRIAL_REVISION "25"
