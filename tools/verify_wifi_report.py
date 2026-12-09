@@ -28,6 +28,12 @@ INIT_FAULT_PATTERN = re.compile(INIT_TRACE_PATTERN.pattern.replace("INIT2 T=15",
                                 + r" E=([0-9A-F]{2})")
 INIT_HOST_PATTERN = re.compile(INIT_FAULT_PATTERN.pattern.replace("INIT3 T=16", "INIT4 T=17")
                                + r" H=([0-9A-F]{2})")
+INIT_PHASE_PATTERN = re.compile(INIT_HOST_PATTERN.pattern.replace("INIT4 T=17", "INIT5 T=18")
+                                + r" J=([0-9A-F]{8})")
+AER_CLASSES = ("LINK OR REPLAY", "COMPLETION TIMEOUT", "COMPLETER ABORT", "BAD PACKET",
+               "REQUEST REJECTED", "INTERNAL ERROR", "OTHER")
+SUMMARY_CLASSES = ("PCIE CORRECTABLE", "PCIE NONFATAL", "PCIE FATAL", "PCIE UNSUPPORTED REQUEST",
+                   "LEGACY PCI ERROR")
 HOST_FAULTS = ("ENDPOINT STATUS SAMPLED", "PCI PARITY", "PCI ABORT", "PCI SYSTEM ERROR",
                "PCIE CORRECTABLE", "PCIE NONFATAL", "PCIE FATAL", "PCIE UNSUPPORTED REQUEST")
 FAULTS = ("DMA HARDWARE ERROR", "MICROCODE ERROR", "THERMAL RADIO STOP", "FLOW HANDLER ERROR",
@@ -54,11 +60,14 @@ def decode(path):
         code = zxingcpp.read_barcode(frame, formats=zxingcpp.BarcodeFormat.QRCode)
     if not code:
         raise ValueError("No supported offline Wi-Fi report in the image")
-    host_trace = INIT_HOST_PATTERN.fullmatch(code.text)
+    phase_trace = INIT_PHASE_PATTERN.fullmatch(code.text)
+    host_trace = phase_trace or INIT_HOST_PATTERN.fullmatch(code.text)
     fault_trace = host_trace or INIT_FAULT_PATTERN.fullmatch(code.text)
     trace = fault_trace or INIT_TRACE_PATTERN.fullmatch(code.text)
     if match := trace or INIT_PATTERN.fullmatch(code.text):
         group = match.groups()
+        phase_hex = group[-1] if phase_trace else None
+        group = group[:-1] if phase_trace else group
         host = int(group[-1], 16) if host_trace else 0
         group = group[:-1] if host_trace else group
         fault = int(group[-1], 16) if fault_trace else 0
@@ -70,7 +79,7 @@ def decode(path):
                 or (chunks and stage not in (12, 13))
                 or (result in (6, 7, 8, 9, 10) and (stage, chunks) != (13, 11))):
             raise ValueError("Inconsistent Trial 14 INIT report")
-        info = {"trial": 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
+        info = {"trial": 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
                 "stage": INIT_STAGES[stage], "result": INIT_RESULTS[result],
                 "timer": TIMER[timer], "chunks": chunks, "raw_report": code.text}
         if trace:
@@ -94,6 +103,23 @@ def decode(path):
             info["endpoint_status_sampled"] = bool(host & 1)
             info["fresh_endpoint_faults"] = [
                 label for i, label in enumerate(HOST_FAULTS[1:], start=1) if host & (1 << i)]
+        if phase_hex is not None:
+            observations = bytes.fromhex(phase_hex)
+            labels = ("adapter_setup", "adapter_transfer", "upstream_setup", "upstream_transfer")
+            for index, (label, obs) in enumerate(zip(labels, observations)):
+                if obs and (result not in (4, 5, 6, 7, 8, 9, 10, 11) or
+                            (index % 2 and stage not in (12, 13))):
+                    raise ValueError("Inconsistent Lab 18 phase detail")
+                if not obs:
+                    info[label] = None
+                elif obs & 128:
+                    info[label] = {"source": "AER", "new": [
+                        name for n, name in enumerate(AER_CLASSES) if obs & (1 << n)]}
+                elif index < 2 and 64 <= obs <= 95:
+                    info[label] = {"source": "ENDPOINT STATUS", "new": [
+                        name for n, name in enumerate(SUMMARY_CLASSES) if obs & (1 << n)]}
+                else:
+                    raise ValueError("Invalid Lab 18 phase observation")
         return info
     if match := DMA_PATTERN.fullmatch(code.text):
         pci, dma, units, bar = map(int, match.groups())

@@ -30,4 +30,8 @@ struct pcie_aer_capture {
 };
 enum { PCIE_DMA_SETUP_INTERVAL, PCIE_TRANSFER_INTERVAL };
 struct pcie_aer_delta pcie_aer_interval(const struct pcie_aer_capture *,unsigned);
+/* Paired legacy endpoint status byte: bit 0 valid, bits 5/6 severe.
+ * No observation by itself grants extraneous DMA or overrides guards. */
+unsigned pcie_aer_fallback(unsigned extended,unsigned paired);
+int pcie_prep_can_submit(unsigned paired);
 #endif

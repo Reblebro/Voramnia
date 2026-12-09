@@ -11,6 +11,7 @@
 struct vm { uint64_t (*pool)[512]; size_t capacity, used; };
 int vm_init(struct vm*,uint64_t (*)[512],size_t);
 int vm_map(struct vm*,uint64_t,uint64_t,uint64_t);
+int vm_map_ro_uc_page(struct vm*,uint64_t);
 int vm_lookup(const struct vm*,uint64_t,uint64_t*,uint64_t*);
 int vm_firmware_ram(struct vm*,const void*,size_t,size_t);
 int vm_wb_identity(const struct vm*,uint64_t,uint64_t);

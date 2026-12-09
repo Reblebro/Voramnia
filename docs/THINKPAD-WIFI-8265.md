@@ -575,3 +575,34 @@ requires no sudo or network, and emits no MAC address, SSID, interface name
 or machine identifier. Its counts are a Linux baseline and cannot recover
 what happened in an earlier Voramnia boot. This checkpoint does not change
 the Trial 17 binary, the USB, Pop!_OS, or the ThinkPad.
+
+### Lab 18: read-only, phased fault isolation (not a field release)
+
+The installed Linux reference produced an active 8265 on its rated
+2.5 GT/s x1 link; the adapter and upstream port reported no PCIe errors
+since Linux boot. This supports focusing on the Voramnia startup
+difference. It does not identify which transaction failed in Trial 17.
+
+Lab 18 uses firmware MCFG plus the UEFI memory map to look up at most two
+4 KiB configuration pages. It checks the exact PCIe adapter and uniquely
+attributed direct upstream port against the first 256 bytes of legacy
+configuration. Absent, ambiguous, overlapping, writable, firmware
+runtime, and non-MMIO/reserved ranges are not mapped. The tables are
+uncached/read-only and the native observer requires supervisor write
+protection; it does not write AER status. See
+[Linux’s x86 ECAM address calculation](https://github.com/torvalds/linux/blob/v6.12/arch/x86/pci/mmconfig-shared.c#L64-L88).
+Missing AER is explicitly unavailable, not “zero errors.”
+
+The lab separates (1) the interval from before bus mastering through
+Keep Warm and RX setup and (2) a firmware transfer interval, for each
+port. An adapter nonfatal/fatal status newly latched in interval 1 stops
+the trial before it ever submits the first firmware request. Shutdown and
+the previous DMA safeguards are unchanged. A missing observation cannot
+authorize unsafe access; it only omits the new diagnostic.
+
+An offline report ends with `J=aaaaaaaa`, four hex bytes: adapter setup,
+adapter transfer, upstream setup, upstream transfer. The transfer interval
+is the first attempt, or the attempt that later failed. 00 is unknown.
+High bit 80 means a valid AER comparison and its seven known fault classes;
+40–5F without bit 80 is paired adapter Device Status only. No unique
+identifiers or raw packet headers are printed in this output.

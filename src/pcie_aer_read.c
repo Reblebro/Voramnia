@@ -65,3 +65,13 @@ struct pcie_aer_delta pcie_aer_interval(const struct pcie_aer_capture *samples,u
     (samples->present&(3u<<interval))!=(3u<<interval))return (struct pcie_aer_delta){0};
  return pcie_aer_difference(samples->phase+interval,samples->phase+interval+1);
 }
+
+/* Prefer detailed AER unless it had no new latches but the paired endpoint
+ * register did. A zero byte means unobserved, not an error-free interval. */
+unsigned pcie_aer_fallback(unsigned ext,unsigned summary){
+ if(!(summary&1u)||(ext&&((ext&127u)||summary==1)))return ext;
+ return 0x40u|((summary>>4)&15u)|((summary&14u)?16u:0u);
+}
+int pcie_prep_can_submit(unsigned summary){
+ return !(summary&1u)||!(summary&0x60u);
+}

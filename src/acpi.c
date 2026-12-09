@@ -14,6 +14,10 @@ void acpi_probe(struct acpi_info*i,uint64_t addr,acpi_resolve r,void*c){i->rsdp_
  i->wlan_dmar.valid=i->wlan_dmar.units=i->wlan_dmar.regions=i->wlan_dmar.require_translation=0;
  unsigned dmar_seen=0;
 #endif
+#ifdef VORAMNIA_8265_INIT_TRIAL
+ i->wlan_mcfg.count=0;
+ unsigned mcfg_seen=0;
+#endif
  const unsigned char*p=r(c,addr,20);if(!p||!eq(p,"RSD PTR ",8)||!sum(p,20))return;uint64_t root=u32(p+16);unsigned stride=4;if(p[15]>=2){p=r(c,addr,36);if(!p)return;uint32_t n=u32(p+20);if(n<36||n>4096)return;p=r(c,addr,n);if(!p||!sum(p,n))return;uint64_t x=u64(p+24);if(x){root=x;stride=8;}}i->rsdp_valid=1;uint32_t len;const unsigned char*t=table(r,c,root,stride==8?"XSDT":"RSDT",&len);if(!t||(len-36)%stride)return;for(uint32_t o=36;o<len;o+=stride){uint64_t a=stride==8?u64(t+o):u32(t+o);uint32_t f;const unsigned char*d=table(r,c,a,"FACP",&f);if(d&&f>=111&&d[8]>=2){i->fadt_valid=1;i->legacy_devices=!!(d[109]&1);i->has_8042=!!(d[109]&2);
 #ifdef VORAMNIA_NATIVE_8265_TRIAL
  if(!wifi_fadt_seen++)wifi_pm_fadt(&i->wlan_pm,d,f);
@@ -25,6 +29,13 @@ void acpi_probe(struct acpi_info*i,uint64_t addr,acpi_resolve r,void*c){i->rsdp_
  if(d){
   if(dmar_seen++)i->wlan_dmar.valid=0;
   else dmar_guard_parse(&i->wlan_dmar,d,f);
+ }
+#endif
+#ifdef VORAMNIA_8265_INIT_TRIAL
+ d=table(r,c,a,"MCFG",&f);
+ if(d){
+  if(mcfg_seen++)i->wlan_mcfg.count=0;
+  else pcie_mcfg_parse(&i->wlan_mcfg,d,f);
  }
 #endif
  }}

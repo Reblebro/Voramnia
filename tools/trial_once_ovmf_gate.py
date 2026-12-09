@@ -15,7 +15,7 @@ DESKTOP = b"entering firmware input desktop"
 FIXTURE = b"RECOVERY FIXTURE: TEST ENTERED"
 
 
-def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False, init=False, init_missing=False, init_trace=False):
+def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False, init=False, init_missing=False, init_trace=False, init_phase=False):
     out = out.resolve()
     out.mkdir()
     variables, serial = out/"vars.fd", out/"serial.log"
@@ -83,6 +83,8 @@ def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False, ini
                 if init:
                     marker = (b"VORA-INIT4 T=17 P=01 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00" if init_trace
                               else b"VORA-INIT1 T=14 P=01 D=00 L=00 A=00 R=00 C=00")
+                    if init_phase:
+                        marker = b"VORA-INIT5 T=18 P=01 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=00000000"
                     step(b"8265 firmware missing or hash failed on this USB." if init_missing else
                          b"8265 firmware verified from this USB.", off)
                 state = step(marker, off)
@@ -134,8 +136,11 @@ def main():
     p.add_argument("--init", action="store_true", help="Verify Trial 14 with the exact firmware on USB")
     p.add_argument("--init-missing", action="store_true", help="Expect Trial 14 to refuse missing or changed firmware")
     p.add_argument("--init-trace", action="store_true", help="Expect the Trial 17 host fault details report")
+    p.add_argument("--init-phase", action="store_true", help="Expect Lab 18 phased PCIe fault observations")
     a = p.parse_args()
-    run(a.qemu, a.code, a.vars, a.image, a.out, a.clock, a.native, a.dma, a.init or a.init_missing or a.init_trace, a.init_missing, a.init_trace)
+    run(a.qemu, a.code, a.vars, a.image, a.out, a.clock, a.native, a.dma,
+        a.init or a.init_missing or a.init_trace or a.init_phase, a.init_missing, a.init_trace,
+        a.init_phase)
 
 
 if __name__ == "__main__":

@@ -106,7 +106,7 @@ ifeq ($(DMA_8265_PREFLIGHT),1)
 SOURCES += dmar_native_preflight dmar_guard iwl8265_native_platform
 endif
 ifeq ($(INIT_8265_TRIAL),1)
-SOURCES += native_init_trial uefi_8265_firmware iwl8265_link iwl8265_native_dma iwl8265_fh_transport iwl8265_boot_core iwl8265_fw iwl8265_upload iwl8265_rx iwl8265_legacy_rx
+SOURCES += native_init_trial pcie_ecam pcie_aer_read uefi_8265_firmware iwl8265_link iwl8265_native_dma iwl8265_fh_transport iwl8265_boot_core iwl8265_fw iwl8265_upload iwl8265_rx iwl8265_legacy_rx
 endif
 OBJECTS := $(LAB_OBJECTS) $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
@@ -169,6 +169,8 @@ test: all
 	./build/test_iwl8265_native
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_pcie_aer_read.c src/pcie_aer_read.c -o build/test_pcie_aer_read
 	./build/test_pcie_aer_read
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_8265_INIT_TRIAL -Isrc tests/test_pcie_ecam.c src/pcie_ecam.c src/pcie_aer_read.c src/acpi.c src/vm.c -o build/test_pcie_ecam
+	./build/test_pcie_ecam
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_native_wifi_time.c src/native_wifi_time.c -o build/test_native_wifi_time
 	./build/test_native_wifi_time
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_FIRMWARE_DESKTOP -Isrc tests/test_firmware_composite.c src/graphics.c src/desktop.c src/report_qr.c -o build/test_firmware_composite
