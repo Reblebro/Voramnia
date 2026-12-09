@@ -116,7 +116,7 @@ enum iwl_init_session_result iwl8265_init_session_run(struct iwl8265_init_sessio
  enum iwl_init_session_result result=IWL_INIT_START_FAILED;
  if(b->start_rx(b->ctx,&layout)!=1)goto stop;
  result=IWL_INIT_UPLOAD_FAILED;
- if(!iwl8265_stream_init(&upload,b,&w.stage,fw,n))goto stop;
+ if(!iwl8265_stream_firmware(&upload,b,&w.stage,fw,n))goto stop;
 
  result=IWL_INIT_NO_ALIVE;
  if(b->wait.begin(b->ctx,IWL_FW_ALIVE_US)!=1){result=IWL_INIT_INVALID_ALIVE;goto stop;}
@@ -184,6 +184,9 @@ stop:
  if(hw.contained||b->stop(b->ctx)!=1||m->release(m->ctx,1)!=1)result=IWL_INIT_QUARANTINED;
 #ifdef VORAMNIA_8265_CAL_LAB
  if(result!=IWL_INIT_CALIBRATED)iwl8265_cal_discard(&s->calibration);
+#endif
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ s->runtime_ready=result==IWL_INIT_CALIBRATED;
 #endif
  if(result==IWL_INIT_BOARD_READY||result==IWL_INIT_CALIBRATED)*out=board;
  return result;

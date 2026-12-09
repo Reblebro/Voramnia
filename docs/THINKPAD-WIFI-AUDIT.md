@@ -401,3 +401,39 @@ real hardware this is still an unsigned internal lab, not a Wi-Fi
 release: a new runtime firmware epoch must replay the retained
 records, then pass the regulatory and scan gates before the network
 picker can see an access point.
+
+## Lab 33: switch to regular Wi-Fi firmware after a confirmed INIT stop
+
+The genuine API-36 regular image is not shaped like INIT. Its CPU1
+uses four sections rather than five; CPU2 still uses four. The native
+loader now enforces the correct counts for each image and uploads
+ten regular-image chunks while keeping paging sections out of the
+service-channel upload. A second, opt-in native owner starts only
+after INIT has verified full DMA shutdown and released its lease.
+It rechecks the exact adapter, gets a new command epoch, and reserves
+an aligned low DMA extent for the regular receive/command queues
+and the separate paging windows. An incomplete INIT stop never
+permits the second owner to start.
+
+The first command after a fresh regular ALIVE is the
+[wide firmware-paging command](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/paging.c).
+The payload references five aligned paging blocks and the separate
+CSS page. The queue verifies its exact ACK before enabling antenna
+and PHY database replay. Each staged command is checked again after
+DMA synchronization. Sections include only sealed records from the
+same adapter. Unknown ownership, wrong completion, late ACK, corrupt
+paging bytes, or ambiguous shutdown never enables another command
+or releases an uncertain DMA lease. In this internal lab,
+the radio stops after replay. The USB is not a signed field release.
+
+The receive side also has a host-tested decoder for the
+[legacy PHY and MPDU frame layouts](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/rx.h).
+It correlates a fresh channel report with a non-aggregated frame,
+checks its bounds, CRC and overrun status, and only then gives
+accepted beacons to the local network list. It never logs network
+names or uses them across scan epochs. This decoder is not yet wired
+to the live command loop. Connecting firmware regulatory state,
+scan configuration and the one-shot passive request is the remaining
+bridge to a first list of nearby networks; network association and
+IP are separate. Hardware startup and radio behavior remain untested
+on the physical ThinkPad.

@@ -66,13 +66,14 @@ static const struct iwl8265_fh_io io={{0,0x2000,read,write,tick,publish},enter,l
 static struct iwl8265_fh t;
 static struct iwl8265_chunk ch={.destination=0x41000,.length=4096,.ticket=1,.cpu=1,.extended=1};
 static struct iwl8265_fh_write writes[IWL8265_FH_WRITES];
-static void fixture(void){
+static void fixture_mode(unsigned firmware){
  memset(&m,0,sizeof m);m.target=2;m.regs[0x1c44/4]=1u<<24;
- t=(struct iwl8265_fh){.io=&io,.staging_bus=0x18009000};
+ t=(struct iwl8265_fh){.io=&io,.staging_bus=0x18009000,.firmware_phase=firmware};
  struct iwl8265_rx_layout r={.descriptor_reg=0x180000,.status_reg=0x1800040,.posted=IWL_RX_POST};
  assert(iwl8265_fh_start(&t,&r)&&t.cpu==1&&t.booting&&!m.held);
  assert(iwl8265_upload_fh(&ch,t.staging_bus,writes));
 }
+static void fixture(void){fixture_mode(IWL8265_INIT);}
 int main(void){
  uint32_t ack=0;
  fixture();assert(iwl8265_fh_transfer(&t,&ch,writes,&ack)&&ack==1);
@@ -82,6 +83,13 @@ int main(void){
  for(unsigned i=1;i<=4;i++)assert(iwl8265_fh_section(&t,2,i));
  assert(iwl8265_fh_cpu_done(&t,2)&&m.regs[0x1af0/4]==UINT32_MAX);
  assert(iwl8265_fh_stop(&t)&&m.restored&&m.cleared&&t.closed&&!iwl8265_fh_stop(&t));
+ fixture_mode(IWL8265_RUNTIME);
+ for(unsigned i=1;i<4;i++)assert(iwl8265_fh_section(&t,1,i));
+ assert(!iwl8265_fh_cpu_done(&t,1));
+ assert(iwl8265_fh_section(&t,1,4)&&!iwl8265_fh_section(&t,1,5));
+ assert(iwl8265_fh_cpu_done(&t,1)&&m.regs[0x1af0/4]==0xffff);
+ for(unsigned i=1;i<=4;i++)assert(iwl8265_fh_section(&t,2,i));
+ assert(iwl8265_fh_cpu_done(&t,2)&&m.regs[0x1af0/4]==UINT32_MAX&&iwl8265_fh_stop(&t));
  fixture();m.no_raw=1;
  assert(iwl8265_fh_transfer(&t,&ch,writes,&ack)&&ack==1&&
         t.phase==IWL_FH_COMPLETE&&t.observations==(IWL_FH_DOORBELL|IWL_FH_CSR_SEEN));

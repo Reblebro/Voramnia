@@ -8,7 +8,8 @@
 enum {
  IWL_CMD_SLOTS=256, IWL_CMD_TFD_BYTES=128, IWL_CMD_RING_BYTES=IWL_CMD_SLOTS*IWL_CMD_TFD_BYTES,
  IWL_CMD_LIMIT=64, IWL_CMD_STRIDE=64, IWL_CMD_ARENA_BYTES=IWL_CMD_RING_BYTES+IWL_CMD_LIMIT*IWL_CMD_STRIDE,
- IWL_CMD_SCD_END=0x820
+ IWL_CMD_SCD_END=0x820,
+ IWL_CMD_RT_STRIDE=2304, IWL_CMD_RT_BYTES=IWL_CMD_RING_BYTES+IWL_CMD_LIMIT*IWL_CMD_RT_STRIDE
 };
 enum iwl_cmd_state { IWL_CMD_FAILED, IWL_CMD_IDLE, IWL_CMD_STAGED, IWL_CMD_PENDING, IWL_CMD_DONE, IWL_CMD_CAL_WAIT };
 struct iwl8265_command {
@@ -17,11 +18,19 @@ struct iwl8265_command {
  uint64_t bus;
  uint32_t scheduler_sram, ring_base_units;
  unsigned producer;
+ size_t arena_bytes;
+ unsigned stride;
  enum iwl_cmd_state state;
 #ifdef VORAMNIA_8265_CAL_LAB
  struct iwl8265_calibration *cal;
  uint32_t cal_ticket;
  uint8_t cal_op,cal_len,cal_payload[12];
+#endif
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ struct iwl8265_pager *pager;
+ uint64_t adapter,epoch;
+ uint16_t runtime_bytes;
+ uint8_t runtime,op,group,runtime_hash[32];
 #endif
 };
 /* INIT only, host model. arena is a fresh unexposed 4K-aligned coherent
@@ -35,6 +44,12 @@ int iwl8265_command_begin(struct iwl8265_command*,unsigned,const struct iwl8265_
 /* One-way transition on the still-live INIT queue after NVM completes.
  * Subsequent commands are only INIT antenna and PHY calibration. */
 int iwl8265_command_calibrate(struct iwl8265_command*,struct iwl8265_calibration*);
+#endif
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+/* Bind the still-live runtime queue to the independently attested
+ * prior INIT stop. Only paging, antennas, replay and PHY are allowed. */
+int iwl8265_command_runtime(struct iwl8265_command*,struct iwl8265_pager*,
+ struct iwl8265_calibration*,uint64_t adapter,uint64_t epoch,unsigned flags);
 #endif
 /* Stage one whitelisted request; never accept caller-supplied wire bytes. */
 int iwl8265_command_stage(struct iwl8265_command*);

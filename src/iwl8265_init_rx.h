@@ -35,6 +35,12 @@ int iwl8265_init_rx_open_commands(struct iwl8265_init_rx*,struct iwl8265_command
 int iwl8265_init_rx_open_live_commands(struct iwl8265_init_rx*,struct iwl8265_command*,
  const struct iwl8265_fw_profile*,uint32_t,uint32_t,const struct iwl8265_init_command_buffers*,
  int (*read_scd)(void*,uint32_t*),void*);
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+/* Same finite receive geometry, but a fresh runtime firmware epoch. */
+int iwl8265_init_rx_open_runtime(struct iwl8265_init_rx*,struct iwl8265_command*,
+ const struct iwl8265_fw_profile*,uint32_t,uint32_t,const struct iwl8265_init_command_buffers*,
+ int (*read_scd)(void*,uint32_t*),void*);
+#endif
 /* Process each synchronized completed DMA page exactly once. */
 enum iwl_nvm_result iwl8265_init_rx_drain(struct iwl8265_init_rx*);
 /* Invalidate both sides. Caller still owns all DMA memory and must

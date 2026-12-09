@@ -130,6 +130,7 @@ int iwl8265_cal_runtime(struct iwl8265_calibration*c,const struct iwl8265_pager*
  return 1;
 }
 
+#ifndef VORAMNIA_8265_RUNTIME_ONLY
 int iwl8265_cal_scan(const struct iwl8265_calibration*c,uint64_t adapter,uint64_t epoch,
  const struct iwl8265_fw_profile*f,const struct iwl8265_scan_board*b,unsigned flags,
  uint64_t firmware,uint64_t platform,uint32_t uid,unsigned mac,struct iwl8265_scan_request*out){
@@ -140,5 +141,7 @@ int iwl8265_cal_scan(const struct iwl8265_calibration*c,uint64_t adapter,uint64_
  }
  return iwl8265_scan_build(f,b,flags|IWL_SCAN_CALIBRATED,firmware,platform,uid,mac,out);
 }
+
+#endif
 
 #endif

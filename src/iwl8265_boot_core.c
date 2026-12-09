@@ -31,7 +31,7 @@ enum iwl8265_boot_result iwl8265_boot_run(const struct iwl_boot_memory*memory,
  enum iwl8265_boot_result result=IWL_BOOT_START_FAILED;
  if(ops->start_rx(ops->ctx,&rx)!=1)goto stop;
  result=IWL_BOOT_TRANSFER_FAILED;
- if(!iwl8265_stream_init(&upload,ops,&buffers.stage,fw,size))goto stop;
+ if(!iwl8265_stream_firmware(&upload,ops,&buffers.stage,fw,size))goto stop;
  result=IWL_BOOT_BAD_RX;
  if(!ops->wait.begin(ops->ctx,IWL_FW_ALIVE_US))goto stop;
  result=IWL_BOOT_ALIVE_TIMEOUT;

@@ -1,5 +1,8 @@
 #include "iwl8265_command.h"
 #include "iwl8265_rx.h"
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+#include "update_manifest.h"
+#endif
 
 static uint32_t le32(const uint8_t*p){
  return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;
@@ -18,6 +21,9 @@ void iwl8265_command_abort(struct iwl8265_command*q){
 #ifdef VORAMNIA_8265_CAL_LAB
   iwl8265_cal_discard(q->cal);
 #endif
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+  iwl8265_paging_abort(q->pager);
+#endif
  }
 }
 int iwl8265_command_begin(struct iwl8265_command*q,unsigned image,const struct iwl8265_fw_profile*profile,
@@ -29,17 +35,28 @@ int iwl8265_command_begin(struct iwl8265_command*q,unsigned image,const struct i
     (profile&&!disjoint(profile,sizeof(*profile),q,sizeof(*q))))return 0;
  *q=(struct iwl8265_command){0};
  const uint8_t *wire=alive;
- if(iwl8265_rx_alive(alive,alen)!=IWL8265_ALIVE_OK||!arena||an!=IWL_CMD_ARENA_BYTES||
-    !nvm||nn<IWL_NVM_LIMIT||!bus||((bus|(uintptr_t)arena)&4095u)||
-    bus>(1ull<<36)-IWL_CMD_ARENA_BYTES||
-    !disjoint(arena,an,nvm,IWL_NVM_LIMIT)||!disjoint(arena,an,alive,alen)||
+ const int runtime=image==IWL8265_RUNTIME;
+#ifndef VORAMNIA_8265_RUNTIME_LAB
+ if(runtime)return 0;
+#endif
+ const unsigned stride=runtime?IWL_CMD_RT_STRIDE:IWL_CMD_STRIDE;
+ const size_t need=runtime?IWL_CMD_RT_BYTES:IWL_CMD_ARENA_BYTES;
+ if(iwl8265_rx_alive(alive,alen)!=IWL8265_ALIVE_OK||!arena||an!=need||
+    (!runtime&&(!nvm||nn<IWL_NVM_LIMIT))||(runtime&&(nvm||nn))||
+    !bus||((bus|(uintptr_t)arena)&4095u)||bus>(1ull<<36)-need||
+    (!runtime&&!disjoint(arena,an,nvm,IWL_NVM_LIMIT))||!disjoint(arena,an,alive,alen)||
     !profile||!disjoint(arena,an,profile,sizeof(*profile)))return 0;
  /* Offset 48: FH prefix + ALIVE header + first LMAC debug scheduler
     pointer. ALIVE itself is never a license to write device SRAM. */
  const uint32_t scd=le32(wire+48);
  if(le16(wire+10)||!scd||(scd&3u)||scd!=prph_scd||scd<sram_start||scd>=sram_end||
     IWL_CMD_SCD_END>sram_end-scd||
-    !iwl8265_nvm_begin(&q->nvm,image,IWL8265_ALIVE_OK,profile,nvm,nn))return 0;
+    (runtime?(!profile->dqa||profile->command_queue||profile->paging_abi!=1):
+     !iwl8265_nvm_begin(&q->nvm,image,IWL8265_ALIVE_OK,profile,nvm,nn)))return 0;
+ q->arena_bytes=an;q->stride=stride;
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ q->runtime=(uint8_t)runtime;
+#endif
  q->arena=arena;q->bus=bus;q->scheduler_sram=scd;q->ring_base_units=(uint32_t)(bus>>8);
  for(size_t i=0;i<an;i++)q->arena[i]=0;
  q->state=IWL_CMD_IDLE;
@@ -67,13 +84,65 @@ static unsigned radio_stage(struct iwl8265_command*q,uint8_t*wire,unsigned slot)
  return 4u+q->cal_len;
 }
 #endif
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+#define RUNTIME_PAGING 0x4fu
+#define RUNTIME_REPLAY 0x6cu
+int iwl8265_command_runtime(struct iwl8265_command*q,struct iwl8265_pager*p,
+ struct iwl8265_calibration*c,uint64_t adapter,uint64_t epoch,unsigned flags){
+ if(!q||!q->runtime||q->state!=IWL_CMD_IDLE||q->producer||q->pager||q->cal||!c||!p||
+    flags!=IWL_CAL_RUNTIME_OK||c->phase!=IWL_CAL_SEALED||c->pending||
+    !adapter||c->adapter!=adapter||epoch<=c->epoch||p->phase!=IWL_PG_STAGED||
+    p->adapter!=adapter||p->epoch!=epoch||
+    !disjoint(c,sizeof(*c),q->arena,q->arena_bytes)||
+    !disjoint(c,sizeof(*c),q,sizeof(*q)))return 0;
+ q->adapter=adapter;q->epoch=epoch;q->pager=p;q->cal=c;
+ return 1;
+}
+static unsigned stage_runtime(struct iwl8265_command*q,uint8_t*wire,unsigned slot){
+ if(!q->pager||!q->cal)return 0;
+ unsigned payload=0;
+ wire[2]=(uint8_t)slot;wire[3]=0;
+ if(!slot){
+  if(!iwl8265_paging_payload(q->pager,q->adapter,q->epoch,1,wire+8))return 0;
+  wire[0]=RUNTIME_PAGING;wire[1]=1;
+  wire[4]=(uint8_t)IWL_PG_CMD_BYTES;wire[5]=wire[6]=wire[7]=0;
+  payload=IWL_PG_CMD_BYTES+8;
+ }else{
+  struct iwl_cal_command out;
+  if(!iwl8265_paging_ready(q->pager,q->adapter,q->epoch)||
+     !iwl8265_cal_next(q->cal,&out)||
+     !((out.opcode==RADIO_ANT&&out.bytes==4)||
+       (out.opcode==RUNTIME_REPLAY&&out.bytes>=5&&out.bytes<=IWL_CAL_MAX_RECORD+4)||
+       (out.opcode==RADIO_PHY&&out.bytes==12)))return 0;
+  wire[0]=out.opcode;wire[1]=0;
+  for(unsigned j=0;j<out.bytes;j++)wire[4+j]=out.payload[j];
+  q->cal_ticket=out.ticket;payload=out.bytes+4;
+ }
+ q->op=wire[0];q->group=wire[1];q->runtime_bytes=(uint16_t)payload;
+ update_sha256(wire,payload,q->runtime_hash);
+ return payload;
+}
+static int verify_runtime(const struct iwl8265_command*q,const uint8_t*buf){
+ uint8_t digest[32];unsigned different=0;
+ if(!q->runtime_bytes||q->runtime_bytes>q->stride)return 0;
+ update_sha256(buf,q->runtime_bytes,digest);
+ for(unsigned i=0;i<32;i++)different|=digest[i]^q->runtime_hash[i];
+ return !different;
+}
+#endif
 int iwl8265_command_stage(struct iwl8265_command*q){
  if(!q||q->state!=IWL_CMD_IDLE)return 0;
  const unsigned slot=q->producer;
  if(slot>=IWL_CMD_LIMIT){iwl8265_command_abort(q);return 0;}
- const size_t offset=IWL_CMD_RING_BYTES+slot*IWL_CMD_STRIDE;
+ const size_t offset=IWL_CMD_RING_BYTES+slot*q->stride;
  uint8_t*cmd=q->arena+offset,*tfd=q->arena+slot*IWL_CMD_TFD_BYTES;
  unsigned bytes=IWL_NVM_WIRE;
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ if(q->runtime){
+  bytes=stage_runtime(q,cmd,slot);
+  if(!bytes){iwl8265_command_abort(q);return 0;}
+ }else
+#endif
 #ifdef VORAMNIA_8265_CAL_LAB
  if(q->cal){
   bytes=radio_stage(q,cmd,slot);
@@ -94,14 +163,20 @@ int iwl8265_command_post(struct iwl8265_command*q,uint32_t*doorbell){
  if(!q||!doorbell||q->state!=IWL_CMD_STAGED)return 0;
  const unsigned slot=q->producer;
  if(slot>=IWL_CMD_LIMIT)goto invalid;
- const size_t offset=IWL_CMD_RING_BYTES+slot*IWL_CMD_STRIDE;
+ const size_t offset=IWL_CMD_RING_BYTES+slot*q->stride;
  const uint8_t*cmd=q->arena+offset,*tfd=q->arena+slot*IWL_CMD_TFD_BYTES;
  const uint64_t dma=q->bus+offset;
  unsigned bytes=IWL_NVM_WIRE;
- if(cmd[1]||le16(cmd+2)!=slot)goto invalid;
+ if(le16(cmd+2)!=slot)goto invalid;
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ if(q->runtime){
+  if(!verify_runtime(q,cmd))goto invalid;
+  bytes=q->runtime_bytes;
+ }else
+#endif
 #ifdef VORAMNIA_8265_CAL_LAB
  if(q->cal){
-  if(!q->cal->pending||q->cal_ticket!=q->cal->ticket||cmd[0]!=q->cal_op||
+  if(cmd[1]||!q->cal->pending||q->cal_ticket!=q->cal->ticket||cmd[0]!=q->cal_op||
      !((q->cal_op==RADIO_ANT&&q->cal_len==4&&q->cal->phase==IWL_CAL_INIT_ANT)||
        (q->cal_op==RADIO_PHY&&q->cal_len==12&&q->cal->phase==IWL_CAL_COLLECT)))goto invalid;
   for(unsigned j=0;j<q->cal_len;j++)if(cmd[j+4]!=q->cal_payload[j])goto invalid;
@@ -109,7 +184,7 @@ int iwl8265_command_post(struct iwl8265_command*q,uint32_t*doorbell){
  }else
 #endif
  {
-  if(q->nvm.current>=IWL_NVM_SECTIONS||!q->nvm.pending)goto invalid;
+  if(cmd[1]||q->nvm.current>=IWL_NVM_SECTIONS||!q->nvm.pending)goto invalid;
   const struct iwl_nvm_section*section=q->nvm.sections+q->nvm.current;
   if(cmd[0]!=0x88||cmd[4]||cmd[5]||le16(cmd+6)!=section->kind||
      le16(cmd+8)!=section->length||le16(cmd+10)!=q->nvm.requested)goto invalid;
@@ -146,8 +221,25 @@ bad:
  iwl8265_command_abort(q);return IWL_NVM_ERROR;
 }
 #endif
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+static enum iwl_nvm_result runtime_reply(struct iwl8265_command*q,const uint8_t*p,size_t n){
+ if(!p||n<8||q->state!=IWL_CMD_PENDING||!q->producer||le16(p+6)!=q->producer-1)return IWL_NVM_IGNORE;
+ if(n!=8||(le32(p)&0x3fffu)!=4||p[4]!=q->op||p[5]!=q->group)goto bad;
+ if(q->op==RUNTIME_PAGING){
+  if(q->producer!=1||!iwl8265_paging_ack(q->pager,q->adapter,q->epoch,1)||
+     !iwl8265_cal_runtime(q->cal,q->pager,q->adapter,q->epoch,IWL_CAL_RUNTIME_OK))goto bad;
+ }else if(!iwl8265_cal_ack(q->cal,q->epoch,q->cal_ticket,1))goto bad;
+ if(q->cal->phase==IWL_CAL_READY){q->state=IWL_CMD_DONE;return IWL_NVM_COMPLETE;}
+ q->state=IWL_CMD_IDLE;return IWL_NVM_ACCEPTED;
+bad:
+ iwl8265_command_abort(q);return IWL_NVM_ERROR;
+}
+#endif
 enum iwl_nvm_result iwl8265_command_reply(struct iwl8265_command*q,const void*wire,size_t len){
  if(!q)return IWL_NVM_IGNORE;
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ if(q->runtime)return runtime_reply(q,wire,len);
+#endif
 #ifdef VORAMNIA_8265_CAL_LAB
  if(q->cal&&(q->state==IWL_CMD_PENDING||q->state==IWL_CMD_CAL_WAIT)){
   const uint8_t*p=wire;

@@ -25,6 +25,7 @@ enum { IWL_FH_DOORBELL=1, IWL_FH_CSR_SEEN=2, IWL_FH_RAW_SEEN=4, IWL_FH_ERROR_SEE
 struct iwl8265_fh {
  const struct iwl8265_fh_io*io;
  uint64_t staging_bus;
+ unsigned firmware_phase; /* INIT unless explicitly assigned to a new runtime owner. */
  uint32_t saved_bank;
  unsigned ticket,cpu,sections,failed,booting,closed,bank_changed,rx_primed,rx_ready;
  enum iwl8265_fh_phase phase;

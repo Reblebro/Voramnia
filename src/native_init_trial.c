@@ -18,6 +18,7 @@ struct trial {
  struct wifi_deadline window,total;
 #ifdef VORAMNIA_8265_COMMAND_LAB
  struct wifi_deadline command_total;
+ uint64_t command_epoch;
  unsigned command_clock;
 #endif
  unsigned wait_step,health_skip;
@@ -430,13 +431,15 @@ static int stop(void*ctx){
 #ifdef VORAMNIA_8265_COMMAND_LAB
 /* One exact adapter and ownership generation for the lifetime of this
  * diagnostic boot. No command register call is part of normal startup. */
-enum { CMD_EPOCH=1 };
 static struct iwl8265_init_session init_session;
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+static struct iwl8265_runtime_session runtime_session;
+#endif
 static int cmd_guard(void*ctx,uint64_t epoch){
  struct trial*t=ctx;
  uint16_t live=0;
  uint32_t iface=0,gp=0;
- if(epoch!=CMD_EPOCH||t->emergency||t->link.stage!=IWL_LINK_WAIT_REPLY||
+ if(epoch!=t->command_epoch||t->emergency||t->link.stage!=IWL_LINK_WAIT_REPLY||
     !t->link.armed||t->link.stopped||!t->link.settled||
     !active_path_ok(t)||!dma_allowed(t)||!command(t,&live)||live!=t->link.dma||
     !read_mmio(t,0,&iface)||(iface&((1u<<22)|(1u<<25)|(1u<<27)|(1u<<30)))!=(1u<<22)||
@@ -446,31 +449,34 @@ static int cmd_guard(void*ctx,uint64_t epoch){
  return t->link.held?(gp&25u)==9u:!(gp&8u);
 }
 static int cmd_hold(void*ctx,uint64_t ep){return cmd_guard(ctx,ep)&&enter(ctx)&&cmd_guard(ctx,ep);}
-static int cmd_leave(void*ctx){return cmd_guard(ctx,CMD_EPOCH)&&leave(ctx);}
+static int cmd_leave(void*ctx){
+ const struct trial*t=ctx;
+ return cmd_guard(ctx,t->command_epoch)&&leave(ctx);
+}
 static int cmd_read32(void*ctx,uint32_t reg,uint32_t*out){
  struct trial*t=ctx;uint64_t at=0;
  if(!out||!iwl_native_cmd_read_reg(reg)||!t->link.held||
-    !cmd_guard(t,CMD_EPOCH)||!mapped_bar(t,reg,&at))return 0;
+    !cmd_guard(t,t->command_epoch)||!mapped_bar(t,reg,&at))return 0;
  *out=*(volatile const uint32_t*)(uintptr_t)at;
  return *out!=UINT32_MAX;
 }
 static int cmd_write32(void*ctx,uint32_t reg,uint32_t v){
  struct trial*t=ctx;uint64_t at=0;
  if(!iwl_native_cmd_write_reg(t->dma.base,reg,v)||!t->link.held||
-    !cmd_guard(t,CMD_EPOCH)||!mapped_bar(t,reg,&at))return 0;
+    !cmd_guard(t,t->command_epoch)||!mapped_bar(t,reg,&at))return 0;
  *(volatile uint32_t*)(uintptr_t)at=v;
  return 1;
 }
 static int cmd_sync(void*ctx,enum iwl_cmd_sync dir){
  const struct trial*t=ctx;
  if((dir!=IWL_CMD_TO_DEVICE&&dir!=IWL_CMD_FROM_DEVICE)||
-    (!!t->link.held!=(dir==IWL_CMD_TO_DEVICE))||!cmd_guard(ctx,CMD_EPOCH))return 0;
+    (!!t->link.held!=(dir==IWL_CMD_TO_DEVICE))||!cmd_guard(ctx,t->command_epoch))return 0;
  __asm__ volatile("mfence":::"memory");
  return 1;
 }
 static int cmd_contain(void*ctx,uint64_t ep){
  struct trial*t=ctx;
- if(ep!=CMD_EPOCH)return 0;
+ if(ep!=t->command_epoch)return 0;
  emergency_contain(t);
  /* Only an exact PCI config restore here; no BAR operations or free. */
  const int restored=iwl8265_route_close(&t->route);
@@ -496,8 +502,24 @@ static enum iwl8265_boot_result command_result(enum iwl_init_session_result r){
 }
 #endif
 
-void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct vm*v,struct physmem*m,
-                     int config_ok,int own_paging,struct native_init_report*out){
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+static enum iwl8265_boot_result runtime_result(enum iwl_runtime_result r){
+ switch(r){
+ case IWL_RT_REPLAYED:return IWL_BOOT_RT_REPLAYED;
+ case IWL_RT_NO_DMA:return IWL_BOOT_NO_DMA;
+ case IWL_RT_START:return IWL_BOOT_START_FAILED;
+ case IWL_RT_UPLOAD:return IWL_BOOT_TRANSFER_FAILED;
+ case IWL_RT_QUARANTINE:return IWL_BOOT_QUARANTINED;
+ case IWL_RT_DEADLINE:return IWL_BOOT_RT_TIMEOUT;
+ case IWL_RT_ALIVE:return IWL_BOOT_RT_NO_ALIVE;
+ case IWL_RT_SETUP:case IWL_RT_COMMAND:return IWL_BOOT_RT_FAILED;
+ default:return IWL_BOOT_REJECTED;
+ }
+}
+#endif
+static void native_firmware_run(const struct boot_info*b,struct pci_inventory*list,struct vm*v,struct physmem*m,
+                     int config_ok,int own_paging,unsigned runtime,struct native_init_report*out){
+ (void)runtime;
  *out=(struct native_init_report){0};
  out->pci=config_ok?iwl_native_validate(&b->wlan,list,cfg_read,0):IWL_NATIVE_CONFIG_UNAVAILABLE;
  if(out->pci!=IWL_NATIVE_WINDOW_READY)return;
@@ -505,6 +527,10 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
  struct trial t;
  for(size_t i=0;i<sizeof t;i++)((volatile unsigned char*)&t)[i]=0;
  t.seed=&b->wlan;t.vm=v;t.inventory=list;
+#ifdef VORAMNIA_8265_COMMAND_LAB
+ t.command_epoch=runtime?2:1;
+#endif
+ t.fh.firmware_phase=runtime?IWL8265_RUNTIME:IWL8265_INIT;
  t.route_io=(struct iwl8265_route_io){&t,cfg_read,route_command};
  const int prepared=iwl8265_platform_prepare(&platform,&t.dma,b,v,m,list,cfg_read,0,own_paging);
  out->dma=platform.policy;
@@ -535,7 +561,7 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 #ifdef VORAMNIA_8265_COMMAND_LAB
  const struct iwl8265_cmd_bar cb={&t,cmd_guard,cmd_hold,cmd_leave,cmd_read32,cmd_write32,cmd_sync,delay,cmd_contain};
  const struct iwl8265_init_ops init_ops={.boot=&ops,.bar=&cb,.sram_start=IWL_DEVICE_SMEM,
-  .sram_end=IWL_DEVICE_DCCM_END,.epoch=CMD_EPOCH,.sram_allowed=iwl_native_cmd_scheduler
+  .sram_end=IWL_DEVICE_DCCM_END,.epoch=t.command_epoch,.sram_allowed=iwl_native_cmd_scheduler
 #ifdef VORAMNIA_8265_CAL_LAB
   ,.cal_adapter=(uint64_t)IWL8265_PCI_ID<<32|(uint64_t)t.seed->bus<<16|
                 (uint64_t)t.seed->slot<<8|t.seed->function
@@ -543,6 +569,11 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
  };
 
  struct iwl8265_scan_board board;
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ if(runtime)out->result=runtime_result(iwl8265_native_runtime_once(&t.dma,&runtime_session,&init_session,&init_ops,
+                    b->wlan_firmware,IWL8265_FIRMWARE_BYTES));
+ else
+#endif
  out->result=command_result(iwl8265_native_init_once(&t.dma,&init_session,&init_ops,
                     b->wlan_firmware,IWL8265_FIRMWARE_BYTES,&board));
 #else
@@ -554,8 +585,20 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
  for(unsigned i=0;i<4;i++)out->phase_aer[i]=t.phase_aer[i];
 }
 
+void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct vm*v,struct physmem*m,
+                    int config_ok,int own_paging,struct native_init_report*out){
+ native_firmware_run(b,list,v,m,config_ok,own_paging,0,out);
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ /* A fresh one-boot owner must not touch any device or page if INIT
+    could not stop its command engine, DMA, or attributable PCIe route. */
+ if(out->result==IWL_BOOT_CALIBRATED&&init_session.runtime_ready)
+  native_firmware_run(b,list,v,m,config_ok,own_paging,1,out);
+#endif
+}
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
-#ifdef VORAMNIA_8265_CAL_LAB
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ #define TRIAL_REVISION "33"
+#elif defined(VORAMNIA_8265_CAL_LAB)
  #define TRIAL_REVISION "32"
 #elif defined(VORAMNIA_8265_COMMAND_LAB)
  #define TRIAL_REVISION "31"

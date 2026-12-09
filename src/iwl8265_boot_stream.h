@@ -2,10 +2,10 @@
 #define VORAMNIA_IWL8265_BOOT_STREAM_H
 #include "iwl8265_boot_core.h"
 
-/* Both INIT owners stream the same pinned image with the same strict
+/* The INIT and regular firmware owners stream the same pinned file with the same strict
  * ticket and CPU/section ordering. Caller owns an exposed staging page
  * range and must stop the device on every return. */
-static inline int iwl8265_stream_init(struct iwl8265_upload*upload,
+static inline int iwl8265_stream_firmware(struct iwl8265_upload*upload,
  const struct iwl8265_boot_ops*ops,const struct iwl_boot_window*stage,const void*fw,size_t size){
  unsigned cpu=1,sections=0;
  struct iwl8265_chunk chunk;

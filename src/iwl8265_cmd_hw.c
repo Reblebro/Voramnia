@@ -76,13 +76,13 @@ int iwl8265_cmd_hw_open(struct iwl8265_cmd_hw*q,const struct iwl8265_cmd_hw_io*i
  if(!apart((uintptr_t)q,sizeof(*q),(uintptr_t)c,sizeof(*c))||
     !apart((uintptr_t)q,sizeof(*q),(uintptr_t)rx,sizeof(*rx))||
     !apart((uintptr_t)q,sizeof(*q),(uintptr_t)io,sizeof(*io))||
-    !apart((uintptr_t)q,sizeof(*q),(uintptr_t)c->arena,IWL_CMD_ARENA_BYTES)||
+    !apart((uintptr_t)q,sizeof(*q),(uintptr_t)c->arena,c->arena_bytes)||
     !apart((uintptr_t)q,sizeof(*q),(uintptr_t)rx->memory,IWL_INIT_RX_BYTES)||
     !rx->valid||!rx->posted||rx->posted!=rx->staged||
-    c->state!=IWL_CMD_IDLE||c->producer||!host||!bus||((host|bus)&4095u)||
+    c->state!=IWL_CMD_IDLE||c->producer||!c->arena_bytes||!host||!bus||((host|bus)&4095u)||
     nb!=IWL_CMD_BC_BYTES||bus>(1ull<<36)-IWL_CMD_BC_BYTES||
-    !apart(bus,nb,c->bus,IWL_CMD_ARENA_BYTES)||!apart(bus,nb,rx->bus,IWL_INIT_RX_BYTES)||
-    !apart(host,nb,(uintptr_t)c->arena,IWL_CMD_ARENA_BYTES)||
+    !apart(bus,nb,c->bus,c->arena_bytes)||!apart(bus,nb,rx->bus,IWL_INIT_RX_BYTES)||
+    !apart(host,nb,(uintptr_t)c->arena,c->arena_bytes)||
     !apart(host,nb,(uintptr_t)rx->memory,IWL_INIT_RX_BYTES)||
     !apart(host,nb,(uintptr_t)c->nvm.bytes,IWL_NVM_LIMIT)||
     !apart(host,nb,(uintptr_t)rx,sizeof(*rx))||!apart(host,nb,(uintptr_t)c,sizeof(*c))||

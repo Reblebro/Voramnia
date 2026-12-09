@@ -26,7 +26,7 @@ static int claim(struct physmem*m,size_t i,uint64_t at,size_t bytes){
  m->free_pages-=pages;return 1;
 }
 
-static int reserve(struct iwl8265_native_dma*m,size_t bytes){
+static int reserve(struct iwl8265_native_dma*m,size_t bytes,size_t alignment){
  if(m->mem->count>MAX_RANGES||dmar_guard_identity(m->dmar,m->regs,m->ctx)!=DMAR_IDENTITY)return 0;
  m->consumed=1;
  for(size_t i=0;i<m->mem->count;i++){
@@ -36,6 +36,8 @@ static int reserve(struct iwl8265_native_dma*m,size_t bytes){
   uint64_t at=r.base<DMA_LO?DMA_LO:r.base,end=r.base+r.pages*PAGE_SIZE;
   if(end>DMA_END)end=DMA_END;
   for(unsigned tries=0;tries<=DMAR_MAX_RESERVED&&at<end&&bytes<=end-at;tries++){
+   at=(at+alignment-1)&~(uint64_t)(alignment-1);
+   if(at>=end||bytes>end-at)break;
    uint64_t next=0;
    int excludes=dmar_guard_exclusion(m->dmar,at,bytes,&next);
    if(excludes<0)return 0;
@@ -57,7 +59,7 @@ static struct iwl_boot_window window(const struct iwl8265_native_dma*m,size_t at
 }
 static int prepare(void*ctx,struct iwl_boot_buffers*out){
  struct iwl8265_native_dma*m=ctx;
- if(!reserve(m,DMA_BYTES))return 0;
+ if(!reserve(m,DMA_BYTES,PAGE_SIZE))return 0;
  out->rx=window(m,0,IWL_RX_BYTES);
  out->stage=window(m,IWL_RX_BYTES,IWL8265_CHUNK_MAX);
  return 1;
@@ -83,7 +85,7 @@ enum iwl8265_boot_result iwl8265_native_boot_once(
 #ifdef VORAMNIA_8265_COMMAND_LAB
 static int command_prepare(void*ctx,struct iwl8265_init_windows*out){
  struct iwl8265_native_dma*m=ctx;
- if(!reserve(m,IWL_NATIVE_COMMAND_BYTES))return 0;
+ if(!reserve(m,IWL_NATIVE_COMMAND_BYTES,PAGE_SIZE))return 0;
  out->rx=window(m,0,IWL_INIT_RX_BYTES);
  out->stage=window(m,IWL_NATIVE_COMMAND_STAGE,IWL8265_CHUNK_MAX);
  out->tx=window(m,IWL_NATIVE_COMMAND_TX,IWL_CMD_ARENA_BYTES);
@@ -98,5 +100,31 @@ enum iwl_init_session_result iwl8265_native_init_once(struct iwl8265_native_dma*
   return IWL_INIT_REJECTED;
  const struct iwl8265_init_memory memory={m,command_prepare,expose,command_release};
  return iwl8265_init_session_run(s,&memory,ops,fw,size,board);
+}
+#endif
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+static int runtime_prepare(void*ctx,struct iwl8265_runtime_windows*out){
+ struct iwl8265_native_dma*m=ctx;
+ if(!reserve(m,IWL_NATIVE_RUNTIME_BYTES,IWL_PG_BLOCK))return 0;
+ out->cmd.rx=window(m,0,IWL_INIT_RX_BYTES);
+ out->cmd.stage=window(m,IWL_NATIVE_COMMAND_STAGE,IWL8265_CHUNK_MAX);
+ out->cmd.tx=window(m,IWL_NATIVE_COMMAND_TX,IWL_CMD_RT_BYTES);
+ out->cmd.byte_count=window(m,IWL_NATIVE_RUNTIME_BC,IWL_CMD_BC_BYTES);
+ for(unsigned i=0;i<IWL_PG_WINDOWS;i++){
+  const size_t bytes=i?IWL_PG_BLOCK:IWL_PG_PAGE;
+  const size_t at=i?IWL_NATIVE_RUNTIME_BLOCKS+(i-1u)*IWL_PG_BLOCK:IWL_NATIVE_RUNTIME_CSS;
+  const struct iwl_boot_window v=window(m,at,bytes);
+  out->paging[i]=(struct iwl_pg_dma){v.host,v.bus,v.bytes};
+ }
+ return 1;
+}
+static int runtime_release(void*ctx,int idle){return retire(ctx,idle,IWL_NATIVE_RUNTIME_BYTES);}
+enum iwl_runtime_result iwl8265_native_runtime_once(struct iwl8265_native_dma*m,
+ struct iwl8265_runtime_session*rt,struct iwl8265_init_session*init,
+ const struct iwl8265_init_ops*ops,const void*fw,size_t size){
+ if(!m||!m->mem||!m->dmar||!m->regs||!m->view||m->base||m->live||m->consumed)
+  return IWL_RT_REJECTED;
+ const struct iwl8265_runtime_memory memory={m,runtime_prepare,expose,runtime_release};
+ return iwl8265_runtime_run(rt,init,&memory,ops,fw,size);
 }
 #endif

@@ -22,6 +22,10 @@ static int tx_off(const struct iwl8265_fh*t){
  for(unsigned i=0;i<8;i++)if(!rd(t,0x1d00+0x20*i,&v)||(v&FH_ON))return 0;
  return 1;
 }
+static unsigned expected_sections(const struct iwl8265_fh*t,unsigned cpu){
+ if(cpu==1)return t->firmware_phase==IWL8265_RUNTIME?4:5;
+ return 4;
+}
 static int scheduler_quiet(const struct iwl8265_fh*t){
  uint32_t active=UINT32_MAX;
  return t->io->prph_read(ctx(t),IWL8265_SCD_TXFACT,&active)&&!active;
@@ -73,7 +77,7 @@ static int restore_bank(struct iwl8265_fh*t){
 }
 
 int iwl8265_fh_prime_receive(struct iwl8265_fh*t,const struct iwl8265_rx_layout*r){
- if(!usable(t)||t->failed||t->booting||t->rx_primed||t->rx_ready||t->ticket||t->cpu||!r||!t->staging_bus)return 0;
+ if(!usable(t)||t->failed||t->booting||t->rx_primed||t->rx_ready||t->ticket||t->cpu||!r||!t->staging_bus||t->firmware_phase>IWL8265_RUNTIME)return 0;
  uint32_t setting=0;
  if(!t->io->nic_enter(ctx(t)))return sticky(t,0);
  const int ok=tx_off(t)&&rd(t,FH_SERVICE,&setting)&&!(setting&FH_ON)&&
@@ -211,7 +215,7 @@ before:
 }
 
 int iwl8265_fh_section(struct iwl8265_fh*t,unsigned cpu,unsigned n){
- if(!usable(t)||!t->booting||t->failed||cpu!=t->cpu||!n||n!=t->sections+1||n>(cpu==1?5u:4u))
+ if(!usable(t)||!t->booting||t->failed||cpu!=t->cpu||!n||n!=t->sections+1||n>expected_sections(t,cpu))
   return 0;
  t->phase=IWL_FH_SECTION;
  if(!t->io->nic_enter(ctx(t)))return sticky(t,0);
@@ -224,7 +228,7 @@ int iwl8265_fh_section(struct iwl8265_fh*t,unsigned cpu,unsigned n){
 }
 int iwl8265_fh_cpu_done(struct iwl8265_fh*t,unsigned cpu){
  if(!usable(t)||!t->booting||t->failed||cpu!=t->cpu||cpu<1||cpu>2||
-    t->sections!=(cpu==1?5u:4u))return 0;
+    t->sections!=expected_sections(t,cpu))return 0;
  t->phase=IWL_FH_SECTION;
  if(!t->io->nic_enter(ctx(t)))return sticky(t,0);
  int ok=wr(t,FH_LOAD_STATUS,cpu==1?0xffffu:UINT32_MAX);

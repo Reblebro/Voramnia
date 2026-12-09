@@ -1,4 +1,4 @@
-#include "iwl8265_init_session.h"
+#include "iwl8265_runtime_session.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,6 +9,9 @@
 #define BC_BUS 0xe40000000ull
 enum { SCD_REG=0xa02c00, EPOCH=819, TX_KICK=0x460, TX7=0x1de0, RX_POST=0x1bc8 };
 static _Alignas(4096) uint8_t rx[IWL_INIT_RX_BYTES],tx[IWL_CMD_ARENA_BYTES],bc[IWL_CMD_BC_BYTES];
+static _Alignas(4096) uint8_t rt_rx[IWL_INIT_RX_BYTES],rt_tx[IWL_CMD_RT_BYTES],rt_bc[IWL_CMD_BC_BYTES];
+static _Alignas(32768) uint8_t rt_page[IWL_PG_WINDOWS][IWL_PG_BLOCK];
+#define PAGE_BUS UINT64_C(0xe60000000)
 static uint8_t nvm[IWL_NVM_LIMIT],firmware[2432528];
 static struct iwl8265_fw_profile profile={.dqa=1,.nvm_version=3};
 static struct iwl8265_init_rx r;
@@ -18,13 +21,14 @@ static struct iwl8265_cmd_bus bus;
 static struct fake {
  uint32_t mmio[8192/4],prph[0x400/4],sram[IWL_CMD_SCD_END/4];
  unsigned held,good,contained,writes,kicks,sent,flush,to_cpu,stuck,uncertain,route_loss,abort_fails;
- unsigned stop_waits,rx_post_changes,read_scd_count,fail_scd,allow_cal;
+ unsigned stop_waits,rx_post_changes,read_scd_count,fail_scd,allow_cal,runtime;
  uint32_t rprph,wprph,rsram,wsram;
 } f;
 static unsigned le16(const uint8_t*p){return p[0]|((unsigned)p[1]<<8);}
+static uint32_t le32(const uint8_t*p){return le16(p)|(uint32_t)le16(p+2)<<16;}
 static void w16(uint8_t*p,unsigned w){p[0]=(uint8_t)w;p[1]=(uint8_t)(w>>8);}
 static void w32(uint8_t*p,uint32_t w){w16(p,w);w16(p+2,w>>16);}
-static int guard(void*ctx,uint64_t epoch){assert(ctx==&f);return f.good&&epoch==EPOCH;}
+static int guard(void*ctx,uint64_t epoch){assert(ctx==&f);return f.good&&epoch==(unsigned)(EPOCH+f.runtime);}
 static int hold(void*ctx,uint64_t epoch){assert(guard(ctx,epoch)&&!f.held);f.held=1;return 1;}
 static int release(void*ctx){assert(ctx==&f&&f.good&&f.held);f.held=0;return 1;}
 static uint32_t*reg(enum iwl_cmd_space s,uint32_t a){
@@ -55,9 +59,20 @@ static int write(void*ctx,enum iwl_cmd_space s,uint32_t a,uint32_t v){
  if(s==IWL_CMD_MMIO&&a==TX_KICK){
   f.prph[0x18/4]=v;
   if(v){
-   const uint8_t*wire=tx+IWL_CMD_RING_BYTES+(size_t)(v-1)*IWL_CMD_STRIDE;
-   assert(v==f.kicks+1&&le16(wire+2)==v-1&&!wire[1]);
-   if(!f.allow_cal||v<=7)assert(wire[0]==0x88&&!wire[4]&&!wire[5]);
+   const uint8_t*wire=f.runtime?rt_tx+IWL_CMD_RING_BYTES+(size_t)(v-1)*IWL_CMD_RT_STRIDE:
+    tx+IWL_CMD_RING_BYTES+(size_t)(v-1)*IWL_CMD_STRIDE;
+   assert(v==f.kicks+1&&le16(wire+2)==v-1);
+   if(f.runtime){
+    const uint8_t*tfd=rt_tx+(size_t)(v-1)*IWL_CMD_TFD_BYTES;
+    const unsigned bytes=le16(tfd+8)>>4;
+    if(v==1){
+     assert(wire[0]==0x4f&&wire[1]==1&&bytes==152&&le16(wire+4)==144&&!le16(wire+6));
+     assert(le32(wire+8)==0x307&&le32(wire+12)==15&&le32(wire+16)==5);
+     for(unsigned i=0;i<IWL_PG_WINDOWS;i++)assert(le32(wire+20+4*i)==(PAGE_BUS+i*IWL_PG_BLOCK)>>12);
+    }else if(v==2)assert(wire[0]==0x98&&!wire[1]&&bytes==8);
+    else if(v<=22)assert(wire[0]==0x6c&&!wire[1]&&bytes==8+le16(wire+6));
+    else assert(v==23&&wire[0]==0x6a&&!wire[1]&&bytes==16&&le32(wire+8)==profile.runtime_cal.flow&&le32(wire+12)==profile.runtime_cal.event);
+   }else if(!f.allow_cal||v<=7)assert(wire[0]==0x88&&!wire[4]&&!wire[5]);
    else {
     const uint8_t *tfd=tx+(size_t)(v-1)*IWL_CMD_TFD_BYTES;
     const unsigned size=le16(tfd+8)>>4;
@@ -86,7 +101,7 @@ static int sync(void*ctx,enum iwl_cmd_sync d){
 }
 static int delay(void*ctx,unsigned us){assert(ctx==&f&&f.held&&us==10);f.stop_waits++;return 1;}
 static int contain(void*ctx,uint64_t epoch){
- assert(ctx==&f&&epoch==EPOCH&&!f.contained);
+ assert(ctx==&f&&epoch==(unsigned)(EPOCH+f.runtime)&&!f.contained);
  f.contained++;f.good=0;return !f.abort_fails;
 }
 static int raw_read(void*ctx,uint32_t a,uint32_t*v){
@@ -345,7 +360,7 @@ static void run_session(unsigned scenario,enum iwl_init_session_result expected)
  if(scenario==SESSION_DOORBELL_UNKNOWN)assert(f.kicks==1&&!integrated.answered);
  if(expected==IWL_INIT_CALIBRATED){
   assert(f.kicks==9&&f.rx_post_changes>=3&&integrated.notes==21&&integrated.stopped);
-  assert(session.calibration.phase==IWL_CAL_SEALED&&session.calibration.epoch==EPOCH&&
+  assert(session.calibration.phase==IWL_CAL_SEALED&&session.calibration.epoch==(unsigned)(EPOCH+f.runtime)&&
          session.calibration.adapter==0x095a&&session.calibration.papd==2&&session.calibration.txp==16);
  }else assert(session.calibration.phase==IWL_CAL_FAILED&&!session.calibration.used);
  for(size_t i=0;i<sizeof session.nvm;i++)assert(!session.nvm[i]);
@@ -374,6 +389,124 @@ static void sessions(void){
  run_session(SESSION_CAL_STOP_FAILED,IWL_INIT_QUARANTINED);
  puts("PASS: two guarded INIT calibration commands, 20 notices, async refill, both completion orders and four failure paths");
  puts("PASS: authentic INIT upload to validated board data on one owned queue; 13 fault paths and complete teardown");
+}
+/* Boot real regular firmware bytes after the exact INIT fixture and run
+   every command through the same register/descriptor model. */
+enum { RT_OK, RT_BAD_EPOCH, RT_WRONG_ADAPTER, RT_COLLISION, RT_PAGE_TAMPER,
+       RT_RUNTIME_NO_ALIVE, RT_NO_PAGING_ACK, RT_MISMATCHED_ACK, RT_AMBIGUOUS_STOP };
+static struct {
+ unsigned mode,prepared,exposed,stopped,released,cpu,sections,chunk,wait_us,tick,closed,answered;
+} rt;
+static struct iwl8265_runtime_session runtime_session;
+static int rt_prepare(void*ctx,struct iwl8265_runtime_windows*w){
+ assert(ctx==&f&&!rt.prepared++&&!f.writes);
+ w->cmd=(struct iwl8265_init_windows){
+  {rt_rx,RX_BUS,sizeof rt_rx},{staging,STAGE_BUS,sizeof staging},
+  {rt_tx,TX_BUS,sizeof rt_tx},{rt_bc,BC_BUS,sizeof rt_bc}
+ };
+ for(unsigned i=0;i<IWL_PG_WINDOWS;i++)
+  w->paging[i]=(struct iwl_pg_dma){rt_page[i],PAGE_BUS+i*IWL_PG_BLOCK,i?IWL_PG_BLOCK:IWL_PG_PAGE};
+ if(rt.mode==RT_COLLISION)w->paging[1].bus=BC_BUS;
+ return 1;
+}
+static int rt_expose(void*ctx){
+ assert(ctx==&f&&rt.prepared&&!rt.exposed++);return 1;
+}
+static int rt_release(void*ctx,int quiet){
+ assert(ctx==&f&&quiet&&!rt.released++&&!f.contained);
+ assert(!rt.exposed||rt.stopped);
+ rt.exposed=0;return 1;
+}
+static int rt_preflight(void*ctx){assert(ctx==&f&&!rt.prepared);return 1;}
+static int rt_start(void*ctx,const struct iwl8265_rx_layout*r){
+ assert(ctx==&f&&rt.exposed&&r->descriptor_reg==RX_BUS>>8&&r->posted==8);
+ if(rt.mode==RT_PAGE_TAMPER)rt_page[1][10]^=1;
+ f.mmio[RX_POST/4]=r->posted;rt.cpu=1;return 1;
+}
+static int rt_transfer(void*ctx,const struct iwl8265_chunk*c,
+ const struct iwl8265_fh_write*w,uint32_t*ack){
+ assert(ctx==&f&&c->ticket==++rt.chunk&&c->cpu==rt.cpu&&w[2].value==(uint32_t)STAGE_BUS);
+ assert(!memcmp(firmware+c->source,staging,c->length));
+ *ack=c->ticket;return 1;
+}
+static int rt_section(void*ctx,unsigned cpu,unsigned count){
+ assert(ctx==&f&&cpu==rt.cpu&&count==++rt.sections&&count<=4);return 1;
+}
+static int rt_finish_cpu(void*ctx,unsigned cpu){
+ assert(ctx==&f&&cpu==rt.cpu++&&rt.sections==4);
+ rt.sections=0;return 1;
+}
+static int rt_wait_begin(void*ctx,unsigned us){
+ assert(ctx==&f&&!f.held&&rt.cpu==3);
+ assert(!rt.wait_us?us==IWL_FW_ALIVE_US:us==IWL_INIT_REPLY_US);
+ rt.wait_us=us;rt.tick=0;return 1;
+}
+static enum iwl_wait_state rt_wait_poll(void*ctx,int force){
+ assert(ctx==&f&&force&&!f.held);
+ return rt.tick*IWL_FW_ALIVE_STEP>=rt.wait_us?IWL_WAIT_TIMEOUT:IWL_WAIT_READY;
+}
+static int rt_sync(void*ctx,unsigned usec){
+ assert(ctx==&f&&usec==IWL_FW_ALIVE_STEP&&!f.held);
+ rt.tick++;
+ if(rt.tick!=2)return 1;
+ if(!rt.closed){
+  if(rt.mode==RT_RUNTIME_NO_ALIVE)return 1;
+  uint8_t*p=rt_rx+4096;
+  p[0]=112;p[4]=1;p[7]=0x80;w16(p+8,0xcafe);w32(p+48,SCD);w32(p+128,0x55550000);
+ }else if(f.kicks>rt.answered){
+  if(rt.mode==RT_NO_PAGING_ACK&&f.kicks==1)return 1;
+  const uint8_t*wire=rt_tx+IWL_CMD_RING_BYTES+(size_t)(f.kicks-1)*IWL_CMD_RT_STRIDE;
+  assert(f.kicks==++rt.answered);
+  uint8_t*p=rt_rx+(size_t)(rt.closed+1)*4096;
+  cal_ack(p,wire[0],f.kicks-1);
+  p[5]=(rt.mode==RT_MISMATCHED_ACK&&f.kicks==1)?0:wire[1];
+  f.prph[0x68/4]=f.kicks;
+ }else return 1;
+ assert(++rt.closed<=f.mmio[RX_POST/4]);
+ w16(rt_rx+IWL_RX_STATUS,rt.closed);
+ return 1;
+}
+static int rt_stop(void*ctx){
+ assert(ctx==&f&&!rt.stopped++&&rt.exposed&&!f.held&&!f.mmio[TX7/4]);
+ return rt.mode!=RT_AMBIGUOUS_STOP;
+}
+static void runtime_case(unsigned mode,enum iwl_runtime_result want){
+ run_session(SESSION_CAL_OK,IWL_INIT_CALIBRATED);
+ assert(session.runtime_ready&&session.calibration.epoch==EPOCH);
+ memset(&f,0,sizeof f);f.good=1;f.runtime=1;f.prph[0]=SCD;
+ memset(&rt,0,sizeof rt);rt.mode=mode;
+ memset(&runtime_session,0,sizeof runtime_session);
+ const struct iwl8265_boot_ops boot={
+  .ctx=&f,.preflight=rt_preflight,.start_rx=rt_start,.transfer=rt_transfer,.section=rt_section,
+  .cpu_done=rt_finish_cpu,.sync_rx=rt_sync,.stop=rt_stop,.wait={rt_wait_begin,rt_wait_poll}
+ };
+ const struct iwl8265_runtime_memory mem={&f,rt_prepare,rt_expose,rt_release};
+ const struct iwl8265_init_ops own={.boot=&boot,.bar=&bar,.sram_start=SCD-0x1000,.sram_end=SCD+0x1000,
+  .epoch=mode==RT_BAD_EPOCH?EPOCH:EPOCH+1,.cal_adapter=mode==RT_WRONG_ADAPTER?0x095b:0x095a};
+ const enum iwl_runtime_result seen=iwl8265_runtime_run(&runtime_session,&session,&mem,&own,firmware,sizeof firmware);
+ assert(seen==want);
+ if(want==IWL_RT_REJECTED){assert(!rt.prepared&&!rt.exposed&&!f.writes&&session.runtime_ready);return;}
+ if(want==IWL_RT_REPLAYED)assert(rt.chunk==10&&f.kicks==23&&rt.answered==23&&rt.released);
+ if(mode==RT_COLLISION)assert(!rt.exposed&&!rt.chunk&&!f.writes&&rt.released);
+ if(mode==RT_PAGE_TAMPER)assert(!f.kicks&&f.contained);
+ if(mode==RT_NO_PAGING_ACK)assert(f.kicks==1&&!rt.answered&&rt.stopped&&rt.released);
+ if(mode==RT_MISMATCHED_ACK)assert(f.kicks==1&&rt.answered==1&&f.contained&&!rt.released);
+ if(mode==RT_AMBIGUOUS_STOP)assert(f.kicks==23&&rt.stopped&&!rt.released);
+ assert(!session.runtime_ready&&session.calibration.phase==IWL_CAL_FAILED&&
+        runtime_session.pager.phase==IWL_PG_FAILED);
+ assert(iwl8265_runtime_run(&runtime_session,&session,&mem,&own,firmware,sizeof firmware)==IWL_RT_REJECTED);
+}
+static void runtime_cases(void){
+ runtime_case(RT_OK,IWL_RT_REPLAYED);
+ runtime_case(RT_BAD_EPOCH,IWL_RT_REJECTED);
+ runtime_case(RT_WRONG_ADAPTER,IWL_RT_REJECTED);
+ runtime_case(RT_COLLISION,IWL_RT_NO_DMA);
+ runtime_case(RT_PAGE_TAMPER,IWL_RT_QUARANTINE);
+ runtime_case(RT_RUNTIME_NO_ALIVE,IWL_RT_ALIVE);
+ runtime_case(RT_NO_PAGING_ACK,IWL_RT_DEADLINE);
+ runtime_case(RT_MISMATCHED_ACK,IWL_RT_QUARANTINE);
+ runtime_case(RT_AMBIGUOUS_STOP,IWL_RT_QUARANTINE);
+ puts("PASS: distinct regular firmware boot, exact wide paging ACK, 20 calibration replays and eight failed transitions");
 }
 int main(int argc,char**argv){
  if(argc==2){
@@ -417,6 +550,6 @@ int main(int argc,char**argv){
  assert(iwl8265_cmd_hw_poll(&q)==IWL_NVM_ERROR&&!r.valid&&f.contained);
  fixture();assert(open_hw());f.stuck=f.abort_fails=1;
  assert(!iwl8265_cmd_hw_close(&q)&&q.phase==IWL_CMD_HW_FAILED&&q.contained==2&&f.contained==1&&f.stop_waits==100);
- if(argc==2)sessions();
+ if(argc==2){sessions();runtime_cases();}
  puts("PASS: modeled command scheduler, seven NVM reads, receive publication, uncertain doorbell and guarded TX stop");
 }

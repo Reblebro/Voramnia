@@ -1,4 +1,4 @@
-#include "iwl8265_scan.h"
+#include "iwl8265_scan_rx.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -44,6 +44,37 @@ static void get_nvm(void){
   assert(received==IWL_NVM_ACCEPTED||received==IWL_NVM_COMPLETE);
  }
  assert(issued==7); /* regulatory section needs two real-size replies */
+}
+static void rx_cases(const struct iwl8265_scan_request*q,const uint8_t*beacon,size_t count){
+ const unsigned phy=0,mpdu=128,terminal=192;
+ uint8_t page[IWL_RX_PAGE]={0},only[IWL_RX_PAGE]={0};
+ w32(page+phy,72);page[phy+4]=0xc0;page[phy+7]=0x80;
+ w16(page+phy+8+20,1);w16(page+phy+8+22,1);
+ w32(page+mpdu,(unsigned)(12+count));page[mpdu+4]=0xc1;page[mpdu+7]=0x80;
+ w16(page+mpdu+8,(unsigned)count);
+ memcpy(page+mpdu+12,beacon,count);
+ w32(page+mpdu+12+count,3);w32(page+terminal,0x55550000u);
+ memcpy(only,page+mpdu,sizeof(only)-mpdu);
+ struct iwl8265_scan_rx rx={0};
+ struct iwl8265_scan_survey survey;
+ assert(iwl8265_scan_survey_start(&survey,q)&&iwl8265_scan_rx_begin(&rx,123,&survey));
+ assert(!iwl8265_scan_rx_begin(&rx,124,&survey));
+ assert(!iwl8265_scan_rx_page(&rx,123,&survey,only,sizeof only)&&!survey.count);
+ assert(!iwl8265_scan_rx_page(&rx,124,&survey,page,sizeof page)&&!survey.count);
+ assert(iwl8265_scan_rx_page(&rx,123,&survey,page,sizeof page)==1&&survey.count==1&&
+        !memcmp(survey.entries[0].ssid,"Vora",4));
+ assert(!iwl8265_scan_rx_page(&rx,123,&survey,only,sizeof only));
+ page[mpdu+7]=0;assert(!iwl8265_scan_rx_page(&rx,123,&survey,page,sizeof page));page[mpdu+7]=0x80;
+ page[mpdu+12+count]=2;assert(!iwl8265_scan_rx_page(&rx,123,&survey,page,sizeof page));
+ page[mpdu+12+count]=1;assert(!iwl8265_scan_rx_page(&rx,123,&survey,page,sizeof page));
+ page[mpdu+12+count]=3;
+ page[mpdu+11]=0x20;assert(!iwl8265_scan_rx_page(&rx,123,&survey,page,sizeof page));page[mpdu+11]=0;
+ page[phy+8+20]=0x81;assert(!iwl8265_scan_rx_page(&rx,123,&survey,page,sizeof page));
+ page[phy+8+20]=1;
+ page[phy+8+22]=6;assert(!iwl8265_scan_rx_page(&rx,123,&survey,page,sizeof page));page[phy+8+22]=1;
+ w32(page+terminal,0x003f0008);
+ assert(iwl8265_scan_rx_page(&rx,123,&survey,page,sizeof page)<0&&survey.phase==IWL_SCAN_DISCARDED&&!survey.count);
+ puts("PASS: legacy receive PHY/MPDU association, FCS and overrun checks, and bounded local beacon delivery");
 }
 int main(int argc,char**argv){
  if(argc==2){
@@ -106,6 +137,7 @@ int main(int argc,char**argv){
  struct iwl8265_scan_beacon ap;
  assert(iwl8265_scan_read_beacon(&req,1,beacon,45,&ap)&&ap.ssid_len==4&&
         !memcmp(ap.ssid,"Vora",4)&&ap.privacy&&ap.channel==1);
+ rx_cases(&req,beacon,45);
  assert(!iwl8265_scan_read_beacon(&req,6,beacon,45,&ap)&&!ap.ssid_len);
  assert(!iwl8265_scan_read_beacon(&req,1,beacon,44,&ap));
  beacon[44]=11;assert(!iwl8265_scan_read_beacon(&req,1,beacon,45,&ap));

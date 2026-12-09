@@ -45,6 +45,9 @@ struct iwl8265_init_session {
  /* Private host RAM. Sealed only after verified full stop; a later
     runtime owner must verify the same adapter and a distinct epoch. */
  struct iwl8265_calibration calibration;
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ unsigned runtime_ready; /* Set only after verified INIT stop and release. */
+#endif
 #endif
 };
 

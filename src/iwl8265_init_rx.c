@@ -74,14 +74,15 @@ static int closed_index(const struct iwl8265_init_rx*q,unsigned*closed){
 static const uint8_t *page_at(const struct iwl8265_init_rx*q,unsigned i){
  return q->memory+(size_t)(i+1)*IWL_RX_PAGE;
 }
-static int open_commands(struct iwl8265_init_rx*q,struct iwl8265_command*c,
+static int open_commands(struct iwl8265_init_rx*q,struct iwl8265_command*c,unsigned image,
  const struct iwl8265_fw_profile*profile,uint32_t scd,uint32_t low,uint32_t high,
  const struct iwl8265_init_command_buffers*b,int (*scheduler)(void*,uint32_t*),void*ctx){
  unsigned closed=0;
  if(!q||!q->valid)return -1;
- if(q->command)return -1;
- if(!c||!b||!profile||!b->tx||!b->nvm||
-    b->tx_bytes!=IWL_CMD_ARENA_BYTES||b->nvm_bytes<IWL_NVM_LIMIT||
+ if(q->command||image>IWL8265_RUNTIME)return -1;
+ const int runtime=image==IWL8265_RUNTIME;
+ if(!c||!b||!profile||!b->tx||(!runtime&&(!b->nvm||b->nvm_bytes<IWL_NVM_LIMIT))||
+    b->tx_bytes!=(runtime?IWL_CMD_RT_BYTES:IWL_CMD_ARENA_BYTES)||(runtime&&(b->nvm||b->nvm_bytes))||
     ((uintptr_t)b->tx&(IWL_RX_PAGE-1u))||
     !closed_index(q,&closed)||!layout_matches(q,q->staged)||
     !dma_range(b->tx_bus,b->tx_bytes)||
@@ -104,7 +105,7 @@ static int open_commands(struct iwl8265_init_rx*q,struct iwl8265_command*c,
    if(p[at+4]==1&&p[at+5]==0&&(p[at+7]&0x80)){
     if(iwl8265_rx_alive(p+at,len+4u)!=IWL8265_ALIVE_OK||
        (scheduler&&(!scheduler(ctx,&scd)||!scd)))goto failed;
-    if(!iwl8265_command_begin(c,IWL8265_INIT,profile,p+at,len+4,scd,low,high,
+    if(!iwl8265_command_begin(c,image,profile,p+at,len+4,scd,low,high,
                               b->tx,b->tx_bytes,b->tx_bus,b->nvm,b->nvm_bytes))goto failed;
     /* No request can have been posted before ALIVE. Remaining frames
        on this page aren't command replies and cannot retire slots. */
@@ -121,14 +122,22 @@ failed:
 int iwl8265_init_rx_open_commands(struct iwl8265_init_rx*q,struct iwl8265_command*c,
  const struct iwl8265_fw_profile*p,uint32_t scd,uint32_t low,uint32_t high,
  const struct iwl8265_init_command_buffers*b){
- return open_commands(q,c,p,scd,low,high,b,0,0);
+ return open_commands(q,c,IWL8265_INIT,p,scd,low,high,b,0,0);
 }
 int iwl8265_init_rx_open_live_commands(struct iwl8265_init_rx*q,struct iwl8265_command*c,
  const struct iwl8265_fw_profile*p,uint32_t low,uint32_t high,
  const struct iwl8265_init_command_buffers*b,int (*read_scd)(void*,uint32_t*),void*ctx){
  if(!read_scd)return -1;
- return open_commands(q,c,p,0,low,high,b,read_scd,ctx);
+ return open_commands(q,c,IWL8265_INIT,p,0,low,high,b,read_scd,ctx);
 }
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+int iwl8265_init_rx_open_runtime(struct iwl8265_init_rx*q,struct iwl8265_command*c,
+ const struct iwl8265_fw_profile*p,uint32_t low,uint32_t high,
+ const struct iwl8265_init_command_buffers*b,int (*read_scd)(void*,uint32_t*),void*ctx){
+ if(!read_scd)return -1;
+ return open_commands(q,c,IWL8265_RUNTIME,p,0,low,high,b,read_scd,ctx);
+}
+#endif
 enum iwl_nvm_result iwl8265_init_rx_drain(struct iwl8265_init_rx*q){
  unsigned closed=0;
  if(!q||!q->valid||!q->command)return IWL_NVM_ERROR;

@@ -37,4 +37,17 @@ enum iwl_init_session_result iwl8265_native_init_once(struct iwl8265_native_dma*
  struct iwl8265_init_session*,const struct iwl8265_init_ops*,const void*,size_t,
  struct iwl8265_scan_board*);
 #endif
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+#include "iwl8265_runtime_session.h"
+enum {
+ IWL_NATIVE_RUNTIME_BC=IWL_NATIVE_COMMAND_TX+IWL_CMD_RT_BYTES,
+ IWL_NATIVE_RUNTIME_CSS=IWL_NATIVE_RUNTIME_BC+IWL_CMD_BC_BYTES,
+ IWL_NATIVE_RUNTIME_BLOCKS=(IWL_NATIVE_RUNTIME_CSS+IWL_PG_PAGE+IWL_PG_BLOCK-1)&~(IWL_PG_BLOCK-1),
+ IWL_NATIVE_RUNTIME_BYTES=IWL_NATIVE_RUNTIME_BLOCKS+IWL_PG_BLOCKS*IWL_PG_BLOCK
+};
+_Static_assert(IWL_NATIVE_RUNTIME_BYTES%IWL_PG_BLOCK==0,"naturally aligned runtime extent");
+enum iwl_runtime_result iwl8265_native_runtime_once(struct iwl8265_native_dma*,
+ struct iwl8265_runtime_session*,struct iwl8265_init_session*,const struct iwl8265_init_ops*,
+ const void*,size_t);
+#endif
 #endif
