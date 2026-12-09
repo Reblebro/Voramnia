@@ -78,30 +78,33 @@ def choose_firmware(root, chosen, fetch, tell):
     return fetch_firmware(fetch)
 
 
-def run(kit, status_only, chosen, *, key_hash, efi_hash, ask=input, tell=print, fetch=urlopen):
+def run(kit, status_only, chosen, *, key_hash, efi_hash, prior=13, target=14,
+        ask=input, tell=print, fetch=urlopen):
+    if (prior, target) not in ((13, 14), (14, 15)):
+        raise ValueError("Unsupported 8265 trial update.")
     mount = locate_trial_usb()
     medium = mount.stat().st_dev
     version = usb.manage(mount, "status")
     tell(f"Voramnia USB: {mount} | active Trial {version}")
     root = usb.folder(mount / usb.DATA)
-    if version == 14:
+    if version == target:
         verified(usb.read(root / DEST, SIZE))
-        tell("Trial 14 and its firmware are already verified. No changes.")
+        tell(f"Trial {target} and its firmware are already verified. No changes.")
         return False
     if status_only:
         return False
-    if version != 13:
-        raise ValueError("This installer expects signed Trial 13 to be active. No update applied.")
-    public = kit / "TRIAL-14-KEY.DER"
-    payload = kit / "14-update"
+    if version != prior:
+        raise ValueError(f"This installer expects signed Trial {prior} to be active. No update applied.")
+    public = kit / f"TRIAL-{target}-KEY.DER"
+    payload = kit / f"{target:02d}-update"
     key = usb.key(public)
-    if usb.digest(key) != key_hash or usb.bundle(payload, key)[:2] != (14, efi_hash):
-        raise ValueError("Trial 14's signing key or signed package did not match.")
-    if ask("Type UPDATE to put Trial 14 and its verified Intel firmware on that USB: ") != CONFIRM:
+    if usb.digest(key) != key_hash or usb.bundle(payload, key)[:2] != (target, efi_hash):
+        raise ValueError(f"Trial {target}'s signing key or signed package did not match.")
+    if ask(f"Type UPDATE to put Trial {target} and its verified Intel firmware on that USB: ") != CONFIRM:
         tell("Canceled. No update applied.")
         return False
     data = choose_firmware(root, chosen, fetch, tell)
-    if locate_trial_usb() != mount or mount.stat().st_dev != medium or usb.manage(mount, "status") != 13:
+    if locate_trial_usb() != mount or mount.stat().st_dev != medium or usb.manage(mount, "status") != prior:
         raise ValueError("The mounted trial USB changed. No update applied.")
     with usb.lock(usb.folder(mount / usb.DATA)):
         if locate_trial_usb() != mount or mount.stat().st_dev != medium:
@@ -111,19 +114,20 @@ def run(kit, status_only, chosen, *, key_hash, efi_hash, ask=input, tell=print, 
         else:
             usb.write_atomically(root / DEST, data)
         verified(usb.read(root / DEST, SIZE))
-    if locate_trial_usb() != mount or mount.stat().st_dev != medium or usb.manage(mount, "status") != 13:
+    if locate_trial_usb() != mount or mount.stat().st_dev != medium or usb.manage(mount, "status") != prior:
         raise ValueError("The USB changed after staging its firmware. The boot file was not updated.")
     installed = usb.manage(mount, "apply-pinned", payload, public, key_hash, efi_hash)
-    if installed != 14 or usb.manage(mount, "status") != 14:
-        raise ValueError("Trial 14 could not be confirmed; do not reboot into the USB yet.")
+    if installed != target or usb.manage(mount, "status") != target:
+        raise ValueError(f"Trial {target} could not be confirmed; do not reboot into the USB yet.")
     verified(usb.read(root / DEST, SIZE))
-    tell("Trial 14 verified. Safely eject the USB. On restart, press F12, select the USB, then T and Y.")
+    tell(f"Trial {target} verified. Safely eject the USB. On restart, press F12, select the USB, then T and Y.")
     return True
 
 
-def main():
-    from trial14_pin import KEY, EFI
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(key=None, efi=None, *, prior=13, target=14):
+    if key is None or efi is None:
+        from trial14_pin import KEY as key, EFI as efi
+    parser = argparse.ArgumentParser(description=f"Apply signed Voramnia Trial {target} to the USB.")
     parser.add_argument("--status", action="store_true", help="Inspect without applying the update")
     parser.add_argument("--firmware", type=Path, help="Use this exact local Intel firmware file")
     args = parser.parse_args()
@@ -132,7 +136,8 @@ def main():
             raise ValueError("Use a normal Pop!_OS terminal without sudo.")
         if not args.status and not sys.stdin.isatty():
             raise ValueError("Use an interactive terminal so you can confirm the USB.")
-        run(Path(__file__).resolve().parent, args.status, args.firmware, key_hash=KEY, efi_hash=EFI)
+        run(Path(__file__).resolve().parent, args.status, args.firmware,
+            key_hash=key, efi_hash=efi, prior=prior, target=target)
     except (OSError, ValueError, subprocess.SubprocessError, KeyError, EOFError, lzma.LZMAError) as err:
         parser.exit(1, f"Voramnia USB: {err}\n")
 

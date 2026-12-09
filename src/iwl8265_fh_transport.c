@@ -62,45 +62,86 @@ int iwl8265_fh_transfer(struct iwl8265_fh*t,const struct iwl8265_chunk*c,
  if(ack)*ack=0;
  if(!usable(t)||t->failed||!t->booting||!c||!w||!ack||c->cpu!=t->cpu||
     c->ticket!=t->ticket+1||!c->ticket)return 0;
+ t->phase=IWL_FH_PLAN;t->observations=0;
  struct iwl8265_fh_write official[IWL8265_FH_WRITES];
  if(!iwl8265_upload_fh(c,t->staging_bus,official))return sticky(t,0);
  for(unsigned i=0;i<IWL8265_FH_WRITES;i++)
   if(w[i].reg!=official[i].reg||w[i].value!=official[i].value)return sticky(t,0);
+
+ t->phase=IWL_FH_LEASE;
  if(!t->io->nic_enter(ctx(t)))return sticky(t,0);
- uint32_t bank=0;
- int armed=0,complete=0;
- int ok=tx_off(t)&&clear_tx(t)&&t->io->prph_read(ctx(t),LMPM_CHICK,&bank)&&bank!=UINT32_MAX&&
-        !(bank&EXTENDED);
- if(ok&&c->extended){
+ unsigned may_be_armed=0;
+ t->phase=IWL_FH_OTHER_TX;
+ if(!tx_off(t))goto before;
+ t->phase=IWL_FH_STALE;
+ if(!clear_tx(t))goto before;
+ uint32_t bank=0,mask=0;
+ t->phase=IWL_FH_BANK;
+ if(!t->io->prph_read(ctx(t),LMPM_CHICK,&bank)||bank==UINT32_MAX||(bank&EXTENDED))goto before;
+ if(c->extended){
   uint32_t current=0;
   t->saved_bank=bank;t->bank_changed=1;
-  ok=t->io->prph_write(ctx(t),LMPM_CHICK,bank|EXTENDED)&&
-     t->io->prph_read(ctx(t),LMPM_CHICK,&current)&&current==(bank|EXTENDED);
+  if(!t->io->prph_write(ctx(t),LMPM_CHICK,bank|EXTENDED)||
+     !t->io->prph_read(ctx(t),LMPM_CHICK,&current)||current!=(bank|EXTENDED))goto before;
  }
- if(ok)ok=t->io->rx.publish_buffers(ctx(t));
- for(unsigned i=0;ok&&i<IWL8265_FH_WRITES;i++){
-  if(i==IWL8265_FH_WRITES-1)armed=1; /* A failing write may still have reached the card. */
-  ok=wr(t,w[i].reg,w[i].value);
+ t->phase=IWL_FH_BUFFER;
+ if(!t->io->rx.publish_buffers(ctx(t)))goto before;
+ t->phase=IWL_FH_DESCRIPTOR;
+ for(unsigned i=0;i<IWL8265_FH_WRITES;i++){
+  if(i==IWL8265_FH_WRITES-1)may_be_armed=1;
+  if(!wr(t,w[i].reg,w[i].value))goto before;
  }
- /* Poll latched status with PCI INTx disabled by the owning backend.
-    Do not use a previously pending reply or any ordinary TX queue. */
- for(unsigned i=0;ok&&i<=10000;i++){
-  uint32_t a=0,b=0;
-  if(!sample(t,&a,&b)||!tx_off(t)){ok=0;break;}
-  if((a&INT_TX)&&(b&FH_TX)){complete=clear_tx(t);break;}
-  if(i==10000||!t->io->rx.wait_us(ctx(t),50))break;
+ t->observations|=IWL_FH_DOORBELL;
+ /* The legacy Intel transport releases MAC_ACCESS_REQ after launching a
+    transfer. Poll only the always-accessible CSR latch while it is clear. */
+ t->phase=IWL_FH_LEAVE;
+ if(!t->io->nic_leave(ctx(t)))return sticky(t,0);
+
+ for(unsigned i=0;i<=10000;i++){
+  uint32_t csr=0,fh=0;
+  if(!rd(t,CSR_INT,&csr)||!rd(t,CSR_FH_INT,&fh)){
+   t->phase=IWL_FH_FATAL;return sticky(t,0);
+  }
+  if(csr&INT_TX)t->observations|=IWL_FH_CSR_SEEN;
+  if(fh&FH_TX)t->observations|=IWL_FH_RAW_SEEN;
+  if((csr&INT_FATAL)||(fh&FH_ERR)){
+   t->observations|=IWL_FH_ERROR_SEEN;t->phase=IWL_FH_FATAL;
+   return sticky(t,0);
+  }
+  /* Upstream's non-ICT flow-handler completion uses the fresh CSR TX
+     summary. The raw FH bits may be absent; raw FH alone is insufficient. */
+  if(csr&INT_TX){
+   t->phase=IWL_FH_ACK_LEASE;
+   if(!t->io->nic_enter(ctx(t)))return sticky(t,0);
+   t->phase=IWL_FH_ACK_CLEAR;
+   uint32_t current=0,raw=0;
+   if(!tx_off(t)||!rd(t,CSR_INT_MASK,&mask)||mask!=INT_TX||
+      !sample(t,&current,&raw)||!(current&INT_TX)||
+      !wr(t,CSR_INT,INT_TX)||!wr(t,CSR_FH_INT,FH_TX)||
+      !sample(t,&current,&raw)||(current&INT_TX)||(raw&FH_TX))goto before;
+   t->phase=IWL_FH_BANK_RESTORE;
+   if(!restore_bank(t))goto before;
+   t->phase=IWL_FH_ACK_LEAVE;
+   if(!t->io->nic_leave(ctx(t)))return sticky(t,0);
+   t->ticket=c->ticket;*ack=c->ticket;t->phase=IWL_FH_COMPLETE;return 1;
+  }
+  if(i==10000){t->phase=IWL_FH_NO_COMPLETION;return sticky(t,0);}
+  if(!t->io->rx.wait_us(ctx(t),50)){t->phase=IWL_FH_CLOCK;return sticky(t,0);}
  }
- /* On a partial or timed-out transfer, only the shutdown path can
-    establish that it is safe to change the SRAM window again. */
- if((!armed||complete)&&!restore_bank(t))ok=0;
- const int leave=t->io->nic_leave(ctx(t));
- if(!ok||!complete||!leave)return sticky(t,0);
- t->ticket=c->ticket;*ack=c->ticket;return 1;
+ return sticky(t,0);
+
+before:
+ /* If the service request may have been issued, only verified shutdown
+    can release the bank on this failing path, and no buffer is reused. */
+ if(!may_be_armed&&!restore_bank(t))t->phase=IWL_FH_BANK_RESTORE;
+ if(!t->io->nic_leave(ctx(t)))t->phase=IWL_FH_ACK_LEAVE;
+ return sticky(t,0);
 }
 
 int iwl8265_fh_section(struct iwl8265_fh*t,unsigned cpu,unsigned n){
  if(!usable(t)||!t->booting||t->failed||cpu!=t->cpu||!n||n!=t->sections+1||n>(cpu==1?5u:4u))
   return 0;
+ t->phase=IWL_FH_SECTION;
  if(!t->io->nic_enter(ctx(t)))return sticky(t,0);
  unsigned shift=cpu==1?0:16;
  uint32_t val=0;
@@ -112,6 +153,7 @@ int iwl8265_fh_section(struct iwl8265_fh*t,unsigned cpu,unsigned n){
 int iwl8265_fh_cpu_done(struct iwl8265_fh*t,unsigned cpu){
  if(!usable(t)||!t->booting||t->failed||cpu!=t->cpu||cpu<1||cpu>2||
     t->sections!=(cpu==1?5u:4u))return 0;
+ t->phase=IWL_FH_SECTION;
  if(!t->io->nic_enter(ctx(t)))return sticky(t,0);
  int ok=wr(t,FH_LOAD_STATUS,cpu==1?0xffffu:UINT32_MAX);
  int leave=t->io->nic_leave(ctx(t));

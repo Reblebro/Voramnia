@@ -361,3 +361,12 @@ photo of the final QR screen. Power off afterward and leave keys alone at the
 next chooser for exact Trial 10 recovery. If the chooser itself fails,
 `python3 thinkpad_restore10.py` restores the verified Trial 10 EFI from
 Pop!_OS; it does not need to remove the separate firmware data file.
+
+### Trial 15 signed USB installer
+
+With Trial 14 active, apply the signed upgrade using
+`python3 thinkpad_trial15.py` from the extracted kit while the external
+VORAMNIA drive is mounted in Pop!_OS. It reuses Trial 14's verified Intel
+firmware and touches only the authenticated USB. F12 then T and Y starts the
+one-time test. Its photo shows the exact step at which the card responded or
+stopped. Power off after the report; the Trial 10 default is unchanged.

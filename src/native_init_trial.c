@@ -188,14 +188,14 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
  out->ran=1;
  out->result=iwl8265_native_boot_once(&t.dma,&ops,b->wlan_firmware,IWL8265_FIRMWARE_BYTES);
  out->stage=t.link.stage;
- out->chunks=t.fh.ticket;
+ out->chunks=t.fh.ticket;out->transfer=t.fh.phase;out->observations=t.fh.observations;
 }
 
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
- static const char fmt[]="VORA-INIT1 T=14 P=00 D=00 L=00 A=00 R=00 C=00";
+ static const char fmt[]="VORA-INIT2 T=15 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00";
  _Static_assert(sizeof fmt==INIT_REPORT_LEN,"INIT report size");
  for(size_t i=0;i<sizeof fmt;i++)out[i]=fmt[i];
- const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks};
+ const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,s->transfer,s->observations};
  for(unsigned i=0;i<sizeof values/sizeof values[0];i++){
   out[18+i*5]=(char)('0'+values[i]/10);out[19+i*5]=(char)('0'+values[i]%10);
  }

@@ -443,3 +443,29 @@ to reach the known-good desktop.
 
 References: [Intel's PCIe driver startup and shutdown](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c)
 and [Intel 8265 device configuration](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/cfg/8000.c).
+
+### Trial 15: match the legacy 8265 service completion path
+
+Trial 14 could report zero acknowledged chunks without distinguishing whether
+the first descriptor was posted or why it failed. Trial 15 posts only
+the reviewed service request and releases MAC access before polling the CSR
+TX summary, matching the upstream 8000-series legacy driver. An unasserted
+raw Flow Handler bit is not a reason to discard an otherwise fresh CSR
+summary; raw status alone still cannot advance the transfer. Stale summary,
+ordinary TX activity, interrupt-mask drift and controller errors are refused.
+The extended SRAM bank and staging window stay reserved until verified
+completion or shutdown. Uncertain shutdown still quarantines the buffers.
+
+The new `VORA-INIT2 T=15 P=pp D=dd L=ll A=aa R=rr C=cc X=xx F=ff`
+report adds the specific transfer step and four flags: request written,
+fresh CSR summary seen, raw TX bit seen, and controller error seen. No
+raw register contents, device addresses, or personal data are reported.
+The signed installer requires the active Trial 14 version and reuses its
+verified firmware. Exact Trial 10 remains the normal boot.
+
+The register model deliberately provides a valid CSR summary without a raw
+bit, and only after releasing MAC access. Raw-only and stale status remain
+negative tests. A real hardware response still requires the physical trial.
+
+References: [legacy firmware upload and MAC lease](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c),
+[legacy TX completion interpretation](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/rx.c).

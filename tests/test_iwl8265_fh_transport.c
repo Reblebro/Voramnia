@@ -4,13 +4,13 @@
 #include <string.h>
 static struct mock {
  uint32_t regs[0x2000/4],bank;
- unsigned held,armed,finished,ticks,stale_stuck,late_summary,no_completion;
+ unsigned held,armed,finished,ticks,stale_stuck,late_summary,no_completion,no_raw;
  unsigned no_master,cleared,restored,bar_writes,buffer_publications;
 } m;
 static int enter(void*c){(void)c;assert(!m.held);m.held=1;return 1;}
 static int leave(void*c){(void)c;assert(m.held);m.held=0;return 1;}
 static int read(void*c,uint32_t reg,uint32_t*out){
- (void)c;assert(m.held&&reg<sizeof m.regs&&!(reg&3));
+ (void)c;assert((m.held||reg==8||reg==16)&&reg<sizeof m.regs&&!(reg&3));
  *out=m.regs[reg/4];return 1;
 }
 static int write(void*c,uint32_t reg,uint32_t v){
@@ -24,9 +24,9 @@ static int write(void*c,uint32_t reg,uint32_t v){
  return 1;
 }
 static int tick(void*c,unsigned us){
- (void)c;assert(m.held&&(us==10||us==50));
+ (void)c;assert((m.held&&us==10)||(!m.held&&us==50));
  if(m.regs[0x1e20/4]&&++m.ticks==2&&!m.no_completion){
-  m.regs[0x10/4]|=1;
+  if(!m.no_raw)m.regs[0x10/4]|=1;
   if(!m.late_summary&&(m.regs[12/4]&(1u<<27)))m.regs[8/4]|=1u<<27;
   m.finished++;
  }
@@ -63,8 +63,13 @@ int main(void){
  for(unsigned i=1;i<=4;i++)assert(iwl8265_fh_section(&t,2,i));
  assert(iwl8265_fh_cpu_done(&t,2)&&m.regs[0x1af0/4]==UINT32_MAX);
  assert(iwl8265_fh_stop(&t)&&m.restored&&m.cleared&&t.closed&&!iwl8265_fh_stop(&t));
+ fixture();m.no_raw=1;
+ assert(iwl8265_fh_transfer(&t,&ch,writes,&ack)&&ack==1&&
+        t.phase==IWL_FH_COMPLETE&&t.observations==(IWL_FH_DOORBELL|IWL_FH_CSR_SEEN));
+ assert(iwl8265_fh_stop(&t));
  fixture();m.late_summary=1;
- assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!ack&&m.bank==1&&t.failed);
+ assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!ack&&m.bank==1&&t.failed&&
+        t.phase==IWL_FH_NO_COMPLETION&&t.observations==(IWL_FH_DOORBELL|IWL_FH_RAW_SEEN));
  assert(iwl8265_fh_stop(&t)&&!m.bank);
  fixture();m.no_completion=1;m.no_master=1;
  assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&m.ticks==10000&&m.bank==1);

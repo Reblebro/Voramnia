@@ -11,11 +11,20 @@ struct iwl8265_fh_io {
  int (*bus_master_clear)(void*);  /* Clear and verify PCI command on this function. */
  int (*release_link)(void*);      /* Restore clock/memory state after stop. */
 };
+enum iwl8265_fh_phase {
+ IWL_FH_NONE, IWL_FH_PLAN, IWL_FH_LEASE, IWL_FH_OTHER_TX, IWL_FH_STALE,
+ IWL_FH_BANK, IWL_FH_BUFFER, IWL_FH_DESCRIPTOR, IWL_FH_LEAVE, IWL_FH_FATAL,
+ IWL_FH_NO_COMPLETION, IWL_FH_CLOCK, IWL_FH_ACK_LEASE, IWL_FH_ACK_CLEAR,
+ IWL_FH_BANK_RESTORE, IWL_FH_ACK_LEAVE, IWL_FH_COMPLETE, IWL_FH_SECTION
+};
+enum { IWL_FH_DOORBELL=1, IWL_FH_CSR_SEEN=2, IWL_FH_RAW_SEEN=4, IWL_FH_ERROR_SEEN=8 };
 struct iwl8265_fh {
  const struct iwl8265_fh_io*io;
  uint64_t staging_bus;
  uint32_t saved_bank;
  unsigned ticket,cpu,sections,failed,booting,closed,bank_changed;
+ enum iwl8265_fh_phase phase;
+ unsigned observations;
 };
 int iwl8265_fh_start(struct iwl8265_fh*,const struct iwl8265_rx_layout*);
 int iwl8265_fh_transfer(struct iwl8265_fh*,const struct iwl8265_chunk*,

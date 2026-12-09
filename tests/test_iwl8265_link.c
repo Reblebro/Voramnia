@@ -66,7 +66,7 @@ static int write(void*c,uint32_t a,uint32_t v){
   assert(m.issued&&m.stage_ok&&m.csr[0xc/4]==(1u<<27));
   assert(m.csr[0x1948/4]==0x18101000&&m.csr[0x194c/4]);
   m.transfers++;
-  if(!m.broken){m.csr[8/4]|=1u<<27;m.csr[16/4]|=1;}
+
  }
  m.csr[a/4]=v;
  return 1;
@@ -74,6 +74,10 @@ static int write(void*c,uint32_t a,uint32_t v){
 static int delay(void*c,unsigned us){
  assert(c==&m&&us&&us<=5500);
  m.waited+=us;
+ /* No raw FH bit on this model. The summary only appears once the lease
+    is released and the service channel has been started. */
+ if(us==50&&!m.held&&!m.broken&&m.transfers&&m.csr[0x1e20/4]&&!(m.csr[8/4]&(1u<<27)))
+  m.csr[8/4]|=1u<<27;
  return 1;
 }
 static int publish(void*c){assert(c==&m&&m.held&&m.buf_live&&(m.cmd&4));m.plugs++;return 1;}

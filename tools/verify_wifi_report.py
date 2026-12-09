@@ -21,6 +21,13 @@ DMA_PATTERN = re.compile(r"VORA-DMA1 T=13 P=([0-9]{2}) D=(0[01234]) N=(0[0-8]) B
 DMA_MODE = ("UNKNOWN", "TRANSLATION INACTIVE", "PROTECTION ACTIVE", "PROTECTION REQUIRED", "SCOPE NOT PROVED")
 INIT_PATTERN = re.compile(r"VORA-INIT1 T=14 P=([0-9]{2}) D=(0[0-4]) "
                           r"L=([0-9]{2}) A=([0-9]{2}) R=(0[0-2]) C=([0-9]{2})")
+INIT_TRACE_PATTERN = re.compile(r"VORA-INIT2 T=15 P=([0-9]{2}) D=(0[0-4]) "
+                                r"L=([0-9]{2}) A=([0-9]{2}) R=(0[0-2]) C=([0-9]{2}) "
+                                r"X=([0-9]{2}) F=([0-9]{2})")
+TRANSFER = ("NONE", "PLAN", "MAC LEASE", "UNEXPECTED TX QUEUE", "STALE COMPLETION",
+            "SRAM BANK CHECK", "BUFFER CHECK", "DESCRIPTOR WRITE", "MAC RELEASE", "DEVICE ERROR",
+            "NO NEW TX SUMMARY", "TIMER FAILURE", "ACK LEASE", "ACK CLEAR", "SRAM RESTORE",
+            "ACK LEASE RELEASE", "CHUNK ACKNOWLEDGED", "CPU SECTION MARKER")
 INIT_STAGES = ("NONE", "PCI", "CSR", "OWNERSHIP", "RESET", "CLOCK", "MAC ACCESS",
                "RF SWITCH", "QUIET QUEUES", "LIVE DMA POLICY", "BME", "RX SETUP",
                "FIRMWARE TRANSFER", "WAIT ALIVE")
@@ -38,8 +45,9 @@ def decode(path):
         code = zxingcpp.read_barcode(frame, formats=zxingcpp.BarcodeFormat.QRCode)
     if not code:
         raise ValueError("No supported offline Wi-Fi report in the image")
-    if match := INIT_PATTERN.fullmatch(code.text):
-        pci, dma, stage, result, timer, chunks = map(int, match.groups())
+    trace = INIT_TRACE_PATTERN.fullmatch(code.text)
+    if match := trace or INIT_PATTERN.fullmatch(code.text):
+        pci, dma, stage, result, timer, chunks, *more = map(int, match.groups())
         if (not 0 < pci < len(NATIVE) or stage >= len(INIT_STAGES)
                 or result >= len(INIT_RESULTS) or chunks > 11
                 or (result and (pci != 10 or dma != 1 or not timer))
@@ -47,9 +55,19 @@ def decode(path):
                 or (chunks and stage not in (12, 13))
                 or (result in (6, 7, 8, 9, 10) and (stage, chunks) != (13, 11))):
             raise ValueError("Inconsistent Trial 14 INIT report")
-        return {"trial": 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
+        info = {"trial": 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
                 "stage": INIT_STAGES[stage], "result": INIT_RESULTS[result],
                 "timer": TIMER[timer], "chunks": chunks, "raw_report": code.text}
+        if trace:
+            sub, flags = more
+            if (sub >= len(TRANSFER) or flags > 15 or ((sub or flags) and stage not in (12, 13))
+                    or (flags & 14 and not flags & 1)
+                    or (result in (6, 7, 8, 9, 10) and (sub != 17 or flags & 3 != 3))):
+                raise ValueError("Inconsistent Trial 15 transfer trace")
+            info.update(transfer=TRANSFER[sub], doorbell_written=bool(flags & 1),
+                        new_csr_summary=bool(flags & 2), raw_fh_bit_seen=bool(flags & 4),
+                        error_bit_seen=bool(flags & 8))
+        return info
     if match := DMA_PATTERN.fullmatch(code.text):
         pci, dma, units, bar = map(int, match.groups())
         if not 0 < pci < len(NATIVE) or (bar and pci != 10) or (dma and not units):

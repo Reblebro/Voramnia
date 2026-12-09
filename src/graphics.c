@@ -144,6 +144,13 @@ void draw_native_wifi(const struct boot_info*b,const struct native_wifi_status*s
 #endif
 #ifdef VORAMNIA_8265_INIT_TRIAL
 static const char*init_detail(const struct native_init_report*s){
+ static const char*const sub[]={"", "TRANSFER PLAN", "MAC ACCESS LEASE",
+  "UNEXPECTED TX QUEUE", "STALE COMPLETION", "SRAM BANK CHECK","BUFFER CHECK",
+  "DESCRIPTOR WRITE","MAC RELEASE","DEVICE ERROR","NO NEW TX SUMMARY","TIMER FAILED",
+  "ACK LEASE","ACK CLEAR CHECK","SRAM RESTORE","ACK LEASE RELEASE",
+  "CHUNK ACKNOWLEDGED","CPU SECTION MARKER"};
+ if(s->stage==IWL_LINK_UPLOAD&&s->transfer&&(unsigned)s->transfer<sizeof sub/sizeof sub[0])
+  return sub[s->transfer];
  static const char*const stage[]={"NO DEVICE CHANGES","PCI ACCESS","CONTROL REGISTERS",
   "FIRMWARE OWNERSHIP","LOCAL CARD RESET","CLOCK WAKE","MAC ACCESS","RADIO SWITCH BLOCKED",
   "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE"};
@@ -174,7 +181,7 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  const int x=(cx1-620)/2,y=(cy1-414)/2;
  rect(0,0,cx1,cy1,0x0a1422);rect(x,y,620,414,0x64a4bf);
  rect(x+1,y+1,618,412,0x142239);rect(x+1,y+1,618,44,0x19506a);
- text(x+22,y+15,"VORAMNIA TRIAL 14",2,0xffffff);
+ text(x+22,y+15,"VORAMNIA TRIAL 15",2,0xffffff);
  text(x+20,y+68,"INTEL 8265 FIRMWARE STARTUP",2,0xa9daed);
  text(x+20,y+100,"NATIVE KERNEL / ONE-BOOT DIAGNOSTIC",1,0x8ecdc2);
  rect(x+18,y+124,584,34,0x0a1627);
