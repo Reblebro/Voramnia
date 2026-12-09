@@ -21,4 +21,20 @@ struct iwl8265_native_dma {
 };
 enum iwl8265_boot_result iwl8265_native_boot_once(
  struct iwl8265_native_dma*,const struct iwl8265_boot_ops*,const void*,size_t);
+#ifdef VORAMNIA_8265_COMMAND_LAB
+#include "iwl8265_init_session.h"
+/* Same physical allocator and one contiguous, quarantinable lease.
+ * The separately reserved private CPU NVM never lies in this range. */
+enum {
+ IWL_NATIVE_COMMAND_STAGE=IWL_INIT_RX_BYTES,
+ IWL_NATIVE_COMMAND_WARM=IWL_NATIVE_COMMAND_STAGE+IWL8265_CHUNK_MAX,
+ IWL_NATIVE_COMMAND_TX=IWL_NATIVE_COMMAND_WARM+PAGE_SIZE,
+ IWL_NATIVE_COMMAND_BC=IWL_NATIVE_COMMAND_TX+IWL_CMD_ARENA_BYTES,
+ IWL_NATIVE_COMMAND_BYTES=IWL_NATIVE_COMMAND_BC+IWL_CMD_BC_BYTES
+};
+_Static_assert(IWL_NATIVE_COMMAND_BYTES%PAGE_SIZE==0,"whole mapped reservation");
+enum iwl_init_session_result iwl8265_native_init_once(struct iwl8265_native_dma*,
+ struct iwl8265_init_session*,const struct iwl8265_init_ops*,const void*,size_t,
+ struct iwl8265_scan_board*);
+#endif
 #endif

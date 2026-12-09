@@ -70,11 +70,17 @@ $(error INIT_8265_TRIAL requires DMA_8265_PREFLIGHT=1)
 endif
 CFLAGS += -DVORAMNIA_8265_INIT_TRIAL
 endif
+ifeq ($(NATIVE_8265_COMMAND_LAB),1)
+ifneq ($(INIT_8265_TRIAL):$(VM_STORAGE),1:)
+$(error NATIVE_8265_COMMAND_LAB requires the one-boot INIT trial with no VM storage)
+endif
+CFLAGS += -DVORAMNIA_8265_COMMAND_LAB
+endif
 # Rebuild when storage mode changes, even without make clean.
 .PHONY: FORCE
 build/.mode: FORCE
 	mkdir -p build
-	@printf "%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" "$(RELAY_LAB)" "$(SIGNED_RELAY_LAB)" "$(LAB_CANDIDATE)" "$(LAB_KEY_H)" "$(FIRMWARE_DESKTOP)" "$(NATIVE_8265_LAB)" "$(NATIVE_8265_TRIAL)" "$(DMA_8265_PREFLIGHT)" "$(INIT_8265_TRIAL)" > build/.mode.new
+	@printf "%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" "$(RELAY_LAB)" "$(SIGNED_RELAY_LAB)" "$(LAB_CANDIDATE)" "$(LAB_KEY_H)" "$(FIRMWARE_DESKTOP)" "$(NATIVE_8265_LAB)" "$(NATIVE_8265_TRIAL)" "$(DMA_8265_PREFLIGHT)" "$(INIT_8265_TRIAL)" "$(NATIVE_8265_COMMAND_LAB)" > build/.mode.new
 	@cmp -s build/.mode.new $@ || cp build/.mode.new $@
 	@rm -f build/.mode.new
 SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
@@ -107,6 +113,9 @@ SOURCES += dmar_native_preflight dmar_guard iwl8265_native_platform
 endif
 ifeq ($(INIT_8265_TRIAL),1)
 SOURCES += native_init_trial pcie_ecam pcie_aer_read iwl8265_route iwl8265_fw_profile uefi_8265_firmware iwl8265_link iwl8265_native_dma iwl8265_fh_transport iwl8265_boot_core iwl8265_fw iwl8265_upload iwl8265_rx iwl8265_legacy_rx
+endif
+ifeq ($(NATIVE_8265_COMMAND_LAB),1)
+SOURCES += iwl8265_init_session iwl8265_cmd_bus iwl8265_cmd_hw iwl8265_init_rx iwl8265_command iwl8265_nvm iwl8265_scan_board
 endif
 OBJECTS := $(LAB_OBJECTS) $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
@@ -147,7 +156,7 @@ build/EFI/BOOT/BOOTX64.EFI: $(OBJECTS)
 	$(LINK) /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:x64 /dynamicbase /timestamp:0 /out:$@ $(OBJECTS)
 build/voramnia.img: build/EFI/BOOT/BOOTX64.EFI tools/mkimage.py
 	python3 tools/mkimage.py $< $@
-CMD_HW_TEST_SOURCES := tests/test_iwl8265_cmd_hw.c src/iwl8265_init_session.c src/iwl8265_scan.c src/iwl8265_cmd_hw.c src/iwl8265_cmd_bus.c src/iwl8265_init_rx.c src/iwl8265_command.c src/iwl8265_nvm.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c
+CMD_HW_TEST_SOURCES := tests/test_iwl8265_cmd_hw.c src/iwl8265_init_session.c src/iwl8265_scan_board.c src/iwl8265_cmd_hw.c src/iwl8265_cmd_bus.c src/iwl8265_init_rx.c src/iwl8265_command.c src/iwl8265_nvm.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c
 HOST_TEST_CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined
 build/test_iwl8265_cmd_hw: $(CMD_HW_TEST_SOURCES) $(wildcard src/*.h)
 	mkdir -p build
@@ -198,11 +207,13 @@ test: all build/test_iwl8265_cmd_hw
 	./build/test_iwl8265_command
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_init_rx.c src/iwl8265_init_rx.c src/iwl8265_command.c src/iwl8265_nvm.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_init_rx
 	./build/test_iwl8265_init_rx
-	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_scan.c src/iwl8265_scan.c src/iwl8265_nvm.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_scan
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_scan.c src/iwl8265_scan.c src/iwl8265_scan_board.c src/iwl8265_nvm.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_scan
 	./build/test_iwl8265_scan
-	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_calibration.c src/iwl8265_calibration.c src/iwl8265_paging.c src/iwl8265_scan.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_calibration
+	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_calibration.c src/iwl8265_calibration.c src/iwl8265_paging.c src/iwl8265_scan.c src/iwl8265_scan_board.c src/iwl8265_fw_profile.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_calibration
 	./build/test_iwl8265_calibration
 	./build/test_iwl8265_cmd_hw
+	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -DVORAMNIA_8265_COMMAND_LAB -Isrc tests/test_iwl8265_native_cmd.c src/iwl8265_native_dma.c src/dmar_guard.c src/memory.c -o build/test_iwl8265_native_cmd
+	./build/test_iwl8265_native_cmd
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_iwl8265_rx.c src/iwl8265_rx.c src/iwl8265_upload.c src/iwl8265_fw.c src/update_manifest.c -o build/test_iwl8265_rx
 	./build/test_iwl8265_rx
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_uefi_pci_dma.c src/uefi_pci_dma.c -o build/test_uefi_pci_dma

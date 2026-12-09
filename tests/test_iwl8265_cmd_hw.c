@@ -249,7 +249,8 @@ static void run_session(unsigned scenario,enum iwl_init_session_result expected)
   .sync_rx=ses_sync,.stop=ses_stop,.wait={ses_wait_begin,ses_wait_poll}
  };
  const struct iwl8265_init_memory memory={&f,ses_prepare,ses_expose,ses_release};
- const struct iwl8265_init_ops ops={&boot,&bar,SCD-0x1000,SCD+0x1000,EPOCH};
+ const struct iwl8265_init_ops ops={.boot=&boot,.bar=&bar,.sram_start=SCD-0x1000,
+  .sram_end=SCD+0x1000,.epoch=EPOCH};
  struct iwl8265_scan_board result={.rx20=99,.nvm_version=88};
  memset(&f,0,sizeof f);f.good=1;f.prph[0]=SCD;
  f.uncertain=scenario==SESSION_DOORBELL_UNKNOWN;

@@ -332,3 +332,37 @@ data are synthetic. The current physical boot trial still stops
 after ALIVE: the new session is not a flashable Wi-Fi update, and
 does not implement calibration on the device, runtime scanning,
 association, IP, or in-system updates.
+
+## Lab 31: wire the guarded INIT session into the one-boot kernel
+
+The command session now has a real Voramnia PCI/MMIO backend under the
+additional `NATIVE_8265_COMMAND_LAB=1` build guard. It is not linked by
+a normal build or by the previous INIT option alone. The boot allocator
+claims one coherent extent below 4 GiB with distinct receive, upload,
+Keep Warm, command-ring and byte-count windows. The private NVM scratch
+is not part of that extent. The firmware descriptor, owned page tables
+and live remapping policy must all agree; no setting is changed to force
+DMA through. The initial doorbell still publishes only eight buffers.
+
+Post-ALIVE, the backend checks the exact PCI function and command word,
+the upstream path and error status, the remapping policy, the MAC lease,
+and WB/UC mapping boundaries before providing the narrow command BAR
+operations. An independent scheduler address must agree with ALIVE and
+fit entirely in either device SRAM aperture, never in the gap. The
+[8265 SRAM geometry](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/cfg/8000.c#L521-L532)
+is an ABI reference, not linked driver code. The command phase has a
+separate measured six-second overall limit and the existing per-reply
+and poll caps. An untrusted path gets only exact PCI bus-master
+containment and an attributable route restore, never further BAR
+writes or any reclamation of the DMA lease.
+
+The terminal display and offline QR distinguish confirmed board
+settings, command timeout/failure, and unusable board data. A positive
+result means the card's settings were validated and the hardware was
+stopped; it is not network connectivity. QEMU verifies the kernel entry,
+missing-card refusal and both genuine/tampered firmware paths, and
+that the chooser still returns to byte-exact Trial 10. A register model
+and host allocation fixtures cover the active code paths, not a physical
+8265. This unsigned internal build is not an owner USB update. Actual
+INIT calibration, normal firmware operation and the first passive scan
+are still required before a meaningful network test.

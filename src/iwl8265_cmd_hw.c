@@ -9,9 +9,10 @@ enum {
  SCD_AGGR=0xa02e48,SCD_ENABLE=0xa02e54,
  TX_BASE0=0x19d0,TX_DMA0=0x1d00,TX_DMA7=0x1de0,TX_IDLE=0x1eb0,
  RX_PTR=0x1bc8,TX_KICK=0x460,
- FIFO_BIT=1u<<7,TX_ON=0x80000008u,TX_BITS=3u<<30,TX7_IDLE=(1u<<31)|(1u<<23),
+ FIFO_BIT=1u<<7,TX_ON=0x80000008u,TX_BITS=3u<<30,
  Q0_ACTIVE=0x1fu,Q0_STATUS_WRITE_MASK=0x017f0000u,Q0_DEACTIVATE=1u<<19
 };
+#define TX7_IDLE UINT32_C(0x80800000)
 static int apart(uint64_t a,size_t n,uint64_t b,size_t m){
  return n<=UINT64_MAX-a&&m<=UINT64_MAX-b&&(a+n<=b||b+m<=a);
 }

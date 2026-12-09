@@ -28,6 +28,8 @@ struct iwl8265_init_ops {
  const struct iwl8265_cmd_bar *bar;
  uint32_t sram_start,sram_end;
  uint64_t epoch;
+ /* Optional stricter platform aperture test, before scheduler setup. */
+ int (*sram_allowed)(uint32_t);
 };
 /* Zero-initialize once per owner epoch; keep outside all DMA windows.
  * The state and the temporary raw NVM are private to the driver. */

@@ -4,6 +4,9 @@
 #include "iwl8265_route.h"
 #include "iwl8265_fw_profile.h"
 #include "iwl8265_probe.h"
+#ifdef VORAMNIA_8265_COMMAND_LAB
+#include "iwl8265_native_cmd_policy.h"
+#endif
 
 #include "uefi_8265_firmware.h"
 enum { P_MEM=2, P_BME=4, P_INTX_OFF=0x400 };
@@ -13,6 +16,10 @@ struct trial {
  struct iwl8265_native_dma dma;
  struct native_wifi_timer timer;
  struct wifi_deadline window,total;
+#ifdef VORAMNIA_8265_COMMAND_LAB
+ struct wifi_deadline command_total;
+ unsigned command_clock;
+#endif
  unsigned wait_step,health_skip;
  struct iwl8265_link link;
  struct iwl8265_link_io link_io;
@@ -88,6 +95,12 @@ static int route_command(void*ctx,const struct pcie_target*root,uint16_t from,ui
  outl(0xcf8,saved);
  return ok;
 }
+static int mapped_bar(const struct trial*t,uint32_t reg,uint64_t*a){
+ if((reg&3u)||reg>8192-sizeof(uint32_t))return 0;
+ uint64_t pa=0,flags=0;
+ *a=t->seed->base+reg;
+ return vm_lookup(t->vm,*a,&pa,&flags)&&pa==*a&&(flags&(VM_UC|VM_W))==(VM_UC|VM_W);
+}
 static int register_address(struct trial*t,uint32_t reg,int writing,uint64_t*a){
  if(!iwl8265_init_register(reg,writing)||((reg>=0x400)&&!t->link.held))return 0;
  /* Exact command is re-checked at each lease, before/after DMA arm, and
@@ -97,9 +110,7 @@ static int register_address(struct trial*t,uint32_t reg,int writing,uint64_t*a){
   if(!command(t,&w)||w!=(t->link.armed?t->link.dma:t->link.pio)||
     (w&(P_MEM|P_INTX_OFF))!=(P_MEM|P_INTX_OFF))return 0;
  }
- uint64_t pa=0,flags=0;
- *a=t->seed->base+reg;
- return vm_lookup(t->vm,*a,&pa,&flags)&&pa==*a&&(flags&(VM_UC|VM_W))==(VM_UC|VM_W);
+ return mapped_bar(t,reg,a);
 }
 static int read_mmio(void*ctx,uint32_t reg,uint32_t*v){
  uint64_t at=0;
@@ -238,7 +249,23 @@ static int active_path_ok(struct trial*t){
 }
 static int wait_begin(void*ctx,unsigned us){
  struct trial*t=ctx;
- if(t->emergency||(us!=IWL_FW_CHUNK_US&&us!=IWL_FW_ALIVE_US))return 0;
+ if(t->emergency)return 0;
+#ifdef VORAMNIA_8265_COMMAND_LAB
+ if(us==IWL_INIT_REPLY_US){
+  if(!t->command_clock){
+   if(t->link.stage!=IWL_LINK_WAIT_REPLY||
+      native_wifi_deadline_poll(&t->timer,&t->total)!=1||
+      !native_wifi_deadline_begin(&t->timer,&t->command_total,
+          IWL_INIT_COMMAND_POLLS*IWL_FW_ALIVE_STEP))return 0;
+   t->command_clock=1;
+  }
+  if(native_wifi_deadline_poll(&t->timer,&t->command_total)!=1)return 0;
+  t->wait_step=1;t->health_skip=0;
+  return native_wifi_deadline_begin(&t->timer,&t->window,us);
+ }
+ if(t->command_clock)return 0; /* Never return to uploader callbacks. */
+#endif
+ if(us!=IWL_FW_CHUNK_US&&us!=IWL_FW_ALIVE_US)return 0;
  if(!t->total.valid&&!native_wifi_deadline_begin(&t->timer,&t->total,IWL_FW_TOTAL_US))return 0;
  if(native_wifi_deadline_poll(&t->timer,&t->total)!=1)return 0; /* No next doorbell after the global limit. */
  t->wait_step=us==IWL_FW_CHUNK_US?1000/IWL_FW_CHUNK_STEP:1;
@@ -252,7 +279,11 @@ static enum iwl_wait_state wait_poll(void*ctx,int force){
   if(!active_path_ok(t))return IWL_WAIT_FAULT;
   t->health_skip=t->wait_step-1;
  }else t->health_skip--;
- const int overall=native_wifi_deadline_poll(&t->timer,&t->total);
+ struct wifi_deadline *overall_clock=&t->total;
+#ifdef VORAMNIA_8265_COMMAND_LAB
+ if(t->command_clock)overall_clock=&t->command_total;
+#endif
+ const int overall=native_wifi_deadline_poll(&t->timer,overall_clock);
  const int window=native_wifi_deadline_poll(&t->timer,&t->window);
  if(overall<0||window<0)return IWL_WAIT_CLOCK;
  return overall&&window?IWL_WAIT_READY:IWL_WAIT_TIMEOUT;
@@ -268,7 +299,13 @@ static int start(void*ctx,const struct iwl8265_rx_layout*rx){
  startup_aer(t,PCIE_BEFORE_DMA);
  /* All RX pointers are written and checked while bus mastering is off. */
  t->link.stage=IWL_LINK_RX_POINTERS;
+#ifdef VORAMNIA_8265_COMMAND_LAB
+ t->fh.staging_bus=t->dma.base+IWL_NATIVE_COMMAND_STAGE;
+ const uint64_t warm=t->dma.base+IWL_NATIVE_COMMAND_WARM;
+#else
  t->fh.staging_bus=t->dma.base+IWL_RX_BYTES;
+ const uint64_t warm=t->dma.base+IWL_NATIVE_WARM_OFFSET;
+#endif
  const int primed=iwl8265_fh_prime_receive(&t->fh,rx);
  if(!gate_setup(t)||!primed)return 0;
  t->link.stage=IWL_LINK_ROUTE;
@@ -277,7 +314,7 @@ static int start(void*ctx,const struct iwl8265_rx_layout*rx){
                                    t->seed->bus,t->seed->slot,t->seed->function};
  const int route_open=iwl8265_route_open(&t->route,&t->route_io,t->inventory,&endpoint);
  if(!gate_setup(t)||!route_open)return 0;
- const int armed=iwl8265_link_arm(&t->link,t->dma.base+IWL_NATIVE_WARM_OFFSET);
+ const int armed=iwl8265_link_arm(&t->link,warm);
  if(t->link.attempted&&!gate_setup(t))return 0;
  if(!armed)return 0;
 
@@ -386,6 +423,72 @@ static int stop(void*ctx){
  return endpoint_quiet&&route_restored;
 }
 
+#ifdef VORAMNIA_8265_COMMAND_LAB
+/* One exact adapter and ownership generation for the lifetime of this
+ * diagnostic boot. No command register call is part of normal startup. */
+enum { CMD_EPOCH=1 };
+static struct iwl8265_init_session init_session;
+static int cmd_guard(void*ctx,uint64_t epoch){
+ struct trial*t=ctx;
+ uint16_t live=0;
+ uint32_t iface=0,gp=0;
+ if(epoch!=CMD_EPOCH||t->emergency||t->link.stage!=IWL_LINK_WAIT_REPLY||
+    !t->link.armed||t->link.stopped||!t->link.settled||
+    !active_path_ok(t)||!dma_allowed(t)||!command(t,&live)||live!=t->link.dma||
+    !read_mmio(t,0,&iface)||(iface&((1u<<22)|(1u<<25)|(1u<<27)|(1u<<30)))!=(1u<<22)||
+    !read_mmio(t,0x24,&gp)||!(gp&(1u<<27)))return 0;
+ /* Where the scheduler bus claims the lease is held, require its exact
+    MAC access, ready clock, and awake bit before touching FH/HBUS. */
+ return t->link.held?(gp&25u)==9u:!(gp&8u);
+}
+static int cmd_hold(void*ctx,uint64_t ep){return cmd_guard(ctx,ep)&&enter(ctx)&&cmd_guard(ctx,ep);}
+static int cmd_leave(void*ctx){return cmd_guard(ctx,CMD_EPOCH)&&leave(ctx);}
+static int cmd_read32(void*ctx,uint32_t reg,uint32_t*out){
+ struct trial*t=ctx;uint64_t at=0;
+ if(!out||!iwl_native_cmd_read_reg(reg)||!t->link.held||
+    !cmd_guard(t,CMD_EPOCH)||!mapped_bar(t,reg,&at))return 0;
+ *out=*(volatile const uint32_t*)(uintptr_t)at;
+ return *out!=UINT32_MAX;
+}
+static int cmd_write32(void*ctx,uint32_t reg,uint32_t v){
+ struct trial*t=ctx;uint64_t at=0;
+ if(!iwl_native_cmd_write_reg(t->dma.base,reg,v)||!t->link.held||
+    !cmd_guard(t,CMD_EPOCH)||!mapped_bar(t,reg,&at))return 0;
+ *(volatile uint32_t*)(uintptr_t)at=v;
+ return 1;
+}
+static int cmd_sync(void*ctx,enum iwl_cmd_sync dir){
+ const struct trial*t=ctx;
+ if((dir!=IWL_CMD_TO_DEVICE&&dir!=IWL_CMD_FROM_DEVICE)||
+    (!!t->link.held!=(dir==IWL_CMD_TO_DEVICE))||!cmd_guard(ctx,CMD_EPOCH))return 0;
+ __asm__ volatile("mfence":::"memory");
+ return 1;
+}
+static int cmd_contain(void*ctx,uint64_t ep){
+ struct trial*t=ctx;
+ if(ep!=CMD_EPOCH)return 0;
+ emergency_contain(t);
+ /* Only an exact PCI config restore here; no BAR operations or free. */
+ const int restored=iwl8265_route_close(&t->route);
+ return t->emergency==1&&restored;
+}
+static enum iwl8265_boot_result command_result(enum iwl_init_session_result r){
+ switch(r){
+ case IWL_INIT_REJECTED:return IWL_BOOT_REJECTED;
+ case IWL_INIT_DMA_UNAVAILABLE:return IWL_BOOT_NO_DMA;
+ case IWL_INIT_START_FAILED:return IWL_BOOT_START_FAILED;
+ case IWL_INIT_UPLOAD_FAILED:return IWL_BOOT_TRANSFER_FAILED;
+ case IWL_INIT_NO_ALIVE:return IWL_BOOT_ALIVE_TIMEOUT;
+ case IWL_INIT_INVALID_ALIVE:return IWL_BOOT_BAD_RX;
+ case IWL_INIT_COMMAND_FAILED:return IWL_BOOT_COMMAND_FAILED;
+ case IWL_INIT_REPLY_TIMEOUT:return IWL_BOOT_COMMAND_TIMEOUT;
+ case IWL_INIT_INVALID_BOARD:return IWL_BOOT_BAD_BOARD;
+ case IWL_INIT_BOARD_READY:return IWL_BOOT_BOARD_READY;
+ default:return IWL_BOOT_QUARANTINED;
+ }
+}
+#endif
+
 void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct vm*v,struct physmem*m,
                      int config_ok,int own_paging,struct native_init_report*out){
  *out=(struct native_init_report){0};
@@ -422,7 +525,16 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
  t.fh.io=&t.fh_io;
  const struct iwl8265_boot_ops ops={&t,preflight,start,transfer,section,cpu_done,sync_rx,stop,{wait_begin,wait_poll}};
  out->ran=1;
+#ifdef VORAMNIA_8265_COMMAND_LAB
+ const struct iwl8265_cmd_bar cb={&t,cmd_guard,cmd_hold,cmd_leave,cmd_read32,cmd_write32,cmd_sync,delay,cmd_contain};
+ const struct iwl8265_init_ops init_ops={.boot=&ops,.bar=&cb,.sram_start=IWL_DEVICE_SMEM,
+  .sram_end=IWL_DEVICE_DCCM_END,.epoch=CMD_EPOCH,.sram_allowed=iwl_native_cmd_scheduler};
+ struct iwl8265_scan_board board;
+ out->result=command_result(iwl8265_native_init_once(&t.dma,&init_session,&init_ops,
+                    b->wlan_firmware,IWL8265_FIRMWARE_BYTES,&board));
+#else
  out->result=iwl8265_native_boot_once(&t.dma,&ops,b->wlan_firmware,IWL8265_FIRMWARE_BYTES);
+#endif
  out->stage=t.link.stage;
  out->chunks=t.fh.ticket;out->transfer=t.fh.phase;out->observations=t.fh.observations;
  out->faults=t.fh.faults;out->pci_faults=t.pci_faults;out->emergency=t.emergency;out->route=t.route.result;
@@ -430,7 +542,12 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 }
 
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
- static const char fmt[]="VORA-INIT6 T=25 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000";
+#ifdef VORAMNIA_8265_COMMAND_LAB
+ #define TRIAL_REVISION "31"
+#else
+ #define TRIAL_REVISION "25"
+#endif
+ static const char fmt[]="VORA-INIT6 T=" TRIAL_REVISION " P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000";
  _Static_assert(sizeof fmt==INIT_REPORT_LEN,"INIT report size");
  for(size_t i=0;i<sizeof fmt;i++)out[i]=fmt[i];
  const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,s->transfer,s->observations};

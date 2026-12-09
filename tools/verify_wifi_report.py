@@ -37,6 +37,8 @@ INIT_ROUTE_PATTERN = re.compile(INIT_RX20_PATTERN.pattern.replace("T=20", "T=21"
 INIT_PROFILE_PATTERN = re.compile(INIT_ROUTE_PATTERN.pattern.replace("T=21", "T=22"))
 INIT_STARTUP_PATTERN = re.compile(INIT_PROFILE_PATTERN.pattern.replace("T=22", "T=24"))
 INIT_DEADLINE_PATTERN = re.compile(INIT_STARTUP_PATTERN.pattern.replace("T=24", "T=25"))
+INIT_COMMAND_PATTERN = re.compile(INIT_DEADLINE_PATTERN.pattern.replace("T=25", "T=31"))
+COMMAND_RESULTS = ("BOARD SETTINGS VERIFIED", "COMMAND FAILED", "COMMAND TIMEOUT", "BOARD DATA INVALID")
 ROUTES = ("NOT CHECKED", "ALREADY FORWARDING", "ENABLED VERIFIED FORWARDING",
           "ROUTE REFUSED", "ROUTE CHANGED", "ROUTE RESTORE UNCERTAIN")
 AER_CLASSES = ("LINK OR REPLAY", "COMPLETION TIMEOUT", "COMPLETER ABORT", "BAD PACKET",
@@ -70,7 +72,8 @@ def decode(path):
     if not code:
         raise ValueError("No supported offline Wi-Fi report in the image")
     deadline_trace = INIT_DEADLINE_PATTERN.fullmatch(code.text)
-    startup_trace = deadline_trace or INIT_STARTUP_PATTERN.fullmatch(code.text)
+    command_trace = INIT_COMMAND_PATTERN.fullmatch(code.text)
+    startup_trace = command_trace or deadline_trace or INIT_STARTUP_PATTERN.fullmatch(code.text)
     profile_trace = startup_trace or INIT_PROFILE_PATTERN.fullmatch(code.text)
     route_trace = profile_trace or INIT_ROUTE_PATTERN.fullmatch(code.text)
     rx20_trace = route_trace or INIT_RX20_PATTERN.fullmatch(code.text)
@@ -92,20 +95,20 @@ def decode(path):
         fault = int(group[-1], 16) if fault_trace else 0
         pci, dma, stage, result, timer, chunks, *more = map(int, group[:-1] if fault_trace else group)
         if (not 0 < pci < len(NATIVE) or stage >= len(INIT_STAGES) - (0 if startup_trace else 1 if profile_trace else 2 if route_trace else 3 if rx20_trace else 4 if contain_trace else 5 if host_trace else 6 if fault_trace else 8)
-                or result >= len(INIT_RESULTS) or chunks > 11
+                or result >= len(INIT_RESULTS) + (len(COMMAND_RESULTS) if command_trace else 0) or chunks > 11
                 or (result and (pci != 10 or dma != 1 or not timer))
                 or (not result and (stage or timer or chunks))
                 or (chunks and stage not in (12, 13))
-                or (result in (6, 7, 8, 9, 10) and (stage, chunks) != (13, 11))):
+                or (result in (6, 7, 8, 9, 10, 12, 13, 14, 15) and (stage, chunks) != (13, 11))):
             raise ValueError("Inconsistent Trial 14 INIT report")
-        info = {"trial": 25 if deadline_trace else 24 if startup_trace else 22 if profile_trace else 21 if route_trace else 20 if rx20_trace else 19 if contain_trace else 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
-                "stage": INIT_STAGES[stage], "result": INIT_RESULTS[result],
+        info = {"trial": 31 if command_trace else 25 if deadline_trace else 24 if startup_trace else 22 if profile_trace else 21 if route_trace else 20 if rx20_trace else 19 if contain_trace else 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
+                "stage": INIT_STAGES[stage], "result": (INIT_RESULTS + COMMAND_RESULTS)[result],
                 "timer": TIMER[timer], "chunks": chunks, "raw_report": code.text}
         if trace:
             sub, flags = more
             if (sub >= len(TRANSFER) or flags > 15 or ((sub or flags) and stage not in (12, 13))
                     or (flags & 14 and not flags & 1)
-                    or (result in (6, 7, 8, 9, 10) and (sub != 17 or flags & 3 != 3))):
+                    or (result in (6, 7, 8, 9, 10, 12, 13, 14, 15) and (sub != 17 or flags & 3 != 3))):
                 raise ValueError("Inconsistent Trial 15 transfer trace")
             info.update(transfer=TRANSFER[sub], doorbell_written=bool(flags & 1),
                         new_csr_summary=bool(flags & 2), raw_fh_bit_seen=bool(flags & 4),
@@ -126,7 +129,7 @@ def decode(path):
             observations = bytes.fromhex(phase_hex)
             labels = ("adapter_setup", "adapter_transfer", "upstream_setup", "upstream_transfer")
             for index, (label, obs) in enumerate(zip(labels, observations)):
-                if obs and (result not in (4, 5, 6, 7, 8, 9, 10, 11) or
+                if obs and (result not in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15) or
                             (index % 2 and stage not in (12, 13))):
                     raise ValueError("Inconsistent Lab 18 phase detail")
                 if not obs:
@@ -145,7 +148,7 @@ def decode(path):
             info["containment"] = ("NOT USED", "PCI BME OFF, MEMORY QUARANTINED",
                                    "PCI BME NOT VERIFIED, MEMORY QUARANTINED")[containment]
         if route_trace:
-            if (route and result not in (4, 5, 6, 7, 8, 9, 10, 11)) or (route == 5 and result != 11):
+            if (route and result not in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)) or (route == 5 and result != 11):
                 raise ValueError("Inconsistent Lab 21 route observation")
             info["upstream_forwarding"] = ROUTES[route]
         return info

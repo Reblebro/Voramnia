@@ -164,6 +164,12 @@ static const char*init_label(const struct native_init_report*s){
   s->dma==DMAR_IDENTITY?"SAFE TIMER UNAVAILABLE":"SAFE DMA PATH UNAVAILABLE";
  switch(s->result){
  case IWL_BOOT_ALIVE:return "8265 FIRMWARE REPLIED";
+#ifdef VORAMNIA_8265_COMMAND_LAB
+ case IWL_BOOT_BOARD_READY:return "8265 BOARD SETTINGS VERIFIED";
+ case IWL_BOOT_COMMAND_FAILED:return "8265 COMMAND QUEUE STOPPED";
+ case IWL_BOOT_COMMAND_TIMEOUT:return "8265 BOARD READ TIMED OUT";
+ case IWL_BOOT_BAD_BOARD:return "8265 BOARD DATA NOT USABLE";
+#endif
  case IWL_BOOT_QUARANTINED:return "SHUTDOWN UNCERTAIN";
  case IWL_BOOT_REJECTED:return "FIRMWARE FILE DID NOT VERIFY";
  case IWL_BOOT_NO_DMA:return "DMA BUFFERS COULD NOT BE RESERVED";
@@ -181,7 +187,11 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  const int x=(cx1-680)/2,y=(cy1-414)/2;
  rect(0,0,cx1,cy1,0x0a1422);rect(x,y,680,414,0x64a4bf);
  rect(x+1,y+1,678,412,0x142239);rect(x+1,y+1,678,44,0x19506a);
+#ifdef VORAMNIA_8265_COMMAND_LAB
+ text(x+22,y+15,"VORAMNIA WIFI LAB 31",2,0xffffff);
+#else
  text(x+22,y+15,"VORAMNIA WIFI LAB 22",2,0xffffff);
+#endif
  text(x+20,y+68,"INTEL 8265 FIRMWARE STARTUP",2,0xa9daed);
  text(x+20,y+100,"NATIVE KERNEL / ONE-BOOT DIAGNOSTIC",1,0x8ecdc2);
  rect(x+18,y+124,584,34,0x0a1627);

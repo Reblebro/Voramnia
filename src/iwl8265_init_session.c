@@ -37,7 +37,7 @@ static int observe_scd(void*ctx,uint32_t*out){
  const uint64_t epoch=s->ops->epoch;
  const int answer=iwl8265_cmd_bar_read_scheduler(b,epoch,&s->observed);
  if(answer<0){s->uncertain=1;return 0;}
- if(answer!=1)return 0;
+ if(answer!=1||(s->ops->sram_allowed&&!s->ops->sram_allowed(s->observed)))return 0;
  *out=s->observed;return 1;
 }
 enum iwl_init_session_result iwl8265_init_session_run(struct iwl8265_init_session*s,
