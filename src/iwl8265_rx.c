@@ -20,6 +20,20 @@ int iwl8265_rx_prepare(void*bytes,size_t size,uint64_t bus,struct iwl8265_rx_lay
  out->posted=IWL_RX_POST;
  return 1;
 }
+/* Last read before exposing the RAM: no pointer outside the allocation
+ * or status/descriptor collision; unused slots must not advertise pages. */
+int iwl8265_rx_verify(const void*bytes,size_t size,uint64_t bus,const struct iwl8265_rx_layout*q){
+ if(!bytes||!q||size!=IWL_RX_BYTES||!bus||(bus&(IWL_RX_PAGE-1u))||
+    bus>(1ull<<36)-IWL_RX_BYTES||q->posted!=IWL_RX_POST||q->next||
+    q->descriptor_reg!=(uint32_t)(bus>>8)||q->status_reg!=(uint32_t)((bus+IWL_RX_STATUS)>>4))return 0;
+ const uint8_t*p=bytes;
+ for(unsigned slot=0;slot<IWL_RX_SLOTS;slot++){
+  const uint32_t expected=slot<IWL_RX_POST?(uint32_t)((bus+(uint64_t)(slot+1)*IWL_RX_PAGE)>>8):0;
+  if(le32(p+slot*4)!=expected)return 0;
+ }
+ for(unsigned i=IWL_RX_STATUS;i<IWL_RX_STATUS+16;i++)if(p[i])return 0;
+ return 1;
+}
 int iwl8265_rx_completed(struct iwl8265_rx_layout*q,const void*bytes,size_t size,
                          enum iwl8265_alive_state*result){
  if(!result)return -1;

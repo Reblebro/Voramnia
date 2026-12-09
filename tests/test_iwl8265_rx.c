@@ -21,6 +21,12 @@ int main(void){
  assert(q.descriptor_reg==(bus>>8)&&q.status_reg==((bus+IWL_RX_STATUS)>>4)&&q.posted==248);
  for(unsigned i=0;i<248;i++)assert(read32(dma+4*i)==((bus+4096ull*(i+1))>>8));
  assert(read32(dma+4*248)==0&&read32(dma+IWL_RX_STATUS)==0);
+ assert(iwl8265_rx_verify(dma,IWL_RX_BYTES,bus,&q));
+ dma[17]^=1;assert(!iwl8265_rx_verify(dma,IWL_RX_BYTES,bus,&q));dma[17]^=1;
+ dma[248*4]=1;assert(!iwl8265_rx_verify(dma,IWL_RX_BYTES,bus,&q));dma[248*4]=0;
+ dma[IWL_RX_STATUS+15]=1;assert(!iwl8265_rx_verify(dma,IWL_RX_BYTES,bus,&q));dma[IWL_RX_STATUS+15]=0;
+ q.status_reg++;assert(!iwl8265_rx_verify(dma,IWL_RX_BYTES,bus,&q));q.status_reg--;
+ assert(iwl8265_rx_verify(dma,IWL_RX_BYTES,bus,&q));
  for(size_t i=IWL_RX_BYTES;i<sizeof dma;i++)assert(dma[i]==0xa5);
  alive(dma+4096,68,0);
  assert(iwl8265_rx_completed(&q,dma,sizeof dma,&state)==0&&!state&&!q.next);

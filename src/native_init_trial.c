@@ -15,7 +15,7 @@ struct trial {
  struct iwl8265_fh fh;
  struct iwl8265_fh_io fh_io;
  struct iwl_native_pci_errors pci_before,pci_ready;
- unsigned pci_before_ok,pci_ready_ok,pci_faults;
+ unsigned pci_before_ok,pci_ready_ok,pci_faults,emergency;
  struct pcie_ecam_view port[2]; /* endpoint, immediate upstream PCIe port */
  struct pcie_aer_capture aer[2];
  unsigned phase_aer[4]; /* endpoint setup/transfer, upstream setup/transfer */
@@ -146,6 +146,22 @@ static void init_aer(struct trial*t,const struct boot_info*b,const struct pci_in
   if(!pcie_ecam_identity(t->port+p))t->port[p].page=0;
  }
 }
+static void emergency_contain(struct trial*t){
+ /* No MAC lease, BAR operations or pointer writes until power-off.
+    A BME readback is not proof that previously issued DMA completed. */
+ if(!t->emergency)t->emergency=iwl8265_link_emergency(&t->link)?1u:2u;
+}
+static int gate_setup(struct trial*t){
+ t->pci_ready_ok=iwl_native_pci_snapshot(t->seed,cfg_read,0,&t->pci_ready);
+ const unsigned setup=(t->pci_before_ok&&t->pci_ready_ok)?
+      iwl_native_pci_delta(&t->pci_before,&t->pci_ready):0;
+ t->phase_aer[0]=pcie_aer_fallback(0,setup);
+ if(!setup||!pcie_prep_can_submit(setup)){
+  emergency_contain(t);
+  return 0;
+ }
+ return 1;
+}
 static int start(void*ctx,const struct iwl8265_rx_layout*rx){
  struct trial*t=ctx;
  if(!t->dma.live||!t->dma.base||
@@ -153,21 +169,28 @@ static int start(void*ctx,const struct iwl8265_rx_layout*rx){
     !iwl8265_link_prepare(&t->link,&t->link_io))return 0;
  __asm__ volatile("mfence":::"memory"); /* Publish the pre-zeroed Keep Warm page before BME. */
  t->pci_before_ok=iwl_native_pci_snapshot(t->seed,cfg_read,0,&t->pci_before);
+ if(!t->pci_before_ok||(t->pci_before.pcie&6u))return 0;
  startup_aer(t,PCIE_BEFORE_DMA);
- int ok=iwl8265_link_arm(&t->link,t->dma.base+IWL_NATIVE_WARM_OFFSET);
- if(ok){
-  t->link.stage=IWL_LINK_RX;
-  t->fh.staging_bus=t->dma.base+IWL_RX_BYTES;
-  ok=iwl8265_fh_start(&t->fh,rx);
- }
+ const int armed=iwl8265_link_arm(&t->link,t->dma.base+IWL_NATIVE_WARM_OFFSET);
+ if(t->link.attempted&&!gate_setup(t))return 0;
+ if(!armed)return 0;
+
+ t->link.stage=IWL_LINK_RX;
+ t->fh.staging_bus=t->dma.base+IWL_RX_BYTES;
+ const int rx_ready=iwl8265_fh_start_receive(&t->fh,rx);
+ if(!gate_setup(t)||!rx_ready)return 0;
+
+ t->link.stage=IWL_LINK_RELEASE_CPU;
+ const int cpu_ready=iwl8265_fh_release_cpu(&t->fh);
+ if(!gate_setup(t)||!cpu_ready)return 0;
+
  startup_aer(t,PCIE_BEFORE_TRANSFER);
- t->pci_ready_ok=iwl_native_pci_snapshot(t->seed,cfg_read,0,&t->pci_ready);
- const unsigned setup=(t->pci_before_ok&&t->pci_ready_ok)?
-     iwl_native_pci_delta(&t->pci_before,&t->pci_ready):0;
- t->phase_aer[0]=pcie_aer_fallback(t->phase_aer[0],setup);
- /* A new severe endpoint fault during setup is not a firmware failure.
-    Do not send the doorbell at all; take the usual verified shutdown. */
- return ok&&pcie_prep_can_submit(setup);
+ const int submitted_allowed=gate_setup(t);
+ if(submitted_allowed)
+  t->phase_aer[0]=pcie_aer_fallback(
+    report_aer(pcie_aer_interval(t->aer,PCIE_DMA_SETUP_INTERVAL)),
+    iwl_native_pci_delta(&t->pci_before,&t->pci_ready));
+ return submitted_allowed;
 }
 static int transfer(void*ctx,const struct iwl8265_chunk*c,const struct iwl8265_fh_write*w,uint32_t*a){
  struct trial*t=ctx;
@@ -190,6 +213,11 @@ static int transfer(void*ctx,const struct iwl8265_chunk*c,const struct iwl8265_f
   if(pci_ok)pci_before=t->pci_ready;
  }else pci_ok=iwl_native_pci_snapshot(t->seed,cfg_read,0,&pci_before);
  const int ok=iwl8265_fh_transfer(&t->fh,c,w,a);
+ if(!ok&&(t->fh.faults&(1u|4u|8u))){
+  emergency_contain(t);
+  t->phase_aer[1]=t->phase_aer[3]=0; /* Do not show an older successful sample. */
+  return 0;
+ }
  if(!ok||c->ticket==1){
   for(unsigned p=0;p<2;p++){
    struct pcie_aer_status after;
@@ -225,6 +253,7 @@ static int sync_rx(void*ctx,unsigned us){
 }
 static int stop(void*ctx){
  struct trial*t=ctx;
+ if(t->emergency)return 0; /* Never release quarantined DMA pages here. */
  if(!t->link.io)return 1;
  if(t->link.armed){
   if(t->link.held){ /* Ownership may have changed; PCI containment still remains. */
@@ -272,12 +301,12 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
  out->result=iwl8265_native_boot_once(&t.dma,&ops,b->wlan_firmware,IWL8265_FIRMWARE_BYTES);
  out->stage=t.link.stage;
  out->chunks=t.fh.ticket;out->transfer=t.fh.phase;out->observations=t.fh.observations;
- out->faults=t.fh.faults;out->pci_faults=t.pci_faults;
+ out->faults=t.fh.faults;out->pci_faults=t.pci_faults;out->emergency=t.emergency;
  for(unsigned i=0;i<4;i++)out->phase_aer[i]=t.phase_aer[i];
 }
 
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
- static const char fmt[]="VORA-INIT5 T=18 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=00000000";
+ static const char fmt[]="VORA-INIT6 T=19 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=000000000";
  _Static_assert(sizeof fmt==INIT_REPORT_LEN,"INIT report size");
  for(size_t i=0;i<sizeof fmt;i++)out[i]=fmt[i];
  const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,s->transfer,s->observations};
@@ -290,4 +319,5 @@ void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN
  for(unsigned i=0;i<4;i++){
   out[68+2*i]=hex[(s->phase_aer[i]>>4)&15];out[69+2*i]=hex[s->phase_aer[i]&15];
  }
+ out[76]=hex[s->emergency&15];
 }

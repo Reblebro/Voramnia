@@ -30,6 +30,8 @@ INIT_HOST_PATTERN = re.compile(INIT_FAULT_PATTERN.pattern.replace("INIT3 T=16", 
                                + r" H=([0-9A-F]{2})")
 INIT_PHASE_PATTERN = re.compile(INIT_HOST_PATTERN.pattern.replace("INIT4 T=17", "INIT5 T=18")
                                 + r" J=([0-9A-F]{8})")
+INIT_CONTAIN_PATTERN = re.compile(INIT_PHASE_PATTERN.pattern.replace("INIT5 T=18", "INIT6 T=19")
+                                  + r"([012])")
 AER_CLASSES = ("LINK OR REPLAY", "COMPLETION TIMEOUT", "COMPLETER ABORT", "BAD PACKET",
                "REQUEST REJECTED", "INTERNAL ERROR", "OTHER")
 SUMMARY_CLASSES = ("PCIE CORRECTABLE", "PCIE NONFATAL", "PCIE FATAL", "PCIE UNSUPPORTED REQUEST",
@@ -45,7 +47,7 @@ TRANSFER = ("NONE", "PLAN", "MAC LEASE", "UNEXPECTED TX QUEUE", "STALE COMPLETIO
             "ACK LEASE RELEASE", "CHUNK ACKNOWLEDGED", "CPU SECTION MARKER")
 INIT_STAGES = ("NONE", "PCI", "CSR", "OWNERSHIP", "RESET", "CLOCK", "MAC ACCESS",
                "RF SWITCH", "QUIET QUEUES", "LIVE DMA POLICY", "BME", "RX SETUP",
-               "FIRMWARE TRANSFER", "WAIT ALIVE", "SKU SETUP", "FIRMWARE MAILBOX", "KEEP WARM DMA PAGE")
+               "FIRMWARE TRANSFER", "WAIT ALIVE", "SKU SETUP", "FIRMWARE MAILBOX", "KEEP WARM DMA PAGE", "FIRMWARE CPU RELEASE")
 INIT_RESULTS = ("NOT RUN", "FIRMWARE REJECTED", "NOT OWNED", "NO DMA", "START FAILED",
                 "TRANSFER FAILED", "ALIVE TIMEOUT", "BAD RX", "FIRMWARE ERROR",
                 "ALIVE RF BLOCKED", "ALIVE CONFIRMED", "SHUTDOWN UNCERTAIN")
@@ -60,26 +62,29 @@ def decode(path):
         code = zxingcpp.read_barcode(frame, formats=zxingcpp.BarcodeFormat.QRCode)
     if not code:
         raise ValueError("No supported offline Wi-Fi report in the image")
-    phase_trace = INIT_PHASE_PATTERN.fullmatch(code.text)
+    contain_trace = INIT_CONTAIN_PATTERN.fullmatch(code.text)
+    phase_trace = contain_trace or INIT_PHASE_PATTERN.fullmatch(code.text)
     host_trace = phase_trace or INIT_HOST_PATTERN.fullmatch(code.text)
     fault_trace = host_trace or INIT_FAULT_PATTERN.fullmatch(code.text)
     trace = fault_trace or INIT_TRACE_PATTERN.fullmatch(code.text)
     if match := trace or INIT_PATTERN.fullmatch(code.text):
         group = match.groups()
+        containment = int(group[-1]) if contain_trace else 0
+        group = group[:-1] if contain_trace else group
         phase_hex = group[-1] if phase_trace else None
         group = group[:-1] if phase_trace else group
         host = int(group[-1], 16) if host_trace else 0
         group = group[:-1] if host_trace else group
         fault = int(group[-1], 16) if fault_trace else 0
         pci, dma, stage, result, timer, chunks, *more = map(int, group[:-1] if fault_trace else group)
-        if (not 0 < pci < len(NATIVE) or stage >= len(INIT_STAGES) - (0 if host_trace else 1 if fault_trace else 3)
+        if (not 0 < pci < len(NATIVE) or stage >= len(INIT_STAGES) - (0 if contain_trace else 1 if host_trace else 2 if fault_trace else 4)
                 or result >= len(INIT_RESULTS) or chunks > 11
                 or (result and (pci != 10 or dma != 1 or not timer))
                 or (not result and (stage or timer or chunks))
                 or (chunks and stage not in (12, 13))
                 or (result in (6, 7, 8, 9, 10) and (stage, chunks) != (13, 11))):
             raise ValueError("Inconsistent Trial 14 INIT report")
-        info = {"trial": 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
+        info = {"trial": 19 if contain_trace else 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
                 "stage": INIT_STAGES[stage], "result": INIT_RESULTS[result],
                 "timer": TIMER[timer], "chunks": chunks, "raw_report": code.text}
         if trace:
@@ -120,6 +125,11 @@ def decode(path):
                         name for n, name in enumerate(SUMMARY_CLASSES) if obs & (1 << n)]}
                 else:
                     raise ValueError("Invalid Lab 18 phase observation")
+        if contain_trace:
+            if containment and result != 11:
+                raise ValueError("Inconsistent Lab 19 containment result")
+            info["containment"] = ("NOT USED", "PCI BME OFF, MEMORY QUARANTINED",
+                                   "PCI BME NOT VERIFIED, MEMORY QUARANTINED")[containment]
         return info
     if match := DMA_PATTERN.fullmatch(code.text):
         pci, dma, units, bar = map(int, match.groups())

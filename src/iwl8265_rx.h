@@ -10,6 +10,7 @@ struct iwl8265_rx_layout {
 /* Prepare only previously unmapped or confirmed quiescent coherent memory.
  * bus is the device address returned by the DMA mapper, not a host pointer. */
 int iwl8265_rx_prepare(void*,size_t,uint64_t,struct iwl8265_rx_layout*);
+int iwl8265_rx_verify(const void*,size_t,uint64_t,const struct iwl8265_rx_layout*);
 /* Consume an already synchronized snapshot of completed RX buffers. This is
  * a one-shot boot queue: no wrap or buffer reuse before hardware quiesces.
  * Returns -1 on invalid queue state, 0 for no ALIVE, 1 for a decoded ALIVE. */

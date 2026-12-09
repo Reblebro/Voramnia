@@ -611,3 +611,35 @@ The signed Trial 18 kit contains the byte-identical VM-tested Lab 18 payload.
 It deliberately makes no additional PCIe, IOMMU, or radio changes; the
 hardware test is to distinguish the failing phase. Packaging does not
 claim a ThinkPad pass or a working Wi-Fi connection.
+
+### Lab 19: stop at a failed setup gate (not a field build)
+
+On the ThinkPad, Trial 18 saw a new fatal endpoint Device Status flag
+within the DMA/receive setup interval before a service descriptor was
+posted. The stage included BME enable, RX setup and embedded CPU release,
+so it did not pinpoint which caused the fault. No firmware chunks were
+sent. The shutdown could not be verified; use a full power-off and do
+not repeat the Trial 18 test. The reference Linux link had no reported
+errors. Neither result establishes a physically damaged device.
+
+The next lab checks the read-only endpoint status at distinct boundaries:
+before allowing bus mastering, after enabling it, after starting RX while
+the embedded CPU is still held, and after releasing the CPU. It refuses
+a stale severe baseline or missing baseline before arming. A newly
+severe endpoint status or loss of valid readback after arming cuts PCI
+bus mastering via the exact owned Command bit without trying to wake the
+adapter or restore live pointers. An exact Command readback establishes
+only that new bus mastering is off; it never permits releasing DMA memory
+or reporting a clean stop. All buffers remain reserved until power-off.
+If Command readback is unavailable, quarantine persists. This does not
+reset the PCIe link, clear fault latches, or relax the DMA guards.
+
+The RX ring and status area are now checked again against the published
+physical reservation before exposing any pages to the device. Regressions
+cover a fault after BME but before RX, a fault after RX but before CPU
+release, retaining quarantine when the device is unresponsive,
+and pointer/stale status errors in the ring. The Lab 19 offline stamp is
+the Lab 18 phase report with one final digit appended to J: 0 emergency
+not used, 1 exact PCI BME clear verified but memory still held, 2 clear
+not verified and memory still held. Lab 19 is not a Wi-Fi fix or an
+owner installable update.

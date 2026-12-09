@@ -153,7 +153,7 @@ static const char*init_detail(const struct native_init_report*s){
   return sub[s->transfer];
  static const char*const stage[]={"NO DEVICE CHANGES","PCI ACCESS","CONTROL REGISTERS",
   "FIRMWARE OWNERSHIP","LOCAL CARD RESET","CLOCK WAKE","MAC ACCESS","RADIO SWITCH BLOCKED",
-  "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE","RADIO AND MAC SETUP","FIRMWARE MAILBOX","KEEP WARM DMA PAGE"};
+  "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE","RADIO AND MAC SETUP","FIRMWARE MAILBOX","KEEP WARM DMA PAGE","FIRMWARE CPU RELEASE"};
  return (unsigned)s->stage<sizeof stage/sizeof stage[0]?stage[s->stage]:"UNKNOWN STAGE";
 }
 static const char*init_label(const struct native_init_report*s){
@@ -181,7 +181,7 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  const int x=(cx1-680)/2,y=(cy1-414)/2;
  rect(0,0,cx1,cy1,0x0a1422);rect(x,y,680,414,0x64a4bf);
  rect(x+1,y+1,678,412,0x142239);rect(x+1,y+1,678,44,0x19506a);
- text(x+22,y+15,"VORAMNIA LAB 18",2,0xffffff);
+ text(x+22,y+15,"VORAMNIA LAB 19",2,0xffffff);
  text(x+20,y+68,"INTEL 8265 FIRMWARE STARTUP",2,0xa9daed);
  text(x+20,y+100,"NATIVE KERNEL / ONE-BOOT DIAGNOSTIC",1,0x8ecdc2);
  rect(x+18,y+124,584,34,0x0a1627);
@@ -195,8 +195,8 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  number(x+252,y+242,s->chunks,0xeef6fa);
  text(x+252,y+271,"NO NETWORK CONNECTION OR PASSWORDS",1,0xeef6fa);
  text(x+252,y+295,"SEND A PHOTO OF THIS REPORT",1,0xeef6fa);
- text(x+252,y+321,"POWER OFF WHEN FINISHED",1,0xeef6fa);
- text(x+252,y+343,"TRIAL 10 STARTS BY DEFAULT",1,0xbdccdb);
+ text(x+252,y+321,s->result==IWL_BOOT_QUARANTINED?"POWER OFF REQUIRED":"POWER OFF WHEN FINISHED",1,0xeef6fa);
+ text(x+252,y+343,s->emergency==1?"PCI BUS MASTER OFF / MEMORY HELD":"TRIAL 10 STARTS BY DEFAULT",1,0xbdccdb);
  char msg[INIT_REPORT_LEN],first[61];native_init_text(s,msg);
  for(unsigned i=0;i<60;i++)first[i]=msg[i];
  first[60]=0;

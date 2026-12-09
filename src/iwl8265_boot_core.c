@@ -21,7 +21,8 @@ enum iwl8265_boot_result iwl8265_boot_run(const struct iwl_boot_memory*memory,
  struct iwl_boot_buffers buffers={0};
  struct iwl8265_rx_layout rx;
  if(memory->prepare(memory->ctx,&buffers)!=1||!valid_pair(&buffers)||
-    !iwl8265_rx_prepare(buffers.rx.host,buffers.rx.bytes,buffers.rx.bus,&rx))
+    !iwl8265_rx_prepare(buffers.rx.host,buffers.rx.bytes,buffers.rx.bus,&rx)||
+    !iwl8265_rx_verify(buffers.rx.host,buffers.rx.bytes,buffers.rx.bus,&rx))
   return memory->release(memory->ctx,0)?IWL_BOOT_NO_DMA:IWL_BOOT_QUARANTINED;
  if(memory->expose(memory->ctx)!=1){
   /* No transport callback has received the buffers yet. */

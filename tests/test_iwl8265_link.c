@@ -13,7 +13,7 @@ static struct mock {
  unsigned calls,plugs,armed,transfers,stops,issued,stage_ok,buf_live;
  unsigned held,cpu_reset,ready_writes,waited,bme_writes,contained;
  unsigned deny,dmar_changed,queues_busy,unclear,no_reply,stale,broken,rf,cap_changed,stuck_mail;
- unsigned warm_writes,warm_fail,warm_changed;
+ unsigned warm_writes,warm_fail,warm_changed,bar_stores,device_gone,phase_fault,contained_now;
  struct iwl8265_link link;
  struct iwl8265_fh fh;
 } m;
@@ -30,7 +30,7 @@ static int change(void*c,uint16_t old,uint16_t word){
 }
 static int contain(void*c,uint16_t old,uint16_t off){
  assert(c==&m&&(old^off)==4&&old==0x406&&off==0x402);
- if(m.cmd!=off&&m.cmd!=old)return 0;
+ if(m.device_gone||(m.cmd!=off&&m.cmd!=old))return 0;
  m.cmd=off;m.contained++;return 1;
 }
 static int allow(void*c){
@@ -44,7 +44,8 @@ static int read(void*c,uint32_t a,uint32_t*v){
  *v=m.csr[a/4];return 1;
 }
 static int write(void*c,uint32_t a,uint32_t v){
- assert(c==&m&&iwl8265_init_register(a,1)&&(m.cmd&0x402)==0x402);
+ assert(c==&m&&iwl8265_init_register(a,1)&&(m.cmd&0x402)==0x402&&!m.link.stopped);
+ m.bar_stores++;
  if(a>=0x400)assert(m.held);
  if(a==0x24){m.held=(v&8)!=0;}
  if(a==0){
@@ -139,7 +140,19 @@ static int start(void*c,const struct iwl8265_rx_layout*r){
  if(m.queues_busy)m.csr[0x1d00/4]=1u<<31;
  if(m.stale){m.csr[2]=1u<<27;m.csr[4]=1;}
  m.stage_ok=1;
- return iwl8265_link_arm(&m.link,WARM_BUS)&&iwl8265_fh_start(&m.fh,r);
+ if(!iwl8265_link_arm(&m.link,WARM_BUS))return 0;
+ if(m.phase_fault==1)goto emergency;
+ if(!iwl8265_fh_start_receive(&m.fh,r))return 0;
+ if(m.phase_fault==2||m.phase_fault==3)goto emergency;
+ return iwl8265_fh_release_cpu(&m.fh);
+emergency:
+ {
+  const unsigned stores=m.bar_stores;
+  m.device_gone=m.phase_fault==3;
+  m.contained_now=iwl8265_link_emergency(&m.link)?1u:2u;
+  assert(m.bar_stores==stores&&m.link.stopped);
+  return 0;
+ }
 }
 static int transfer(void*c,const struct iwl8265_chunk*x,const struct iwl8265_fh_write*w,uint32_t*a){
  assert(c==&m);return iwl8265_fh_transfer(&m.fh,x,w,a);
@@ -157,6 +170,7 @@ static int sync_rx(void*c,unsigned us){
 }
 static int stop(void*c){
  assert(c==&m);
+ if(m.contained_now)return 0;
  if(m.link.armed)return iwl8265_fh_stop(&m.fh);
  return bus_off(c)&&release_link(c);
 }
@@ -213,6 +227,14 @@ int main(int argc,char**argv){
                              !m.bme_writes&&m.warm_writes==2&&m.csr[0x197c/4]==OLD_WARM&&!m.buf_live);
  reset();m.warm_changed=1;assert(boot()==IWL_BOOT_QUARANTINED&&m.warm_writes==1&&
                                 m.csr[0x197c/4]==0x1f80000&&m.buf_live&&!m.cmd);
+ for(unsigned f=1;f<=3;f++){
+  reset();m.phase_fault=f;
+  assert(boot()==IWL_BOOT_QUARANTINED&&m.buf_live&&m.warm_writes==1&&m.csr[0x197c/4]==WARM_PTR);
+  assert(!m.issued&&!m.transfers&&!m.stops&&m.bme_writes==1);
+  assert(m.fh.rx_ready==(f!=1));
+  assert(m.contained_now==(f==3?2u:1u)&&m.cmd==(f==3?0x406:0x402));
+  assert(!iwl8265_link_release(&m.link)&&!iwl8265_link_enter(&m.link));
+ }
  reset();m.rf=1;assert(boot()==IWL_BOOT_START_FAILED&&m.link.stage==IWL_LINK_RF_BLOCKED&&!m.cmd&&!m.bme_writes);
  reset();m.queues_busy=1;assert(boot()==IWL_BOOT_START_FAILED&&!m.bme_writes&&!m.cmd);
  reset();m.dmar_changed=1;assert(boot()==IWL_BOOT_START_FAILED&&!m.bme_writes&&!m.cmd);

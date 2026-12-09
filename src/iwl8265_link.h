@@ -6,7 +6,7 @@ enum iwl8265_link_stage {
  IWL_LINK_NONE, IWL_LINK_PCI, IWL_LINK_CSR, IWL_LINK_OWNER, IWL_LINK_RESET,
  IWL_LINK_CLOCK, IWL_LINK_ASLEEP, IWL_LINK_RF_BLOCKED, IWL_LINK_QUEUES,
  IWL_LINK_DMA_POLICY, IWL_LINK_MASTER, IWL_LINK_RX, IWL_LINK_UPLOAD,
- IWL_LINK_WAIT_REPLY, IWL_LINK_SKU, IWL_LINK_MAILBOX, IWL_LINK_WARM
+ IWL_LINK_WAIT_REPLY, IWL_LINK_SKU, IWL_LINK_MAILBOX, IWL_LINK_WARM, IWL_LINK_RELEASE_CPU
 };
 struct iwl8265_link_io {
  struct iwl8265_rx_io rx;
@@ -34,5 +34,8 @@ int iwl8265_link_prph_read(struct iwl8265_link*,uint32_t,uint32_t*);
 int iwl8265_link_prph_write(struct iwl8265_link*,uint32_t,uint32_t);
 int iwl8265_link_bus_off(struct iwl8265_link*);
 int iwl8265_link_release(struct iwl8265_link*);
+/* Emergency: attempt only the exact BME clear, never a BAR access, reset,
+ * interrupt clear or pointer restore. Does not prove the device stopped. */
+int iwl8265_link_emergency(struct iwl8265_link*);
 int iwl8265_init_register(uint32_t,int);
 #endif

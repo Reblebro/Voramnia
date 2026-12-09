@@ -22,12 +22,14 @@ struct iwl8265_fh {
  const struct iwl8265_fh_io*io;
  uint64_t staging_bus;
  uint32_t saved_bank;
- unsigned ticket,cpu,sections,failed,booting,closed,bank_changed;
+ unsigned ticket,cpu,sections,failed,booting,closed,bank_changed,rx_ready;
  enum iwl8265_fh_phase phase;
  unsigned observations;
  /* Offline fault classes only; no bus addresses or arbitrary register dump. */
  unsigned faults;
 };
+int iwl8265_fh_start_receive(struct iwl8265_fh*,const struct iwl8265_rx_layout*);
+int iwl8265_fh_release_cpu(struct iwl8265_fh*);
 int iwl8265_fh_start(struct iwl8265_fh*,const struct iwl8265_rx_layout*);
 int iwl8265_fh_transfer(struct iwl8265_fh*,const struct iwl8265_chunk*,
                         const struct iwl8265_fh_write*,uint32_t*);

@@ -171,6 +171,14 @@ int iwl8265_link_bus_off(struct iwl8265_link*l){
  l->armed=0;return 1;
 }
 
+int iwl8265_link_emergency(struct iwl8265_link*l){
+ if(!l||!l->io||l->stopped||!l->attempted)return 0;
+ const int off=l->io->contain(ctx(l),l->dma,l->pio);
+ if(off)l->armed=0;
+ l->stopped=1; /* Only the power-off path may retire this session. */
+ return off;
+}
+
 static int restore_warm(struct iwl8265_link*l){
  if(!l->kw_written)return 1;
  if(l->armed||!command(l,l->pio)||!iwl8265_link_enter(l))return 0;
@@ -184,7 +192,7 @@ static int restore_warm(struct iwl8265_link*l){
  return ok&&left;
 }
 int iwl8265_link_release(struct iwl8265_link*l){
- if(!l||!l->io)return 0;
+ if(!l||!l->io||l->stopped)return 0;
  if(!l->modified)return 1; /* Failed before changing any PCI or NIC state. */
  int good=1;
  if(command(l,l->pio)){
