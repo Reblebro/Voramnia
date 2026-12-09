@@ -30,6 +30,12 @@ static int packet(struct iwl8265_scan_rx*r,struct iwl8265_scan_survey*s,const ui
  if((status&0x703u)!=3)return 0;
  return iwl8265_scan_survey_beacon(s,prior,p+MPDU_PREAMBLE,count);
 }
+int iwl8265_scan_rx_frame(struct iwl8265_scan_rx*r,uint64_t epoch,struct iwl8265_scan_survey*s,
+ const void*frame,size_t n){
+ if(!r||!s||!epoch||epoch!=r->epoch||s->uid!=r->uid||
+    s->phase!=IWL_SCAN_PENDING||!frame||n<4||n>IWL_RX_PAGE-4)return 0;
+ return packet(r,s,frame,n);
+}
 int iwl8265_scan_rx_page(struct iwl8265_scan_rx*r,uint64_t epoch,struct iwl8265_scan_survey*s,
  const void*page,size_t n){
  if(!r||!s||!epoch||epoch!=r->epoch||s->uid!=r->uid||

@@ -9,6 +9,7 @@ struct iwl8265_fw_profile {
  struct iwl8265_calibration_trigger init_cal,runtime_cal;
  unsigned phy_cfg_abi,tx_ant_abi,paging_abi;
  unsigned scan_abi,scan_config_abi,adaptive_dwell,adaptive_dwell_v2,scan_ext_tail;
+ unsigned lar_v3,mcc_current;
 };
 /* Only the authenticated 8265 API-36 image is accepted here. None of
  * these capabilities grants transmit permission or configures the card. */

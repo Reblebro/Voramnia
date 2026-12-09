@@ -256,6 +256,9 @@ static int wait_begin(void*ctx,unsigned us){
 #ifdef VORAMNIA_8265_CAL_LAB
     ||(us==IWL_INIT_CAL_US&&t->command_clock)
 #endif
+#ifdef VORAMNIA_8265_SURVEY_LAB
+    ||(us==IWL_RT_SURVEY_US&&t->command_clock&&t->command_epoch==2)
+#endif
    ){
   if(!t->command_clock){
    if(t->link.stage!=IWL_LINK_WAIT_REPLY||
@@ -511,6 +514,9 @@ static enum iwl8265_boot_result runtime_result(enum iwl_runtime_result r){
  case IWL_RT_UPLOAD:return IWL_BOOT_TRANSFER_FAILED;
  case IWL_RT_QUARANTINE:return IWL_BOOT_QUARANTINED;
  case IWL_RT_DEADLINE:return IWL_BOOT_RT_TIMEOUT;
+ case IWL_RT_SURVEY_READY:return IWL_BOOT_SURVEY_READY;
+ case IWL_RT_SURVEY_FAILED:return IWL_BOOT_SURVEY_FAILED;
+ case IWL_RT_SURVEY_TIMEOUT:return IWL_BOOT_SURVEY_TIMEOUT;
  case IWL_RT_ALIVE:return IWL_BOOT_RT_NO_ALIVE;
  case IWL_RT_SETUP:case IWL_RT_COMMAND:return IWL_BOOT_RT_FAILED;
  default:return IWL_BOOT_REJECTED;
@@ -566,13 +572,20 @@ static void native_firmware_run(const struct boot_info*b,struct pci_inventory*li
   ,.cal_adapter=(uint64_t)IWL8265_PCI_ID<<32|(uint64_t)t.seed->bus<<16|
                 (uint64_t)t.seed->slot<<8|t.seed->function
 #endif
+#ifdef VORAMNIA_8265_SURVEY_LAB
+  ,.scan_policy=runtime?IWL_SURVEY_BOOT_POLICY:0
+#endif
  };
 
  struct iwl8265_scan_board board;
 #ifdef VORAMNIA_8265_RUNTIME_LAB
- if(runtime)out->result=runtime_result(iwl8265_native_runtime_once(&t.dma,&runtime_session,&init_session,&init_ops,
+ if(runtime){
+  out->result=runtime_result(iwl8265_native_runtime_once(&t.dma,&runtime_session,&init_session,&init_ops,
                     b->wlan_firmware,IWL8265_FIRMWARE_BYTES));
- else
+#ifdef VORAMNIA_8265_SURVEY_LAB
+  if(out->result==IWL_BOOT_SURVEY_READY)out->networks=runtime_session.view;
+#endif
+ }else
 #endif
  out->result=command_result(iwl8265_native_init_once(&t.dma,&init_session,&init_ops,
                     b->wlan_firmware,IWL8265_FIRMWARE_BYTES,&board));
@@ -596,7 +609,9 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 #endif
 }
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
-#ifdef VORAMNIA_8265_RUNTIME_LAB
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ #define TRIAL_REVISION "34"
+#elif defined(VORAMNIA_8265_RUNTIME_LAB)
  #define TRIAL_REVISION "33"
 #elif defined(VORAMNIA_8265_CAL_LAB)
  #define TRIAL_REVISION "32"

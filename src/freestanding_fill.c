@@ -6,3 +6,10 @@ void *memset(void*dst,int byte,size_t n){
  for(size_t i=0;i<n;i++)p[i]=(unsigned char)byte;
  return dst;
 }
+
+void *memcpy(void*dst,const void*src,size_t n){
+ volatile unsigned char*p=dst;
+ const unsigned char*q=src;
+ for(size_t i=0;i<n;i++)p[i]=q[i];
+ return dst;
+}

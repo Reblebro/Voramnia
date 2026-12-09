@@ -187,6 +187,9 @@ stop:
 #endif
 #ifdef VORAMNIA_8265_RUNTIME_LAB
  s->runtime_ready=result==IWL_INIT_CALIBRATED;
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ if(s->runtime_ready)s->scan_board=board;
+#endif
 #endif
  if(result==IWL_INIT_BOARD_READY||result==IWL_INIT_CALIBRATED)*out=board;
  return result;

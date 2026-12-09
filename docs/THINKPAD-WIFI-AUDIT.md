@@ -437,3 +437,44 @@ scan configuration and the one-shot passive request is the remaining
 bridge to a first list of nearby networks; network association and
 IP are separate. Hardware startup and radio behavior remain untested
 on the physical ThinkPad.
+
+## Lab 34: drive a receive-only scan into the visible network list
+
+The additional `NATIVE_8265_SURVEY_LAB=1` gate runs a single survey
+from the already verified regular firmware queue. It requires the
+explicit one-boot candidate, successful INIT and runtime calibration,
+and the exact authenticated firmware. The narrow sequence enables
+the existing command queue, asks the firmware for its current
+regulatory state (not a country override), and intersects that map
+with the board and a conservative listen-only policy for channels
+1, 6 and 11. It adds a receive-only auxiliary station with every
+transmit TID disabled and no data queue, configures the PHY context
+and UMAC scan, then requests one passive v7 iteration without probe
+templates, addresses of nearby stations, directed SSIDs, or a
+normal transmit ring. The format references are Intel's
+[regulatory command layout](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h)
+and [UMAC scan layouts](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/scan.h);
+no external driver implementation is linked.
+
+Packed receive pages are processed in order. An acknowledged scan
+and a matching completion UID are both required. Stale completions
+do not stop the survey, and expired, malformed or unverified runs
+discard the results. The list is displayed only after the card and
+its PCIe and DMA resources stop safely. SSIDs never enter the QR,
+serial log, or storage; the local view shows at most eight printable
+names and preserves ASCII case. The regular USB EFI is unchanged.
+
+The host fixture starts with the genuine Intel image, models the
+firmware replies and supplies a fictional beacon. It reaches a
+visible network name, tests completion in either order, and verifies
+that unusable regulatory state, denied auxiliary setup, timeout,
+bad receive data and failed shutdown cannot be presented as a
+successful scan. A separate fixture draws the actual framebuffer.
+OVMF checks the missing-card refusal and unchanged Trial 10 default.
+The receive-only auxiliary station (no data queue) and the other
+register exchanges are **not verified on a physical 8265**. The
+reference drivers also set up transmit queues for their active scans;
+this lab deliberately does not. This is not an internet connection:
+credential entry, association, WPA keys, packet transmit/receive and
+IP configuration are still separate work. No field image was signed
+or published.

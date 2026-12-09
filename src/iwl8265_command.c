@@ -23,6 +23,9 @@ void iwl8265_command_abort(struct iwl8265_command*q){
 #endif
 #ifdef VORAMNIA_8265_RUNTIME_LAB
   iwl8265_paging_abort(q->pager);
+#ifdef VORAMNIA_8265_SURVEY_LAB
+  iwl8265_survey_wipe(q->survey);
+#endif
 #endif
  }
 }
@@ -98,10 +101,35 @@ int iwl8265_command_runtime(struct iwl8265_command*q,struct iwl8265_pager*p,
  q->adapter=adapter;q->epoch=epoch;q->pager=p;q->cal=c;
  return 1;
 }
+#ifdef VORAMNIA_8265_SURVEY_LAB
+int iwl8265_command_survey(struct iwl8265_command*q,struct iwl8265_survey_transport*t){
+ if(!q||!q->runtime||q->survey||q->state!=IWL_CMD_DONE||!t||t->step!=IWL_SURVEY_DQA||
+    t->pending||t->epoch!=q->epoch||q->producer>IWL_CMD_LIMIT-6||
+    !q->cal||q->cal->phase!=IWL_CAL_READY||!iwl8265_paging_ready(q->pager,q->adapter,q->epoch)||
+    !disjoint(t,sizeof(*t),q->arena,q->arena_bytes))return 0;
+ q->survey=t;q->state=IWL_CMD_IDLE;return 1;
+}
+static unsigned stage_survey(struct iwl8265_command*q,uint8_t*wire){
+ unsigned n=0;
+ if(!iwl8265_survey_build(q->survey,wire+8,q->stride-8,wire,wire+1,&n))return 0;
+ if(wire[1]){
+  wire[4]=(uint8_t)n;wire[5]=(uint8_t)(n>>8);wire[6]=wire[7]=0;
+  return n+8;
+ }
+ for(unsigned i=0;i<n;i++)wire[4+i]=wire[8+i];
+ return n+4;
+}
+#endif
 static unsigned stage_runtime(struct iwl8265_command*q,uint8_t*wire,unsigned slot){
  if(!q->pager||!q->cal)return 0;
  unsigned payload=0;
  wire[2]=(uint8_t)slot;wire[3]=0;
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ if(q->survey){
+  payload=stage_survey(q,wire);
+  if(!payload)return 0;
+ }else
+#endif
  if(!slot){
   if(!iwl8265_paging_payload(q->pager,q->adapter,q->epoch,1,wire+8))return 0;
   wire[0]=RUNTIME_PAGING;wire[1]=1;
@@ -224,6 +252,15 @@ bad:
 #ifdef VORAMNIA_8265_RUNTIME_LAB
 static enum iwl_nvm_result runtime_reply(struct iwl8265_command*q,const uint8_t*p,size_t n){
  if(!p||n<8||q->state!=IWL_CMD_PENDING||!q->producer||le16(p+6)!=q->producer-1)return IWL_NVM_IGNORE;
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ if(q->survey){
+  if((le32(p)&0x3fffu)!=n-4||p[4]!=q->op||p[5]!=q->group||
+     !iwl8265_survey_ack(q->survey,p[4],p[5],p+8,n-8))goto bad;
+  if(q->survey->step==IWL_SURVEY_READY||q->survey->step==IWL_SURVEY_FAILED){q->state=IWL_CMD_DONE;return IWL_NVM_COMPLETE;}
+  q->state=q->survey->step==IWL_SURVEY_LISTEN?IWL_CMD_CAL_WAIT:IWL_CMD_IDLE;
+  return IWL_NVM_ACCEPTED;
+ }
+#endif
  if(n!=8||(le32(p)&0x3fffu)!=4||p[4]!=q->op||p[5]!=q->group)goto bad;
  if(q->op==RUNTIME_PAGING){
   if(q->producer!=1||!iwl8265_paging_ack(q->pager,q->adapter,q->epoch,1)||
@@ -261,6 +298,12 @@ enum iwl_nvm_result iwl8265_command_reply(struct iwl8265_command*q,const void*wi
 enum iwl_nvm_result iwl8265_command_rx_page(struct iwl8265_command*q,const void*page,size_t n){
  if(!q||(q->state!=IWL_CMD_PENDING&&q->state!=IWL_CMD_CAL_WAIT))return IWL_NVM_IGNORE;
  if(!page||n!=IWL_RX_PAGE){iwl8265_command_abort(q);return IWL_NVM_ERROR;}
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ if(q->survey){
+  if(!iwl8265_survey_page(q->survey,page,n)){iwl8265_command_abort(q);return IWL_NVM_ERROR;}
+  if(q->survey->step==IWL_SURVEY_READY){q->state=IWL_CMD_DONE;return IWL_NVM_COMPLETE;}
+ }
+#endif
  const uint8_t*p=page;
  enum iwl_nvm_result result=IWL_NVM_IGNORE;
  for(size_t at=0;at<n;){

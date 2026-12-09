@@ -143,6 +143,9 @@ void draw_native_wifi(const struct boot_info*b,const struct native_wifi_status*s
 }
 #endif
 #ifdef VORAMNIA_8265_INIT_TRIAL
+#ifdef VORAMNIA_8265_SURVEY_LAB
+static void note_glyph(int,int,unsigned char);
+#endif
 static const char*init_detail(const struct native_init_report*s){
  static const char*const sub[]={"", "TRANSFER PLAN", "MAC ACCESS LEASE",
   "UNEXPECTED TX QUEUE", "STALE COMPLETION", "SRAM BANK CHECK","BUFFER CHECK",
@@ -178,6 +181,11 @@ static const char*init_label(const struct native_init_report*s){
  case IWL_BOOT_RT_TIMEOUT:return "8265 REGULAR COMMAND TIMED OUT";
  case IWL_BOOT_RT_NO_ALIVE:return "8265 REGULAR FIRMWARE NO REPLY";
  case IWL_BOOT_RT_FAILED:return "8265 REGULAR FIRMWARE STOPPED";
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ case IWL_BOOT_SURVEY_READY:return "PASSIVE SCAN COMPLETE";
+ case IWL_BOOT_SURVEY_FAILED:return "WI-FI SCAN NOT ACCEPTED";
+ case IWL_BOOT_SURVEY_TIMEOUT:return "WI-FI SCAN TIMED OUT";
+#endif
 #endif
 #endif
 #endif
@@ -198,7 +206,9 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  const int x=(cx1-680)/2,y=(cy1-414)/2;
  rect(0,0,cx1,cy1,0x0a1422);rect(x,y,680,414,0x64a4bf);
  rect(x+1,y+1,678,412,0x142239);rect(x+1,y+1,678,44,0x19506a);
-#ifdef VORAMNIA_8265_RUNTIME_LAB
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ text(x+22,y+15,"VORAMNIA WIFI LAB 34",2,0xffffff);
+#elif defined(VORAMNIA_8265_RUNTIME_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 33",2,0xffffff);
 #elif defined(VORAMNIA_8265_CAL_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 32",2,0xffffff);
@@ -212,6 +222,17 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  rect(x+18,y+124,584,34,0x0a1627);
  text(x+26,y+135,init_label(s),2,s&&s->ran&&s->result==IWL_BOOT_ALIVE?0x89e0bf:0xeef6fa);
  if(!s){text(x+22,y+185,"IF THIS STALLS, POWER OFF. TRIAL 10 STILL STARTS BY DEFAULT.",1,0xeef6fa);return;}
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ if(s->result==IWL_BOOT_SURVEY_READY){
+  text(x+252,y+182,"NEARBY WI-FI / LISTEN ONLY",1,0x8ecdc2);
+  if(!s->networks.count)text(x+252,y+211,"NO NAMED NETWORKS FOUND.",1,0xeef6fa);
+  for(unsigned i=0;i<s->networks.count&&i<IWL_SURVEY_LIMIT;i++)
+   for(unsigned j=0;j<32&&s->networks.name[i][j];j++)
+    note_glyph(x+252+(int)j*12,y+208+(int)i*17,(unsigned char)s->networks.name[i][j]);
+  text(x+252,y+353,"NOT CONNECTED. TRIAL 10 REMAINS THE DEFAULT.",1,0xbdccdb);
+ }else
+#endif
+ {
  text(x+252,y+182,"LAST STAGE:",1,0x8ecdc2);
  text(x+252,y+200,init_detail(s),1,0xeef6fa);
  if(s->faults&1)text(x+252,y+211,"DMA HARDWARE FAULT",1,0xffcb99);
@@ -222,6 +243,7 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  text(x+252,y+295,"SEND A PHOTO OF THIS REPORT",1,0xeef6fa);
  text(x+252,y+321,s->result==IWL_BOOT_QUARANTINED?"POWER OFF REQUIRED":"POWER OFF WHEN FINISHED",1,0xeef6fa);
  text(x+252,y+343,s->emergency==1?"PCI BUS MASTER OFF / MEMORY HELD":"TRIAL 10 STARTS BY DEFAULT",1,0xbdccdb);
+ }
  char msg[INIT_REPORT_LEN],first[61];native_init_text(s,msg);
  for(unsigned i=0;i<60;i++)first[i]=msg[i];
  first[60]=0;

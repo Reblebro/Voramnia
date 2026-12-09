@@ -4,6 +4,9 @@
 #ifdef VORAMNIA_8265_CAL_LAB
 #include "iwl8265_calibration.h"
 #endif
+#ifdef VORAMNIA_8265_SURVEY_LAB
+#include "iwl8265_survey_transport.h"
+#endif
 
 enum {
  IWL_CMD_SLOTS=256, IWL_CMD_TFD_BYTES=128, IWL_CMD_RING_BYTES=IWL_CMD_SLOTS*IWL_CMD_TFD_BYTES,
@@ -31,6 +34,9 @@ struct iwl8265_command {
  uint64_t adapter,epoch;
  uint16_t runtime_bytes;
  uint8_t runtime,op,group,runtime_hash[32];
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ struct iwl8265_survey_transport *survey;
+#endif
 #endif
 };
 /* INIT only, host model. arena is a fresh unexposed 4K-aligned coherent
@@ -50,6 +56,9 @@ int iwl8265_command_calibrate(struct iwl8265_command*,struct iwl8265_calibration
  * prior INIT stop. Only paging, antennas, replay and PHY are allowed. */
 int iwl8265_command_runtime(struct iwl8265_command*,struct iwl8265_pager*,
  struct iwl8265_calibration*,uint64_t adapter,uint64_t epoch,unsigned flags);
+#endif
+#ifdef VORAMNIA_8265_SURVEY_LAB
+int iwl8265_command_survey(struct iwl8265_command*,struct iwl8265_survey_transport*);
 #endif
 /* Stage one whitelisted request; never accept caller-supplied wire bytes. */
 int iwl8265_command_stage(struct iwl8265_command*);

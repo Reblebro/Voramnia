@@ -71,7 +71,18 @@ static int write(void*ctx,enum iwl_cmd_space s,uint32_t a,uint32_t v){
      for(unsigned i=0;i<IWL_PG_WINDOWS;i++)assert(le32(wire+20+4*i)==(PAGE_BUS+i*IWL_PG_BLOCK)>>12);
     }else if(v==2)assert(wire[0]==0x98&&!wire[1]&&bytes==8);
     else if(v<=22)assert(wire[0]==0x6c&&!wire[1]&&bytes==8+le16(wire+6));
-    else assert(v==23&&wire[0]==0x6a&&!wire[1]&&bytes==16&&le32(wire+8)==profile.runtime_cal.flow&&le32(wire+12)==profile.runtime_cal.event);
+    else if(v==23)assert(wire[0]==0x6a&&!wire[1]&&bytes==16&&le32(wire+8)==profile.runtime_cal.flow&&le32(wire+12)==profile.runtime_cal.event);
+    else if(v==24)assert(wire[0]==0&&wire[1]==5&&bytes==12&&le32(wire+8)==0);
+    else if(v==25)assert(wire[0]==0xc8&&!wire[1]&&bytes==32&&le32(wire+4)==0x105a5a);
+    else if(v==26)assert(wire[0]==0x18&&!wire[1]&&bytes==52&&le16(wire+6)==0xffff&&!le32(wire+44));
+    else if(v==27)assert(wire[0]==8&&!wire[1]&&bytes==40&&wire[20]==1&&wire[21]==1);
+    else if(v==28)assert(wire[0]==0x0c&&wire[1]==1&&bytes==104&&wire[52]==1&&!wire[51]);
+    else{
+     assert(v==29&&wire[0]==0x0d&&wire[1]==1&&bytes==1692&&le16(wire+4)==1684);
+     const uint8_t*p=wire+8;
+     assert(le32(p+4)==0x100&&(le16(p+12)&8u)&&p[45]==1&&p[52]==1);
+     for(unsigned j=56;j<1684;j++)if(j!=48+52*8+2)assert(p[j]==0);
+    }
    }else if(!f.allow_cal||v<=7)assert(wire[0]==0x88&&!wire[4]&&!wire[5]);
    else {
     const uint8_t *tfd=tx+(size_t)(v-1)*IWL_CMD_TFD_BYTES;
@@ -393,7 +404,9 @@ static void sessions(void){
 /* Boot real regular firmware bytes after the exact INIT fixture and run
    every command through the same register/descriptor model. */
 enum { RT_OK, RT_BAD_EPOCH, RT_WRONG_ADAPTER, RT_COLLISION, RT_PAGE_TAMPER,
-       RT_RUNTIME_NO_ALIVE, RT_NO_PAGING_ACK, RT_MISMATCHED_ACK, RT_AMBIGUOUS_STOP };
+       RT_RUNTIME_NO_ALIVE, RT_NO_PAGING_ACK, RT_MISMATCHED_ACK, RT_AMBIGUOUS_STOP,
+       RT_SURVEY_OK, RT_SURVEY_EARLY, RT_SURVEY_NO_CHANNEL, RT_SURVEY_NO_AUX,
+       RT_SURVEY_NO_COMPLETE, RT_SURVEY_BAD_FRAME, RT_SURVEY_STOP_FAILED };
 static struct {
  unsigned mode,prepared,exposed,stopped,released,cpu,sections,chunk,wait_us,tick,closed,answered;
 } rt;
@@ -438,16 +451,71 @@ static int rt_finish_cpu(void*ctx,unsigned cpu){
 }
 static int rt_wait_begin(void*ctx,unsigned us){
  assert(ctx==&f&&!f.held&&rt.cpu==3);
- assert(!rt.wait_us?us==IWL_FW_ALIVE_US:us==IWL_INIT_REPLY_US);
+ assert(!rt.wait_us?us==IWL_FW_ALIVE_US:(us==IWL_INIT_REPLY_US||us==IWL_RT_SURVEY_US));
  rt.wait_us=us;rt.tick=0;return 1;
 }
 static enum iwl_wait_state rt_wait_poll(void*ctx,int force){
  assert(ctx==&f&&force&&!f.held);
  return rt.tick*IWL_FW_ALIVE_STEP>=rt.wait_us?IWL_WAIT_TIMEOUT:IWL_WAIT_READY;
 }
+static uint8_t *rt_fresh(void){
+ assert(rt.closed<f.mmio[RX_POST/4]);
+ return rt_rx+(size_t)(++rt.closed)*4096;
+}
+static void rt_rx_closed(void){w16(rt_rx+IWL_RX_STATUS,rt.closed);}
+static void mock_beacon(uint8_t*p){
+ w32(p,72);p[4]=0xc0;p[7]=0x80;w16(p+28,1);w16(p+30,1);
+ uint8_t*q=p+128;
+ w32(q,12+45);q[4]=0xc1;q[7]=0x80;w16(q+8,45);
+ uint8_t*b=q+12;
+ b[0]=0x80;b[16]=2;b[21]=1;w16(b+34,17);
+ b[37]=4;memcpy(b+38,"Lab\x01",4);
+ b[42]=3;b[43]=1;b[44]=1;
+ w32(q+57,3);w32(p+192,0x55550000u);
+}
+static void mock_complete(uint8_t*p,unsigned uid){
+ w32(p,20);p[4]=0x0f;p[5]=1;p[7]=0x80;
+ w32(p+8,uid);p[14]=1;w32(p+64,0x55550000u);
+}
+static int rt_survey_rx(void){
+ if(f.kicks==29){
+  const int early=rt.mode==RT_SURVEY_EARLY;
+  if(rt.tick==2&&!early){
+   uint8_t*p=rt_fresh();cal_ack(p,0x0d,28);p[5]=1;
+   assert(++rt.answered==29);f.prph[0x68/4]=29;rt_rx_closed();
+  }
+  if(rt.tick==3){
+   uint8_t*p=rt_fresh();mock_beacon(p);
+   if(rt.mode==RT_SURVEY_BAD_FRAME)w32(p+192,0x003f0008);
+   rt_rx_closed();
+  }
+  if(rt.tick==4){mock_complete(rt_fresh(),0x200);rt_rx_closed();} /* stale UID */
+  if(rt.tick==5&&rt.mode!=RT_SURVEY_NO_COMPLETE){mock_complete(rt_fresh(),0x100);rt_rx_closed();}
+  if(rt.tick==6&&early){
+   uint8_t*p=rt_fresh();cal_ack(p,0x0d,28);p[5]=1;
+   assert(++rt.answered==29);f.prph[0x68/4]=29;rt_rx_closed();
+  }
+  return 1;
+ }
+ if(rt.tick==2&&f.kicks>rt.answered){
+  const uint8_t*wire=rt_tx+IWL_CMD_RING_BYTES+(size_t)(f.kicks-1)*IWL_CMD_RT_STRIDE;
+  assert(f.kicks==++rt.answered);
+  uint8_t*p=rt_fresh();cal_ack(p,wire[0],f.kicks-1);p[5]=wire[1];
+  if(f.kicks==25){
+   w32(p,224);memset(p+8,0,220);p[12]='S';p[13]='U';w32(p+20,51);
+   w32(p+24+(rt.mode==RT_SURVEY_NO_CHANNEL?5u:0u)*4,0x101);
+   w32(p+24+14*4,0x101);
+   w32(p+256,0x55550000u);
+  }
+  if(f.kicks==26){w32(p,8);w32(p+8,rt.mode==RT_SURVEY_NO_AUX?2:1);}
+  f.prph[0x68/4]=f.kicks;rt_rx_closed();
+ }
+ return 1;
+}
 static int rt_sync(void*ctx,unsigned usec){
  assert(ctx==&f&&usec==IWL_FW_ALIVE_STEP&&!f.held);
  rt.tick++;
+ if(f.kicks>23)return rt_survey_rx();
  if(rt.tick!=2)return 1;
  if(!rt.closed){
   if(rt.mode==RT_RUNTIME_NO_ALIVE)return 1;
@@ -468,7 +536,7 @@ static int rt_sync(void*ctx,unsigned usec){
 }
 static int rt_stop(void*ctx){
  assert(ctx==&f&&!rt.stopped++&&rt.exposed&&!f.held&&!f.mmio[TX7/4]);
- return rt.mode!=RT_AMBIGUOUS_STOP;
+ return rt.mode!=RT_AMBIGUOUS_STOP&&rt.mode!=RT_SURVEY_STOP_FAILED;
 }
 static void runtime_case(unsigned mode,enum iwl_runtime_result want){
  run_session(SESSION_CAL_OK,IWL_INIT_CALIBRATED);
@@ -482,7 +550,8 @@ static void runtime_case(unsigned mode,enum iwl_runtime_result want){
  };
  const struct iwl8265_runtime_memory mem={&f,rt_prepare,rt_expose,rt_release};
  const struct iwl8265_init_ops own={.boot=&boot,.bar=&bar,.sram_start=SCD-0x1000,.sram_end=SCD+0x1000,
-  .epoch=mode==RT_BAD_EPOCH?EPOCH:EPOCH+1,.cal_adapter=mode==RT_WRONG_ADAPTER?0x095b:0x095a};
+  .epoch=mode==RT_BAD_EPOCH?EPOCH:EPOCH+1,.cal_adapter=mode==RT_WRONG_ADAPTER?0x095b:0x095a,
+  .scan_policy=mode>=RT_SURVEY_OK?IWL_SURVEY_BOOT_POLICY:0};
  const enum iwl_runtime_result seen=iwl8265_runtime_run(&runtime_session,&session,&mem,&own,firmware,sizeof firmware);
  assert(seen==want);
  if(want==IWL_RT_REJECTED){assert(!rt.prepared&&!rt.exposed&&!f.writes&&session.runtime_ready);return;}
@@ -492,6 +561,15 @@ static void runtime_case(unsigned mode,enum iwl_runtime_result want){
  if(mode==RT_NO_PAGING_ACK)assert(f.kicks==1&&!rt.answered&&rt.stopped&&rt.released);
  if(mode==RT_MISMATCHED_ACK)assert(f.kicks==1&&rt.answered==1&&f.contained&&!rt.released);
  if(mode==RT_AMBIGUOUS_STOP)assert(f.kicks==23&&rt.stopped&&!rt.released);
+ if(want==IWL_RT_SURVEY_READY){
+  assert(rt.stopped&&rt.released&&f.kicks==29&&rt.answered==29);
+  assert(runtime_session.view.count==1&&!strcmp(runtime_session.view.name[0],"Lab?"));
+ }else assert(!runtime_session.view.count);
+ if(mode==RT_SURVEY_NO_CHANNEL)assert(f.kicks==25&&rt.stopped&&rt.released);
+ if(mode==RT_SURVEY_NO_AUX)assert(f.kicks==26&&rt.stopped&&rt.released);
+ if(mode==RT_SURVEY_NO_COMPLETE)assert(f.kicks==29&&rt.stopped&&rt.released);
+ if(mode==RT_SURVEY_BAD_FRAME)assert(f.contained&&!rt.released);
+ if(mode==RT_SURVEY_STOP_FAILED)assert(rt.stopped&&!rt.released);
  assert(!session.runtime_ready&&session.calibration.phase==IWL_CAL_FAILED&&
         runtime_session.pager.phase==IWL_PG_FAILED);
  assert(iwl8265_runtime_run(&runtime_session,&session,&mem,&own,firmware,sizeof firmware)==IWL_RT_REJECTED);
@@ -506,6 +584,14 @@ static void runtime_cases(void){
  runtime_case(RT_NO_PAGING_ACK,IWL_RT_DEADLINE);
  runtime_case(RT_MISMATCHED_ACK,IWL_RT_QUARANTINE);
  runtime_case(RT_AMBIGUOUS_STOP,IWL_RT_QUARANTINE);
+ runtime_case(RT_SURVEY_OK,IWL_RT_SURVEY_READY);
+ runtime_case(RT_SURVEY_EARLY,IWL_RT_SURVEY_READY);
+ runtime_case(RT_SURVEY_NO_CHANNEL,IWL_RT_SURVEY_FAILED);
+ runtime_case(RT_SURVEY_NO_AUX,IWL_RT_SURVEY_FAILED);
+ runtime_case(RT_SURVEY_NO_COMPLETE,IWL_RT_SURVEY_TIMEOUT);
+ runtime_case(RT_SURVEY_BAD_FRAME,IWL_RT_QUARANTINE);
+ runtime_case(RT_SURVEY_STOP_FAILED,IWL_RT_QUARANTINE);
+ puts("PASS: pinned firmware to one passive scan and a local network name; stale completions, policy, timeout and quarantine");
  puts("PASS: distinct regular firmware boot, exact wide paging ACK, 20 calibration replays and eight failed transitions");
 }
 int main(int argc,char**argv){

@@ -35,6 +35,9 @@ struct iwl8265_init_ops {
  /* Nonzero exact adapter identity enables calibration, not scanning. */
  uint64_t cal_adapter;
 #endif
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ uint64_t scan_policy; /* Nonzero only for an explicit one-boot survey. */
+#endif
 };
 /* Zero-initialize once per owner epoch; keep outside all DMA windows.
  * The state and the temporary raw NVM are private to the driver. */
@@ -47,6 +50,9 @@ struct iwl8265_init_session {
  struct iwl8265_calibration calibration;
 #ifdef VORAMNIA_8265_RUNTIME_LAB
  unsigned runtime_ready; /* Set only after verified INIT stop and release. */
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ struct iwl8265_scan_board scan_board;
+#endif
 #endif
 #endif
 };

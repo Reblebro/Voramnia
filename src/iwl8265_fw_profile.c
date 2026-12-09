@@ -21,7 +21,7 @@ int iwl8265_read_profile(const void*blob,size_t size,struct iwl8265_fw_profile*o
  *out=(struct iwl8265_fw_profile){0};
  if(!iwl8265_firmware_matches(blob,size))return 0;
  const uint8_t*p=blob;
- unsigned seen=0,nvm=0,scan=0,cfg=0,phy=0,ant=0,page=0,cal=0;uint32_t cap0=0,api1=0;
+ unsigned seen=0,nvm=0,scan=0,cfg=0,phy=0,ant=0,page=0,cal=0;uint32_t cap0=0,cap2=0,api0=0,api1=0;
  struct iwl8265_fw_profile f={0};
  for(size_t off=HEADER;off<size;){
   if(size-off<8)return 0;
@@ -60,10 +60,12 @@ int iwl8265_read_profile(const void*blob,size_t size,struct iwl8265_fw_profile*o
   case API_BITS:
    if(n!=8||le32(v)>=4)return 0;
    if(le32(v)==1){flag=64;api1=le32(v+4);}
+   if(!le32(v)){flag=128;api0=le32(v+4);}
    break;
   case CAPA:
    if(n!=8||le32(v)>=4)return 0;
    if(!le32(v)){flag=16;cap0=le32(v+4);}
+   if(le32(v)==2){flag=256;cap2=le32(v+4);}
    break;
   case CMD_VERSIONS:
    if(!n||(n&3)||n>1024)return 0;
@@ -94,10 +96,11 @@ int iwl8265_read_profile(const void*blob,size_t size,struct iwl8265_fw_profile*o
   if(seen&flag)return 0;
   seen|=flag;off+=step;
  }
- if(seen!=127||(cal&3u)!=3||phy!=1||ant!=1||page!=1||nvm!=1||f.nvm_version!=3||!f.phy_sku||!f.paging_bytes||
+ if((seen&127u)!=127u||(cal&3u)!=3||phy!=1||ant!=1||page!=1||nvm!=1||f.nvm_version!=3||!f.phy_sku||!f.paging_bytes||
     (f.paging_bytes&4095)||!f.scan_channels||f.scan_channels>64||!(cap0&DQA))return 0;
  f.dqa=1;f.command_queue=0;
- f.lar=(cap0&LAR)!=0;f.umac_scan=(cap0&UMAC_SCAN)!=0;
+ f.lar=(cap0&LAR)!=0;f.lar_v3=(cap2&(1u<<9))!=0;
+ f.mcc_current=((api0&(1u<<9))||(cap0&(1u<<29)))!=0;f.umac_scan=(cap0&UMAC_SCAN)!=0;
  f.adaptive_dwell=(api1&1u)!=0;           /* API bit 32 */
  f.adaptive_dwell_v2=(api1&(1u<<10))!=0; /* API bit 42 */
  f.scan_ext_tail=(api1&(1u<<26))!=0;     /* API bit 58 */

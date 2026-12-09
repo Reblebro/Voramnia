@@ -36,6 +36,38 @@ static int scheduler(void*ctx,uint32_t*out){
  if(v!=1||(r->ops->sram_allowed&&!r->ops->sram_allowed(r->seen)))return 0;
  *out=r->seen;return 1;
 }
+#ifdef VORAMNIA_8265_SURVEY_LAB
+static enum iwl_runtime_result scan(struct iwl8265_runtime_session*rt,
+ const struct iwl8265_init_session*init,const struct iwl8265_init_ops*o,
+ const struct iwl8265_fw_profile*f,struct iwl8265_cmd_hw*hw,unsigned*budget){
+ const struct iwl8265_boot_ops*b=o->boot;
+ struct iwl8265_survey_transport*t=&rt->transport;
+ if(!iwl8265_survey_begin(t,f,&init->scan_board,&init->calibration,o->epoch,o->scan_policy)||
+    !iwl8265_command_survey(hw->cmd,t))return IWL_RT_SURVEY_FAILED;
+ for(unsigned i=0;i<6;i++){
+  const unsigned duration=i==5?IWL_RT_SURVEY_US:IWL_INIT_REPLY_US;
+  if(!*budget)return IWL_RT_SURVEY_TIMEOUT;
+  if(b->wait.begin(b->ctx,duration)!=1||b->wait.poll(b->ctx,1)!=IWL_WAIT_READY||
+     !iwl8265_cmd_hw_issue(hw))return IWL_RT_SURVEY_FAILED;
+  unsigned advanced=0;
+  for(unsigned ticks=0;ticks<duration/IWL_FW_ALIVE_STEP&&*budget;ticks++){
+   --*budget;
+   if(b->sync_rx(b->ctx,IWL_FW_ALIVE_STEP)!=1)return IWL_RT_SURVEY_FAILED;
+   enum iwl_wait_state status=b->wait.poll(b->ctx,1);
+   if(status!=IWL_WAIT_READY)return status==IWL_WAIT_TIMEOUT?IWL_RT_SURVEY_TIMEOUT:IWL_RT_SURVEY_FAILED;
+   if(iwl8265_cmd_hw_poll(hw)==IWL_NVM_ERROR)return IWL_RT_SURVEY_FAILED;
+   status=b->wait.poll(b->ctx,1);
+   if(status!=IWL_WAIT_READY)return status==IWL_WAIT_TIMEOUT?IWL_RT_SURVEY_TIMEOUT:IWL_RT_SURVEY_FAILED;
+   if(hw->cmd->state==IWL_CMD_DONE)
+    return i==5&&t->step==IWL_SURVEY_READY?IWL_RT_SURVEY_READY:IWL_RT_SURVEY_FAILED;
+   if(i<5&&hw->cmd->state==IWL_CMD_IDLE){advanced=1;break;}
+   if(!iwl8265_cmd_hw_refill_cal(hw))return IWL_RT_SURVEY_FAILED;
+  }
+  if(!advanced)return IWL_RT_SURVEY_TIMEOUT;
+ }
+ return IWL_RT_SURVEY_FAILED;
+}
+#endif
 enum iwl_runtime_result iwl8265_runtime_run(struct iwl8265_runtime_session*rt,
  struct iwl8265_init_session*init,const struct iwl8265_runtime_memory*m,
  const struct iwl8265_init_ops*o,const void*fw,size_t n){
@@ -121,6 +153,9 @@ enum iwl_runtime_result iwl8265_runtime_run(struct iwl8265_runtime_session*rt,
   if(r==IWL_NVM_COMPLETE){
    if(init->calibration.phase==IWL_CAL_READY&&iwl8265_paging_ready(&rt->pager,o->cal_adapter,o->epoch))
     result=IWL_RT_REPLAYED;
+#ifdef VORAMNIA_8265_SURVEY_LAB
+   if(result==IWL_RT_REPLAYED&&o->scan_policy)result=scan(rt,init,o,&profile,&hw,&budget);
+#endif
    goto stop;
   }
  }
@@ -133,6 +168,10 @@ stop:
  if(hw.phase==IWL_CMD_HW_ACTIVE&&!iwl8265_cmd_hw_close(&hw))result=IWL_RT_COMMAND;
  if(hw.contained||b->stop(b->ctx)!=1||m->release(m->ctx,1)!=1)result=IWL_RT_QUARANTINE;
 retire:
+#ifdef VORAMNIA_8265_SURVEY_LAB
+ if(result==IWL_RT_SURVEY_READY&&!iwl8265_survey_present(&rt->transport,&rt->view))result=IWL_RT_SURVEY_FAILED;
+ iwl8265_survey_wipe(&rt->transport);
+#endif
  /* The runtime ACKs do not authorize use after the queue stops. */
  iwl8265_paging_abort(&rt->pager);
  iwl8265_cal_discard(&init->calibration);
