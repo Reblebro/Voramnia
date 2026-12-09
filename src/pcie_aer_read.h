@@ -32,6 +32,10 @@ enum { PCIE_DMA_SETUP_INTERVAL, PCIE_TRANSFER_INTERVAL };
 struct pcie_aer_delta pcie_aer_interval(const struct pcie_aer_capture *,unsigned);
 /* Paired legacy endpoint status byte: bit 0 valid, bits 5/6 severe.
  * No observation by itself grants extraneous DMA or overrides guards. */
+/* No AER baseline: callers still require legacy endpoint/route guards.
+ * If a baseline exists, require same capability location, sticky
+ * continuity, and no newly observed uncorrectable errors. */
+int pcie_aer_setup_ok(const struct pcie_aer_status*,const struct pcie_aer_status*);
 unsigned pcie_aer_fallback(unsigned extended,unsigned paired);
 int pcie_prep_can_submit(unsigned paired);
 #endif

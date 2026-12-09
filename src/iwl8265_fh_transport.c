@@ -21,6 +21,10 @@ static int tx_off(const struct iwl8265_fh*t){
  for(unsigned i=0;i<8;i++)if(!rd(t,0x1d00+0x20*i,&v)||(v&FH_ON))return 0;
  return 1;
 }
+static int scheduler_quiet(const struct iwl8265_fh*t){
+ uint32_t active=UINT32_MAX;
+ return t->io->prph_read(ctx(t),IWL8265_SCD_TXFACT,&active)&&!active;
+}
 static int sample(const struct iwl8265_fh*t,uint32_t*csr,uint32_t*fh){
  return rd(t,CSR_INT,csr)&&rd(t,CSR_FH_INT,fh)&&!(*csr&INT_FATAL)&&!(*fh&FH_ERR);
 }
@@ -95,7 +99,7 @@ int iwl8265_fh_release_cpu(struct iwl8265_fh*t){
  uint32_t setting=0;
  if(!t->io->nic_enter(ctx(t)))return sticky(t,0);
  const int ok=tx_off(t)&&rd(t,FH_SERVICE,&setting)&&!(setting&FH_ON)&&
-        rd(t,CSR_INT_MASK,&setting)&&!setting&&clear_tx(t)&&
+        scheduler_quiet(t)&&rd(t,CSR_INT_MASK,&setting)&&!setting&&clear_tx(t)&&
         /* Device completion gate only; PCI interrupts remain disabled. */
         wr(t,CSR_INT_MASK,INT_TX)&&rd(t,CSR_INT_MASK,&setting)&&setting==INT_TX&&
         t->io->prph_write(ctx(t),RELEASE_CPU,1u<<24);
@@ -224,6 +228,7 @@ int iwl8265_fh_stop(struct iwl8265_fh*t){
   int masked=wr(t,CSR_INT_MASK,0)&&rd(t,CSR_INT_MASK,&status)&&!status;
   int service=wr(t,FH_SERVICE,0)&&rd(t,FH_SERVICE,&status)&&!(status&FH_ON);
   int receive=iwl8265_legacy_rx_stop(&t->io->rx);
+  int scheduler=scheduler_quiet(t)&&tx_off(t);
   int master=rd(t,CSR_RESET,&reset)&&wr(t,CSR_RESET,reset|STOP_MASTER);
   for(unsigned i=0;master&&i<=100;i++){
    if(!rd(t,CSR_RESET,&status)){master=0;break;}
@@ -232,7 +237,7 @@ int iwl8265_fh_stop(struct iwl8265_fh*t){
   }
   int bank=service&&master&&restore_bank(t);
   int leave=t->io->nic_leave(ctx(t));
-  quiet=masked&&service&&receive&&master&&bank&&leave;
+  quiet=masked&&service&&receive&&scheduler&&master&&bank&&leave;
  }
  /* Best effort PCI containment even on uncertain internal state. Never
     report success or free memory solely on the strength of this write. */

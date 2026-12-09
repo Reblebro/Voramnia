@@ -33,7 +33,15 @@ int main(void){
  bridge.phase[1]=endpoint.phase[1];bridge.phase[2]=endpoint.phase[1];bridge.present=6;
  b=pcie_aer_interval(&bridge,PCIE_TRANSFER_INTERVAL);
  assert(b.valid&&!b.classes&&!pcie_aer_interval(&bridge,PCIE_DMA_SETUP_INTERVAL).valid);
+ assert(pcie_aer_setup_ok(&bridge.phase[1],&bridge.phase[2]));
+ bridge.phase[2].correctable|=0x1000;
+ assert(pcie_aer_setup_ok(&bridge.phase[1],&bridge.phase[2]));
+ bridge.phase[2].uncorrectable|=0x100000; /* only upstream saw Unsupported Request */
+ assert(!pcie_aer_setup_ok(&bridge.phase[1],&bridge.phase[2]));
+ assert(!pcie_aer_setup_ok(&bridge.phase[1],0)); /* lost a previously readable view */
+ assert(pcie_aer_setup_ok(0,0)); /* platform lacks AER; use required legacy checks */
  bridge.phase[2].uncorrectable=0;
+ assert(!pcie_aer_setup_ok(&bridge.phase[1],&bridge.phase[2]));
  assert(!pcie_aer_interval(&bridge,PCIE_TRANSFER_INTERVAL).valid);
  ready();struct pcie_aer_status x;
  assert(pcie_aer_read(rd,reg,&x)&&x.location==0x1c0&&reads==5);
@@ -56,6 +64,6 @@ int main(void){
  assert(pcie_aer_fallback(0,0x61)==0x46&&pcie_aer_fallback(0x80,0x61)==0x46);
  assert(pcie_aer_fallback(0x82,0x61)==0x82&&pcie_aer_fallback(0,0)==0);
  assert(pcie_aer_fallback(0x80,1)==0x80&&pcie_aer_fallback(0,1)==0x40);
- puts("PASS: read-only AER classification, stale and malformed refusal, RX/transfer intervals, independent endpoint and bridge");
+ puts("PASS: read-only AER classification, stale and malformed refusal, RX/transfer intervals, independent endpoint/bridge and safe startup gating");
  return 0;
 }

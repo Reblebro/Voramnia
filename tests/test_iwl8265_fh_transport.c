@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 static struct mock {
- uint32_t regs[0x2000/4],bank;
+ uint32_t regs[0x2000/4],bank,scheduler;
  unsigned held,armed,finished,ticks,stale_stuck,late_summary,no_completion,no_raw;
  unsigned no_master,cleared,restored,bar_writes,buffer_publications,tx_error_reads;
  uint32_t fault_csr,fault_fh;
@@ -39,7 +39,8 @@ static int tick(void*c,unsigned us){
 }
 static int publish(void*c){(void)c;m.buffer_publications++;return 1;}
 static int p_read(void*c,uint32_t reg,uint32_t*v){
- (void)c;assert(m.held&&reg==0xa01ff8);*v=m.bank;return 1;
+ (void)c;assert(m.held&&(reg==0xa01ff8||reg==IWL8265_SCD_TXFACT));
+ *v=reg==IWL8265_SCD_TXFACT?m.scheduler:m.bank;return 1;
 }
 static int p_write(void*c,uint32_t reg,uint32_t v){
  (void)c;assert(m.held);
@@ -93,6 +94,10 @@ int main(void){
  assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!m.armed&&!m.bank);
  fixture();m.regs[0x1d00/4]=1u<<31;
  assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!m.armed);
+ fixture();m.scheduler=1;
+ assert(!iwl8265_fh_stop(&t)&&m.cleared&&!m.restored);
+ fixture();m.regs[0x1d40/4]=1u<<31;
+ assert(!iwl8265_fh_stop(&t)&&m.cleared&&!m.restored);
  fixture();writes[2].value^=1;
  assert(!iwl8265_fh_transfer(&t,&ch,writes,&ack)&&!m.armed);
  puts("PASS: fresh service completion, dual-CPU progression, timeout, and guarded master shutdown");

@@ -190,8 +190,18 @@ static int gate_setup(struct trial*t){
  t->pci_ready_ok=iwl_native_pci_snapshot(t->seed,cfg_read,0,&t->pci_ready);
  const unsigned setup=(t->pci_before_ok&&t->pci_ready_ok)?
       iwl_native_pci_delta(&t->pci_before,&t->pci_ready):0;
- t->phase_aer[0]=pcie_aer_fallback(0,setup);
- if(!setup||!pcie_prep_can_submit(setup)||
+ int extended_ok=1;
+ for(unsigned p=0;p<2;p++){
+  const struct pcie_aer_capture*a=t->aer+p;
+  if(!(a->present&(1u<<PCIE_BEFORE_DMA)))continue;
+  const struct pcie_aer_status*before=a->phase+PCIE_BEFORE_DMA;
+  struct pcie_aer_status after={0};
+  const struct pcie_aer_status*live=capture_aer(t,p,&after)?&after:0;
+  t->phase_aer[p*2]=report_aer(pcie_aer_difference(before,live));
+  if(!pcie_aer_setup_ok(before,live))extended_ok=0;
+ }
+ t->phase_aer[0]=pcie_aer_fallback(t->phase_aer[0],setup);
+ if(!setup||!pcie_prep_can_submit(setup)||!extended_ok||
     (t->link.armed&&!iwl8265_route_ready(&t->route))){
   emergency_contain(t);
   return 0;
@@ -231,12 +241,7 @@ static int start(void*ctx,const struct iwl8265_rx_layout*rx){
  if(!gate_setup(t)||!cpu_ready)return 0;
 
  startup_aer(t,PCIE_BEFORE_TRANSFER);
- const int submitted_allowed=gate_setup(t);
- if(submitted_allowed)
-  t->phase_aer[0]=pcie_aer_fallback(
-    report_aer(pcie_aer_interval(t->aer,PCIE_DMA_SETUP_INTERVAL)),
-    iwl_native_pci_delta(&t->pci_before,&t->pci_ready));
- return submitted_allowed;
+ return gate_setup(t);
 }
 static int transfer(void*ctx,const struct iwl8265_chunk*c,const struct iwl8265_fh_write*w,uint32_t*a){
  struct trial*t=ctx;
@@ -367,7 +372,7 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 }
 
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
- static const char fmt[]="VORA-INIT6 T=22 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000";
+ static const char fmt[]="VORA-INIT6 T=24 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000";
  _Static_assert(sizeof fmt==INIT_REPORT_LEN,"INIT report size");
  for(size_t i=0;i<sizeof fmt;i++)out[i]=fmt[i];
  const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,s->transfer,s->observations};

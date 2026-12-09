@@ -116,6 +116,19 @@ int iwl8265_link_leave(struct iwl8265_link*l){
  l->held=0;return 1;
 }
 
+/* Only this pre-DMA path can write the SCD FIFO gate. The reference
+ * 8265 drivers leave it inactive until after firmware ALIVE. The service
+ * channel has its own dedicated DMA descriptor, not an SCD FIFO. */
+static int stop_scheduler(const struct iwl8265_link*l){
+ const unsigned a=(3u<<24)|(IWL8265_SCD_TXFACT&0xfffffu);
+ uint32_t v=0;
+ return l->held&&!l->armed&&l->settled&&command(l,l->pio)&&owned(l)&&
+        write(l,PH_R,a)&&read(l,PH_DR,&v)&&!(v&~0xffu)&&
+        (!v||(write(l,PH_W,a)&&write(l,PH_DW,0)&&
+              write(l,PH_R,a)&&read(l,PH_DR,&v)&&!v))&&
+        command(l,l->pio)&&owned(l);
+}
+
 int iwl8265_link_arm(struct iwl8265_link*l,uint64_t warm_bus){
  if(!l||l->attempted||l->kw_written||(l->stage!=IWL_LINK_MAILBOX&&l->stage!=IWL_LINK_RX_POINTERS&&l->stage!=IWL_LINK_ROUTE)||
     !warm_bus||(warm_bus&4095)||warm_bus>(1ULL<<32)-4096)return 0;
@@ -123,6 +136,10 @@ int iwl8265_link_arm(struct iwl8265_link*l,uint64_t warm_bus){
  if(!iwl8265_link_enter(l))return 0;
  l->stage=IWL_LINK_QUEUES;
  int ok=queues_quiet(l)&&command(l,l->pio);
+ if(ok){
+  l->stage=IWL_LINK_SCHEDULER;
+  ok=stop_scheduler(l);
+ }
  if(ok){
   /* Intel's legacy FH needs its own aligned coherent page even when only
      the service/receive engines are used. Install with BME still off. */
@@ -145,7 +162,7 @@ int iwl8265_link_arm(struct iwl8265_link*l,uint64_t warm_bus){
 }
 
 int iwl8265_link_prph_read(struct iwl8265_link*l,uint32_t a,uint32_t*out){
- return l&&l->held&&l->armed&&out&&a==0xa01ff8&&
+ return l&&l->held&&l->armed&&out&&(a==0xa01ff8||a==IWL8265_SCD_TXFACT)&&
         write(l,PH_R,(3u<<24)|(a&0xfffffu))&&read(l,PH_DR,out);
 }
 

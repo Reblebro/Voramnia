@@ -17,6 +17,8 @@ enum iwl8265_fh_phase {
  IWL_FH_NO_COMPLETION, IWL_FH_CLOCK, IWL_FH_ACK_LEASE, IWL_FH_ACK_CLEAR,
  IWL_FH_BANK_RESTORE, IWL_FH_ACK_LEAVE, IWL_FH_COMPLETE, IWL_FH_SECTION
 };
+/* Legacy scheduler FIFO enable register, internal PRPH address. */
+#define IWL8265_SCD_TXFACT 0xa02c10u
 enum { IWL_FH_DOORBELL=1, IWL_FH_CSR_SEEN=2, IWL_FH_RAW_SEEN=4, IWL_FH_ERROR_SEEN=8 };
 struct iwl8265_fh {
  const struct iwl8265_fh_io*io;

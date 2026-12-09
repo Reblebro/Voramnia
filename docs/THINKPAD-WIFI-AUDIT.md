@@ -93,3 +93,35 @@ publication, strict PCIe ownership/fault gates for the additional
 engine, and verified teardown of the scheduler before any DMA memory
 reclamation. Startup on the real 8265, calibration, scan, and join are
 all still unverified. Do not issue a USB update based on this model.
+
+## Lab 24: keep the pre-ALIVE transmit scheduler off
+
+Both the [Intel/Linux legacy TX initializer](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/tx.c#L933-L994)
+and [OpenBSD's iwm initializer](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_iwm.c#L2306-L2338)
+explicitly disable scheduler FIFOs before loading firmware.
+Voramnia had checked Flow Handler DMA channels but not the separate
+scheduler FIFO gate. After verified exclusive ownership and reset, our
+native startup now checks that register while endpoint BME is off. If
+recognized FIFO bits remain enabled, it zeros only that register and
+requires readback. An unrecognized value, stuck register, or changed
+ownership stops before DMA. It rechecks the gate before releasing the
+embedded CPU, and refuses to free DMA memory if shutdown cannot verify
+both the scheduler and the ordinary TX channels are inactive.
+The separate firmware-load service channel remains allowed under its
+existing checks; there is still no live normal/command TX scheduler.
+
+The older preparation checks required endpoint PCIe status but used
+extended AER primarily for reporting. Now a fresh uncorrectable
+status on either the endpoint or its immediate bridge halts startup
+when that AER view had a baseline. Losing a previously readable
+baseline is not proof the route is safe. Old sticky bits and new
+correctable-only flags are not treated as new fatal errors. If ECAM
+did not provide a baseline, the previous required endpoint-and-route
+checks still apply. No AER flags or platform policy are changed.
+
+The register fixture covers a stale enabled scheduler, a register that
+will not clear, an unavailable register, a scheduler that reactivates
+when BME is enabled, and emergency containment. AER tests cover a new
+uncorrectable error seen only at the bridge, correctable-only deltas
+and an unavailable previously known view. These are software tests,
+not evidence that the ThinkPad's fault is gone. No field kit.
