@@ -53,3 +53,10 @@ void native_wifi_timer_init(struct native_wifi_timer*c,struct wifi_pm pm){
  c->kind=WIFI_TIME_NONE;
 }
 
+
+int native_wifi_deadline_begin(struct native_wifi_timer*c,struct wifi_deadline*d,unsigned us){
+ return c&&c->kind&&wifi_deadline_begin(d,tick,c,c->mask,c->hz,us);
+}
+int native_wifi_deadline_poll(struct native_wifi_timer*c,struct wifi_deadline*d){
+ return c&&c->kind?wifi_deadline_poll(d,tick,c):-1;
+}

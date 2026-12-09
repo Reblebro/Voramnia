@@ -36,6 +36,7 @@ INIT_RX20_PATTERN = re.compile(INIT_CONTAIN_PATTERN.pattern.replace("T=19", "T=2
 INIT_ROUTE_PATTERN = re.compile(INIT_RX20_PATTERN.pattern.replace("T=20", "T=21") + r"([0-5])")
 INIT_PROFILE_PATTERN = re.compile(INIT_ROUTE_PATTERN.pattern.replace("T=21", "T=22"))
 INIT_STARTUP_PATTERN = re.compile(INIT_PROFILE_PATTERN.pattern.replace("T=22", "T=24"))
+INIT_DEADLINE_PATTERN = re.compile(INIT_STARTUP_PATTERN.pattern.replace("T=24", "T=25"))
 ROUTES = ("NOT CHECKED", "ALREADY FORWARDING", "ENABLED VERIFIED FORWARDING",
           "ROUTE REFUSED", "ROUTE CHANGED", "ROUTE RESTORE UNCERTAIN")
 AER_CLASSES = ("LINK OR REPLAY", "COMPLETION TIMEOUT", "COMPLETER ABORT", "BAD PACKET",
@@ -68,7 +69,8 @@ def decode(path):
         code = zxingcpp.read_barcode(frame, formats=zxingcpp.BarcodeFormat.QRCode)
     if not code:
         raise ValueError("No supported offline Wi-Fi report in the image")
-    startup_trace = INIT_STARTUP_PATTERN.fullmatch(code.text)
+    deadline_trace = INIT_DEADLINE_PATTERN.fullmatch(code.text)
+    startup_trace = deadline_trace or INIT_STARTUP_PATTERN.fullmatch(code.text)
     profile_trace = startup_trace or INIT_PROFILE_PATTERN.fullmatch(code.text)
     route_trace = profile_trace or INIT_ROUTE_PATTERN.fullmatch(code.text)
     rx20_trace = route_trace or INIT_RX20_PATTERN.fullmatch(code.text)
@@ -96,7 +98,7 @@ def decode(path):
                 or (chunks and stage not in (12, 13))
                 or (result in (6, 7, 8, 9, 10) and (stage, chunks) != (13, 11))):
             raise ValueError("Inconsistent Trial 14 INIT report")
-        info = {"trial": 24 if startup_trace else 22 if profile_trace else 21 if route_trace else 20 if rx20_trace else 19 if contain_trace else 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
+        info = {"trial": 25 if deadline_trace else 24 if startup_trace else 22 if profile_trace else 21 if route_trace else 20 if rx20_trace else 19 if contain_trace else 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
                 "stage": INIT_STAGES[stage], "result": INIT_RESULTS[result],
                 "timer": TIMER[timer], "chunks": chunks, "raw_report": code.text}
         if trace:

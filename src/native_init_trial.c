@@ -12,6 +12,8 @@ struct trial {
  const struct vm*vm;
  struct iwl8265_native_dma dma;
  struct native_wifi_timer timer;
+ struct wifi_deadline window,total;
+ unsigned wait_step,health_skip;
  struct iwl8265_link link;
  struct iwl8265_link_io link_io;
  struct iwl8265_fh fh;
@@ -208,6 +210,53 @@ static int gate_setup(struct trial*t){
  }
  return 1;
 }
+/* Poll the path while uploads/ALIVE can still be pending. Never permit
+ * a longer time budget to extend use after a fresh severe PCIe fault. */
+static int active_path_ok(struct trial*t){
+ if(t->emergency)return 0;
+ struct iwl_native_pci_errors after;
+ const unsigned paired=iwl_native_pci_snapshot(t->seed,cfg_read,0,&after)?
+  iwl_native_pci_delta(&t->pci_before,&after):0;
+ unsigned detail[2]={0,0};
+ int safe=iwl8265_route_ready(&t->route)&&paired&&pcie_prep_can_submit(paired);
+ for(unsigned i=0;i<2;i++){
+  const struct pcie_aer_capture*a=t->aer+i;
+  if(!(a->present&(1u<<PCIE_BEFORE_DMA)))continue;
+  const struct pcie_aer_status*before=a->phase+PCIE_BEFORE_DMA;
+  struct pcie_aer_status next;
+  const struct pcie_aer_status*live=capture_aer(t,i,&next)?&next:0;
+  detail[i]=report_aer(pcie_aer_difference(before,live));
+  if(!pcie_aer_setup_ok(before,live))safe=0;
+ }
+ if(!safe){
+  t->phase_aer[1]=pcie_aer_fallback(detail[0],paired);
+  t->phase_aer[3]=detail[1];
+  if(t->link.stage==IWL_LINK_UPLOAD)t->pci_faults=paired;
+  emergency_contain(t);
+ }
+ return safe;
+}
+static int wait_begin(void*ctx,unsigned us){
+ struct trial*t=ctx;
+ if(t->emergency||(us!=IWL_FW_CHUNK_US&&us!=IWL_FW_ALIVE_US))return 0;
+ if(!t->total.valid&&!native_wifi_deadline_begin(&t->timer,&t->total,IWL_FW_TOTAL_US))return 0;
+ if(native_wifi_deadline_poll(&t->timer,&t->total)!=1)return 0; /* No next doorbell after the global limit. */
+ t->wait_step=us==IWL_FW_CHUNK_US?1000/IWL_FW_CHUNK_STEP:1;
+ t->health_skip=0;
+ return native_wifi_deadline_begin(&t->timer,&t->window,us);
+}
+static enum iwl_wait_state wait_poll(void*ctx,int force){
+ struct trial*t=ctx;
+ if(t->emergency)return IWL_WAIT_FAULT;
+ if(force||!t->health_skip){
+  if(!active_path_ok(t))return IWL_WAIT_FAULT;
+  t->health_skip=t->wait_step-1;
+ }else t->health_skip--;
+ const int overall=native_wifi_deadline_poll(&t->timer,&t->total);
+ const int window=native_wifi_deadline_poll(&t->timer,&t->window);
+ if(overall<0||window<0)return IWL_WAIT_CLOCK;
+ return overall&&window?IWL_WAIT_READY:IWL_WAIT_TIMEOUT;
+}
 static int start(void*ctx,const struct iwl8265_rx_layout*rx){
  struct trial*t=ctx;
  if(!t->dma.live||!t->dma.base||
@@ -246,7 +295,7 @@ static int start(void*ctx,const struct iwl8265_rx_layout*rx){
 static int transfer(void*ctx,const struct iwl8265_chunk*c,const struct iwl8265_fh_write*w,uint32_t*a){
  struct trial*t=ctx;
  t->link.stage=IWL_LINK_UPLOAD;
- if(!iwl8265_route_ready(&t->route)){emergency_contain(t);return 0;}
+ if(!active_path_ok(t))return 0;
  /* First chunk uses the existing after-RX snapshot. More chunks get
     their own baseline so a later failure is not misattributed. */
  struct pcie_aer_status before[2];
@@ -265,6 +314,7 @@ static int transfer(void*ctx,const struct iwl8265_chunk*c,const struct iwl8265_f
   if(pci_ok)pci_before=t->pci_ready;
  }else pci_ok=iwl_native_pci_snapshot(t->seed,cfg_read,0,&pci_before);
  const int ok=iwl8265_fh_transfer(&t->fh,c,w,a);
+ if(t->emergency)return 0;
  if(!ok&&(t->fh.faults&(1u|4u|8u))){
   emergency_contain(t);
   t->phase_aer[1]=t->phase_aer[3]=0; /* Do not show an older successful sample. */
@@ -290,7 +340,10 @@ static int section(void*ctx,unsigned cpu,unsigned n){
  struct trial*t=ctx;return iwl8265_fh_section(&t->fh,cpu,n);
 }
 static int cpu_done(void*ctx,unsigned cpu){
- struct trial*t=ctx;return iwl8265_fh_cpu_done(&t->fh,cpu);
+ struct trial*t=ctx;
+ if(!active_path_ok(t)||!iwl8265_fh_cpu_done(&t->fh,cpu))return 0;
+ if(cpu==2)t->link.stage=IWL_LINK_WAIT_REPLY;
+ return 1;
 }
 static int sync_rx(void*ctx,unsigned us){
  struct trial*t=ctx;
@@ -298,9 +351,14 @@ static int sync_rx(void*ctx,unsigned us){
  if(!iwl8265_route_ready(&t->route)){emergency_contain(t);return 0;}
  uint16_t cmd=0;
  uint32_t csr=0,fh=0;
- if(!delay(t,us)||!command(t,&cmd)||cmd!=t->link.dma||
-    !read_mmio(t,8,&csr)||!read_mmio(t,16,&fh)||
-    (csr&((1u<<29)|(1u<<25)|(1u<<6)))||(fh&(1u<<31)))return 0;
+ if(!delay(t,us))return 0;
+ if(!command(t,&cmd)||cmd!=t->link.dma||!read_mmio(t,8,&csr)||!read_mmio(t,16,&fh)){
+  emergency_contain(t);return 0;
+ }
+ if((csr&((1u<<29)|(1u<<6)))||(fh&(1u<<31))){
+  emergency_contain(t);return 0;
+ }
+ if(csr&(1u<<25))return 0; /* Firmware error; ordinary stop still required. */
  __asm__ volatile("mfence":::"memory");
  return 1;
 }
@@ -359,10 +417,10 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
  };
  t.fh_io=(struct iwl8265_fh_io){
   .rx=t.link_io.rx,.nic_enter=enter,.nic_leave=leave,.prph_read=prph_read,.prph_write=prph_write,
-  .bus_master_clear=bus_off,.release_link=release
+  .bus_master_clear=bus_off,.release_link=release,.wait={wait_begin,wait_poll}
  };
  t.fh.io=&t.fh_io;
- const struct iwl8265_boot_ops ops={&t,preflight,start,transfer,section,cpu_done,sync_rx,stop};
+ const struct iwl8265_boot_ops ops={&t,preflight,start,transfer,section,cpu_done,sync_rx,stop,{wait_begin,wait_poll}};
  out->ran=1;
  out->result=iwl8265_native_boot_once(&t.dma,&ops,b->wlan_firmware,IWL8265_FIRMWARE_BYTES);
  out->stage=t.link.stage;
@@ -372,7 +430,7 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 }
 
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
- static const char fmt[]="VORA-INIT6 T=24 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000";
+ static const char fmt[]="VORA-INIT6 T=25 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000";
  _Static_assert(sizeof fmt==INIT_REPORT_LEN,"INIT report size");
  for(size_t i=0;i<sizeof fmt;i++)out[i]=fmt[i];
  const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,s->transfer,s->observations};

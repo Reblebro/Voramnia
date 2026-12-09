@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 enum { CASE_OK, CASE_OWNED, CASE_NO_DMA, CASE_START, CASE_STALE, CASE_TIMEOUT,
-       CASE_BAD_RX, CASE_RFKILL, CASE_QUARANTINE, CASE_SHORT_MAP };
+       CASE_BAD_RX, CASE_RFKILL, CASE_QUARANTINE, CASE_SHORT_MAP, CASE_LATE_ALIVE, CASE_BAD_CLOCK };
 _Alignas(4096) static struct {unsigned char receive[IWL_RX_BYTES],stage[IWL8265_CHUNK_MAX],warm[PAGE_SIZE];} buffer;
 #define receive_buf buffer.receive
 #define staging buffer.stage
@@ -89,8 +89,16 @@ static int sync_rx(void*ctx,unsigned us){
  /* Real-shaped notification, ignored until the mock device completes RX. */
  uint8_t*p=receive_buf+4096;
  p[0]=68;p[4]=1;p[7]=0x80;p[8]=0xfe;p[9]=0xca;p[10]=kind==CASE_RFKILL;
- if(polls==3)receive_buf[IWL_RX_STATUS]=1;
+ if(polls==(kind==CASE_LATE_ALIVE?2000u:725u))receive_buf[IWL_RX_STATUS]=1;
  return 1;
+}
+static int wait_begin(void*ctx,unsigned us){
+ (void)ctx;assert(us==IWL_FW_ALIVE_US&&!polls);return 1;
+}
+static enum iwl_wait_state wait_poll(void*ctx,int force){
+ (void)ctx;assert(force);
+ if(kind==CASE_BAD_CLOCK&&polls==2)return IWL_WAIT_CLOCK;
+ return polls<IWL_FW_ALIVE_US/IWL_FW_ALIVE_STEP?IWL_WAIT_READY:IWL_WAIT_TIMEOUT;
 }
 static int stop(void*ctx){
  (void)ctx;assert(live);stop_calls++;
@@ -101,7 +109,7 @@ static int stop(void*ctx){
 static struct pci_io pci={.map=map,.unmap=unmap,.alloc_buffer=alloc,.free_buffer=free_pages};
 static const struct iwl8265_boot_ops ops={
  .preflight=preflight,.start_rx=start,.transfer=transfer,.section=section,
- .cpu_done=cpu_done,.sync_rx=sync_rx,.stop=stop
+ .cpu_done=cpu_done,.sync_rx=sync_rx,.stop=stop,.wait={wait_begin,wait_poll}
 };
 static unsigned checks,flip,active,wrong_view;
 static int reg_read(void*unused,uint64_t address,unsigned off,uint32_t*v){
@@ -139,8 +147,8 @@ static void test_native(size_t size,unsigned scenario,enum iwl8265_boot_result e
  memset(buffer.warm,0x7d,sizeof buffer.warm);
  assert(iwl8265_native_boot_once(&m,&ops,blob,size)==expected);
  assert(preflight_calls==1);
- if(expected==IWL_BOOT_ALIVE)assert(xfer_calls==11&&polls==3&&stop_calls==1);
- if(expected==IWL_BOOT_ALIVE_TIMEOUT)assert(polls==500&&stop_calls==1);
+ if(expected==IWL_BOOT_ALIVE)assert(xfer_calls==11&&polls==725&&stop_calls==1);
+ if(expected==IWL_BOOT_ALIVE_TIMEOUT)assert(polls==2000&&stop_calls==1);
  if(expected==IWL_BOOT_TRANSFER_FAILED)assert(xfer_calls==1&&stop_calls==1);
  if(expected==IWL_BOOT_NO_DMA)assert(!start_calls&&!stop_calls);
  if(expected==IWL_BOOT_QUARANTINED){
@@ -158,12 +166,12 @@ static void test(size_t size,unsigned which,enum iwl8265_boot_result expected){
  preflight_calls=allocs=maps=unmaps=frees=start_calls=xfer_calls=polls=stop_calls=phase=sections=0;
  assert(iwl8265_boot_once(&s,&pci,&ops,blob,size)==expected);
  assert(preflight_calls==1);
- if(expected==IWL_BOOT_ALIVE)assert(xfer_calls==11&&polls==3);
+ if(expected==IWL_BOOT_ALIVE)assert(xfer_calls==11&&polls==725);
  if(expected==IWL_BOOT_NOT_OWNED)assert(!allocs&&!start_calls);
  if(expected==IWL_BOOT_NO_DMA)assert(allocated==0&&!start_calls&&!stop_calls);
  if(expected==IWL_BOOT_START_FAILED)assert(start_calls==1&&!xfer_calls);
  if(expected==IWL_BOOT_TRANSFER_FAILED)assert(xfer_calls==1&&!polls);
- if(expected==IWL_BOOT_ALIVE_TIMEOUT)assert(polls==500);
+ if(expected==IWL_BOOT_ALIVE_TIMEOUT)assert(polls==2000);
  if(expected==IWL_BOOT_QUARANTINED){
   assert(live&&s.rx.hardware_live&&s.stage.hardware_live&&!unmaps&&!frees);
   assert(iwl8265_boot_once(&s,&pci,&ops,blob,size)==IWL_BOOT_REJECTED);
@@ -181,7 +189,7 @@ int main(int argc,char**argv){
  const enum iwl8265_boot_result expectation[]={
   IWL_BOOT_ALIVE,IWL_BOOT_NOT_OWNED,IWL_BOOT_NO_DMA,IWL_BOOT_START_FAILED,
   IWL_BOOT_TRANSFER_FAILED,IWL_BOOT_ALIVE_TIMEOUT,IWL_BOOT_BAD_RX,
-  IWL_BOOT_RX_RADIO_BLOCKED,IWL_BOOT_QUARANTINED,IWL_BOOT_NO_DMA
+  IWL_BOOT_RX_RADIO_BLOCKED,IWL_BOOT_QUARANTINED,IWL_BOOT_NO_DMA,IWL_BOOT_ALIVE_TIMEOUT,IWL_BOOT_BAD_RX
  };
  for(unsigned k=0;k<sizeof expectation/sizeof expectation[0];k++)test(n,k,expectation[k]);
  test_native(n,CASE_OK,IWL_BOOT_ALIVE);

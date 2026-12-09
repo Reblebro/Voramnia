@@ -9,7 +9,8 @@ static int usable(const struct iwl8265_fh*t){
  if(!t||!t->io||t->closed)return 0;
  const struct iwl8265_fh_io*i=t->io;
  return i->rx.bar_bytes>=0x2000&&i->rx.read&&i->rx.write&&i->rx.wait_us&&i->rx.publish_buffers&&
-        i->nic_enter&&i->nic_leave&&i->prph_read&&i->prph_write&&i->bus_master_clear&&i->release_link;
+        i->nic_enter&&i->nic_leave&&i->prph_read&&i->prph_write&&i->bus_master_clear&&i->release_link&&
+        i->wait.begin&&i->wait.poll;
 }
 static void* ctx(const struct iwl8265_fh*t){return t->io->rx.ctx;}
 static int rd(const struct iwl8265_fh*t,uint32_t reg,uint32_t*v){
@@ -56,6 +57,11 @@ static int clear_tx(struct iwl8265_fh*t){
  return sample(t,&c,&f)&&!(c&INT_TX)&&!(f&FH_TX);
 }
 static int sticky(struct iwl8265_fh*t,int ok){if(!ok)t->failed=1;return ok;}
+static int wait_failed(struct iwl8265_fh*t,enum iwl_wait_state pending){
+ t->phase=pending==IWL_WAIT_TIMEOUT?IWL_FH_NO_COMPLETION:
+          pending==IWL_WAIT_FAULT?IWL_FH_FATAL:IWL_FH_CLOCK;
+ return sticky(t,0);
+}
 static int restore_bank(struct iwl8265_fh*t){
  if(!t->bank_changed)return 1;
  uint32_t current=0;
@@ -143,7 +149,10 @@ int iwl8265_fh_transfer(struct iwl8265_fh*t,const struct iwl8265_chunk*c,
  if(!t->io->rx.publish_buffers(ctx(t)))goto before;
  t->phase=IWL_FH_DESCRIPTOR;
  for(unsigned i=0;i<IWL8265_FH_WRITES;i++){
-  if(i==IWL8265_FH_WRITES-1)may_be_armed=1;
+  if(i==IWL8265_FH_WRITES-1){
+   if(!t->io->wait.begin(ctx(t),IWL_FW_CHUNK_US)){t->phase=IWL_FH_CLOCK;goto before;}
+   may_be_armed=1;
+  }
   if(!wr(t,w[i].reg,w[i].value))goto before;
  }
  t->observations|=IWL_FH_DOORBELL;
@@ -152,7 +161,9 @@ int iwl8265_fh_transfer(struct iwl8265_fh*t,const struct iwl8265_chunk*c,
  t->phase=IWL_FH_LEAVE;
  if(!t->io->nic_leave(ctx(t)))return sticky(t,0);
 
- for(unsigned i=0;i<=10000;i++){
+ for(unsigned i=0;i<=IWL_FW_CHUNK_US/IWL_FW_CHUNK_STEP;i++){
+  enum iwl_wait_state pending=t->io->wait.poll(ctx(t),0);
+  if(pending!=IWL_WAIT_READY)return wait_failed(t,pending);
   uint32_t csr=0,fh=0;
   const int csr_ok=rd(t,CSR_INT,&csr),fh_ok=rd(t,CSR_FH_INT,&fh);
   if(!csr_ok||!fh_ok){
@@ -170,6 +181,8 @@ int iwl8265_fh_transfer(struct iwl8265_fh*t,const struct iwl8265_chunk*c,
   /* Upstream's non-ICT flow-handler completion uses the fresh CSR TX
      summary. The raw FH bits may be absent; raw FH alone is insufficient. */
   if(csr&INT_TX){
+   pending=t->io->wait.poll(ctx(t),1);
+   if(pending!=IWL_WAIT_READY)return wait_failed(t,pending);
    t->phase=IWL_FH_ACK_LEASE;
    if(!t->io->nic_enter(ctx(t)))return sticky(t,0);
    t->phase=IWL_FH_ACK_CLEAR;
@@ -184,8 +197,8 @@ int iwl8265_fh_transfer(struct iwl8265_fh*t,const struct iwl8265_chunk*c,
    if(!t->io->nic_leave(ctx(t)))return sticky(t,0);
    t->ticket=c->ticket;*ack=c->ticket;t->phase=IWL_FH_COMPLETE;return 1;
   }
-  if(i==10000){t->phase=IWL_FH_NO_COMPLETION;return sticky(t,0);}
-  if(!t->io->rx.wait_us(ctx(t),50)){t->phase=IWL_FH_CLOCK;return sticky(t,0);}
+  if(i==IWL_FW_CHUNK_US/IWL_FW_CHUNK_STEP){t->phase=IWL_FH_NO_COMPLETION;return sticky(t,0);}
+  if(!t->io->rx.wait_us(ctx(t),IWL_FW_CHUNK_STEP)){t->phase=IWL_FH_CLOCK;return sticky(t,0);}
  }
  return sticky(t,0);
 

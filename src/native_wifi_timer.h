@@ -8,4 +8,6 @@ struct native_wifi_timer {
 };
 void native_wifi_timer_init(struct native_wifi_timer*,struct wifi_pm);
 int native_wifi_delay(struct native_wifi_timer*,unsigned);
+int native_wifi_deadline_begin(struct native_wifi_timer*,struct wifi_deadline*,unsigned);
+int native_wifi_deadline_poll(struct native_wifi_timer*,struct wifi_deadline*);
 #endif

@@ -1,6 +1,7 @@
 #ifndef VORAMNIA_IWL8265_BOOT_CORE_H
 #define VORAMNIA_IWL8265_BOOT_CORE_H
 #include "iwl8265_rx.h"
+#include "iwl8265_wait.h"
 enum iwl8265_boot_result {
  IWL_BOOT_REJECTED=0,IWL_BOOT_NOT_OWNED,IWL_BOOT_NO_DMA,IWL_BOOT_START_FAILED,
  IWL_BOOT_TRANSFER_FAILED,IWL_BOOT_ALIVE_TIMEOUT,IWL_BOOT_BAD_RX,
@@ -17,6 +18,7 @@ struct iwl8265_boot_ops {
  int (*sync_rx)(void*,unsigned microseconds);
  /* Success means DMA off, engines idle, and interrupts deasserted. */
  int (*stop)(void*);
+ struct iwl_wait_ops wait;
 };
 struct iwl_boot_window {void*host;uint64_t bus;size_t bytes;};
 struct iwl_boot_buffers {struct iwl_boot_window rx,stage;};

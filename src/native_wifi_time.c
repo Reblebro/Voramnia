@@ -37,3 +37,27 @@ int wifi_wait_ticks(wifi_time_sample read,void*ctx,uint64_t mask,uint64_t reques
  }
  return 0;
 }
+
+
+int wifi_deadline_begin(struct wifi_deadline*d,wifi_time_sample read,void*ctx,
+                        uint64_t mask,uint64_t hz,unsigned us){
+ if(!d)return 0;
+ *d=(struct wifi_deadline){0};
+ if(!read||(mask!=0xffffffu&&mask!=UINT32_MAX&&mask!=UINT64_MAX)||
+    hz<1000000||hz>10000000000ull||!us||us>15000000)return 0;
+ uint64_t first=0;
+ if(!read(ctx,&first)||(first&~mask))return 0;
+ d->mask=mask;d->last=first;d->remaining=(hz*us+999999u)/1000000u;d->valid=1;
+ return 1;
+}
+int wifi_deadline_poll(struct wifi_deadline*d,wifi_time_sample read,void*ctx){
+ if(!d||!d->valid||!read)return -1;
+ if(!d->remaining)return 0;
+ uint64_t now=0;
+ if(!read(ctx,&now)||(now&~d->mask)){d->valid=0;return -1;}
+ const uint64_t delta=(now-d->last)&d->mask;
+ if(delta>d->mask/2){d->valid=0;return -1;}
+ d->last=now;
+ d->remaining=delta>=d->remaining?0:d->remaining-delta;
+ return d->remaining!=0;
+}

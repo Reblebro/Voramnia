@@ -13,7 +13,7 @@ static int valid_pair(const struct iwl_boot_buffers*b){
 enum iwl8265_boot_result iwl8265_boot_run(const struct iwl_boot_memory*memory,
                                          const struct iwl8265_boot_ops*ops,const void*fw,size_t size){
  if(!memory||!memory->prepare||!memory->expose||!memory->release||!ops||!ops->preflight||
-    !ops->start_rx||!ops->transfer||!ops->section||!ops->cpu_done||!ops->sync_rx||!ops->stop)
+    !ops->start_rx||!ops->transfer||!ops->section||!ops->cpu_done||!ops->sync_rx||!ops->stop||!ops->wait.begin||!ops->wait.poll)
   return IWL_BOOT_REJECTED;
  struct iwl8265_upload upload;
  if(!iwl8265_upload_begin(&upload,fw,size,IWL8265_INIT,IWL8265_CHUNK_MAX))return IWL_BOOT_REJECTED;
@@ -50,9 +50,16 @@ enum iwl8265_boot_result iwl8265_boot_run(const struct iwl_boot_memory*memory,
   if(chunk.section_done&&ops->section(ops->ctx,cpu,++sections)!=1)goto stop;
  }
  if(next||cpu!=2||ops->cpu_done(ops->ctx,2)!=1)goto stop;
+ result=IWL_BOOT_BAD_RX;
+ if(!ops->wait.begin(ops->ctx,IWL_FW_ALIVE_US))goto stop;
  result=IWL_BOOT_ALIVE_TIMEOUT;
- for(unsigned i=0;i<500;i++){
-  if(ops->sync_rx(ops->ctx,1000)!=1){result=IWL_BOOT_BAD_RX;break;}
+ for(unsigned i=0;i<IWL_FW_ALIVE_US/IWL_FW_ALIVE_STEP;i++){
+  if(ops->sync_rx(ops->ctx,IWL_FW_ALIVE_STEP)!=1){result=IWL_BOOT_BAD_RX;break;}
+  const enum iwl_wait_state pending=ops->wait.poll(ops->ctx,1);
+  if(pending!=IWL_WAIT_READY){
+   if(pending!=IWL_WAIT_TIMEOUT)result=IWL_BOOT_BAD_RX;
+   break;
+  }
   enum iwl8265_alive_state alive;
   int r=iwl8265_rx_completed(&rx,buffers.rx.host,buffers.rx.bytes,&alive);
   if(r<0){result=IWL_BOOT_BAD_RX;break;}

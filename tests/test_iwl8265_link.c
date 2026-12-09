@@ -13,7 +13,7 @@ static struct mock {
  uint32_t csr[8192/4],bank,prph_rd,prph_wr,scd;
  uint16_t cmd;
  unsigned calls,plugs,armed,transfers,stops,issued,stage_ok,buf_live;
- unsigned held,cpu_reset,ready_writes,waited,bme_writes,contained;
+ unsigned wait_begin_us,wait_at,held,cpu_reset,ready_writes,waited,bme_writes,contained;
  unsigned deny,dmar_changed,queues_busy,unclear,no_reply,stale,broken,rf,cap_changed,stuck_mail;
  unsigned scd_writes,scd_stuck,scd_reactivates;
  unsigned warm_writes,warm_fail,warm_changed,bar_stores,device_gone,phase_fault,contained_now;
@@ -130,8 +130,16 @@ static int release_link(void*c){
 static const struct iwl8265_link_io link={
  {&m,8192,read,write,delay,publish},command,change,allow,contain
 };
+static int wait_begin(void*c,unsigned us){
+ assert(c==&m&&(us==IWL_FW_CHUNK_US||us==IWL_FW_ALIVE_US));
+ m.wait_begin_us=us;m.wait_at=m.waited;return 1;
+}
+static enum iwl_wait_state wait_poll(void*c,int force){
+ (void)force;assert(c==&m&&!m.held);
+ return m.waited-m.wait_at<m.wait_begin_us?IWL_WAIT_READY:IWL_WAIT_TIMEOUT;
+}
 static const struct iwl8265_fh_io fh={
- {&m,8192,read,write,delay,publish},enter,leave,pr,pw,bus_off,release_link
+ {&m,8192,read,write,delay,publish},enter,leave,pr,pw,bus_off,release_link,{wait_begin,wait_poll}
 };
 static int reserve(void*c,struct iwl_boot_buffers*out){
  assert(c==&m&&!m.cmd&&!m.buf_live);
@@ -180,6 +188,7 @@ static int section(void*c,unsigned cpu,unsigned n){assert(c==&m);return iwl8265_
 static int done(void*c,unsigned cpu){assert(c==&m);return iwl8265_fh_cpu_done(&m.fh,cpu);}
 static int sync_rx(void*c,unsigned us){
  assert(c==&m&&us==1000&&m.transfers==11&&m.cmd==0x406&&m.csr[0x1af0/4]==UINT32_MAX);
+ m.waited+=us;
  if(!m.no_reply){
   dma[IWL_RX_STATUS]=1;
   unsigned char*p=dma+IWL_RX_PAGE;
@@ -194,7 +203,7 @@ static int stop(void*c){
  return bus_off(c)&&release_link(c);
 }
 static const struct iwl_boot_memory ram={&m,reserve,expose,free_buffers};
-static const struct iwl8265_boot_ops ops={&m,preflight,start,transfer,section,done,sync_rx,stop};
+static const struct iwl8265_boot_ops ops={&m,preflight,start,transfer,section,done,sync_rx,stop,{wait_begin,wait_poll}};
 static void reset(void){
  memset(&m,0,sizeof m);
  m.csr[0x24/4]=1|(1u<<27);m.csr[0x28/4]=0x235;

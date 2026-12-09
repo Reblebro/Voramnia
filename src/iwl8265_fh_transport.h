@@ -1,6 +1,7 @@
 #ifndef VORAMNIA_IWL8265_FH_TRANSPORT_H
 #define VORAMNIA_IWL8265_FH_TRANSPORT_H
 #include "iwl8265_legacy_rx.h"
+#include "iwl8265_wait.h"
 struct iwl8265_fh_io {
  struct iwl8265_rx_io rx;
  /* Access is already scoped to this one Intel device and its mapped BAR. */
@@ -10,6 +11,7 @@ struct iwl8265_fh_io {
  int (*prph_write)(void*,uint32_t,uint32_t);
  int (*bus_master_clear)(void*);  /* Clear and verify PCI command on this function. */
  int (*release_link)(void*);      /* Restore clock/memory state after stop. */
+ struct iwl_wait_ops wait;
 };
 enum iwl8265_fh_phase {
  IWL_FH_NONE, IWL_FH_PLAN, IWL_FH_LEASE, IWL_FH_OTHER_TX, IWL_FH_STALE,

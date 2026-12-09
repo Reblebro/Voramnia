@@ -125,3 +125,33 @@ when BME is enabled, and emergency containment. AER tests cover a new
 uncorrectable error seen only at the bridge, correctable-only deltas
 and an unavailable previously known view. These are software tests,
 not evidence that the ThinkPad's fault is gone. No field kit.
+
+## Lab 25: measured time, capped DMA exposure
+
+The old polling loops allowed roughly 500 ms for a service transfer or
+for ALIVE. The [Intel/Linux upload loop](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/pcie/trans.c#L638-L659)
+uses five seconds for a chunk and the [MVM firmware wait](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/mvm/fw.c#L23-L29)
+uses two seconds for ALIVE. Voramnia now uses measured elapsed time with
+those individual ceilings and a separate 15-second aggregate budget
+from the first service request through ALIVE. The calibrated TSC or
+ACPI PM timer is sampled frequently; the 24-bit PM counter can wrap
+several times during the aggregate period. Missing or inconsistent
+time and the independent loop limits still terminate the attempt.
+
+Longer does not mean more permissive. The pending service path rechecks
+PCIe health approximately each millisecond and immediately before
+accepting the completion. Before any further transfer and on each
+ALIVE poll, it checks the exact route, endpoint status and any known
+read-only AER view. Fresh uncorrectable AER, newly indicated PCI abort,
+parity/system error or unsupported request, or loss of a previously
+trusted link/view aborts rather than spending the extra time. BME
+containment on an unsafe path still quarantines the DMA reservation;
+normal timeout still requires verified engine stop before reclamation.
+No runtime command DMA or RF transmission is enabled.
+
+Tests exercise late-but-valid chunk and ALIVE events, an ALIVE at
+expiry, PCIe failure before acknowledgment, lost/regressing clock,
+multiple counter wraps and exact 15-second expiry. The actual firmware
+blob is authenticated and used for source data; the hardware replies
+are simulated. This timing correction cannot fix the earlier observed
+fresh fatal PCIe error and is not a release.

@@ -60,6 +60,7 @@ int main(void){
  ready();reg[0x100/4]=0;
  assert(!pcie_aer_read(rd,reg,&x));
  assert(!pcie_prep_can_submit(0x61)&&!pcie_prep_can_submit(0x21)&&!pcie_prep_can_submit(0x41));
+ assert(!pcie_prep_can_submit(3)&&!pcie_prep_can_submit(5)&&!pcie_prep_can_submit(9)&&!pcie_prep_can_submit(0x81));
  assert(pcie_prep_can_submit(0)&&pcie_prep_can_submit(1)&&pcie_prep_can_submit(0x11));
  assert(pcie_aer_fallback(0,0x61)==0x46&&pcie_aer_fallback(0x80,0x61)==0x46);
  assert(pcie_aer_fallback(0x82,0x61)==0x82&&pcie_aer_fallback(0,0)==0);

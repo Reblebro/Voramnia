@@ -39,5 +39,26 @@ int main(void){
  const uint64_t frozen[]={100,100,100,100};
  a=(struct pattern){frozen,4,0};
  assert(!wifi_wait_ticks(sample,&a,UINT64_MAX,3,2)&&a.at==3);
- puts("PASS: bounded native timer, FADT whitelist, wrap and regression rejection");
+ struct wifi_deadline d;
+ uint64_t seconds[17];
+ const uint64_t rate=3579545,mask=0xffffffu,start=mask-67;
+ for(unsigned t=0;t<17;t++)seconds[t]=(start+t*rate)&mask;
+ a=(struct pattern){seconds,17,0};
+ assert(wifi_deadline_begin(&d,sample,&a,mask,rate,15000000));
+ for(unsigned t=1;t<15;t++)assert(wifi_deadline_poll(&d,sample,&a)==1);
+ assert(wifi_deadline_poll(&d,sample,&a)==0&&a.at==16);
+ assert(wifi_deadline_poll(&d,sample,&a)==0&&a.at==16); /* sticky expiry, >3 wraps */
+ a=(struct pattern){seconds,17,0};
+ assert(wifi_deadline_begin(&d,sample,&a,mask,rate,5000000));
+ for(unsigned t=1;t<5;t++)assert(wifi_deadline_poll(&d,sample,&a)==1);
+ assert(wifi_deadline_poll(&d,sample,&a)==0);
+ a=(struct pattern){retro,4,0};
+ assert(wifi_deadline_begin(&d,sample,&a,UINT64_MAX,1000000000,2000000));
+ assert(wifi_deadline_poll(&d,sample,&a)==1&&wifi_deadline_poll(&d,sample,&a)==-1);
+ assert(wifi_deadline_poll(&d,sample,&a)==-1&&a.at==3);
+ a=(struct pattern){wrap,1,0};
+ assert(wifi_deadline_begin(&d,sample,&a,mask,rate,1000));
+ assert(wifi_deadline_poll(&d,sample,&a)==-1);
+ assert(!wifi_deadline_begin(&d,sample,&a,mask,rate,15000001));
+ puts("PASS: bounded native timer, FADT whitelist, multi-wrap deadlines, sticky expiry and regression rejection");
 }

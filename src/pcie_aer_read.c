@@ -79,5 +79,5 @@ unsigned pcie_aer_fallback(unsigned ext,unsigned summary){
  return 0x40u|((summary>>4)&15u)|((summary&14u)?16u:0u);
 }
 int pcie_prep_can_submit(unsigned summary){
- return !(summary&1u)||!(summary&0x60u);
+ return !(summary&1u)||!(summary&0xeeu);
 }
