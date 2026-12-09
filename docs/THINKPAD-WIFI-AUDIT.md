@@ -182,3 +182,40 @@ intentionally more limited: one finite, non-recycling INIT window.
 It does not post register writes, enable TX, collect live NVM,
 or change the physical boot trial. Safe device startup and the live
 scheduler are still prerequisites for using this path on the ThinkPad.
+
+## Lab 27: build a one-shot passive scan and a local network list
+
+The pinned API-36 blob advertises UMAC scan request layout v7, scan
+configuration v2, 52 channel slots, and the older probe tail. The
+profile now takes those facts from the authenticated command-version
+and API TLVs rather than guessing from the chipset name. The test
+feeds the read-only NVM codec a complete synthetic extended board
+profile, including a regulatory section split across two requests.
+
+The scan codec intersects valid 20 MHz channels in the board data
+with an accepted v3 firmware MCC response and the platform's independent
+regulatory allowlist. An empty intersection, wrong firmware layout,
+or missing approved runtime/calibration/configuration/radio state
+produces no request. The generated payload sets forced passive, one
+iteration and no directed SSIDs, probe templates or channel flags
+that could select active probes. It emits the UMAC payload; a future
+live caller still needs the matching wide header and an owned queue.
+The profile capability flags alone grant neither RF nor DMA access.
+
+A bounded local picker fixture accepts well-formed infrastructure
+beacons only on planned channels, discards truncated or contradictory
+frequency information, deduplicates BSSIDs and does not replace a
+known SSID with a subsequent hidden observation. Only the matching
+firmware scan UID can complete it. Cancelling clears the retained
+results; no SSID/BSSID is exported. The eventual live caller must
+validate the firmware RX envelope and FCS before passing a beacon to
+this codec. Nothing in the field trial starts scanning yet.
+
+Primary references: [Intel extended NVM/channel mapping](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c),
+[MCC V3 response](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h),
+[UMAC v7 payload and completion definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/scan.h),
+and [Linux MVM scan setup](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/mvm/scan.c).
+No Linux component is being run or linked. This is host simulation
+with the real firmware metadata, not a working ThinkPad build. Live
+INIT, scheduler, calibration, runtime paging, scan configuration and
+safe teardown still have to be proven before a physical scan.

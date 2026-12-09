@@ -3,8 +3,8 @@
 
 /* file.h: the FLAGS and PHY_SKU records are distinct even though both
  * carry four-byte values. Never substitute API/firmware flags for RF SKU. */
-enum { HEADER=88, FLAGS=18, PHY_SKU=23, CAPA=30, SCAN_CHANNELS=31,
-       PAGING=32, CMD_VERSIONS=48, NVM_ACCESS=0x88, LEGACY=0,
+enum { HEADER=88, FLAGS=18, PHY_SKU=23, API_BITS=29, CAPA=30, SCAN_CHANNELS=31,
+       PAGING=32, CMD_VERSIONS=48, NVM_ACCESS=0x88, SCAN_REQ=0x0d, SCAN_CFG=0x0c, LEGACY=0,
        DQA=1u<<12, LAR=1u<<1, UMAC_SCAN=1u<<2 };
 static uint32_t le32(const uint8_t*p){
  return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
@@ -21,7 +21,7 @@ int iwl8265_read_profile(const void*blob,size_t size,struct iwl8265_fw_profile*o
  *out=(struct iwl8265_fw_profile){0};
  if(!iwl8265_firmware_matches(blob,size))return 0;
  const uint8_t*p=blob;
- unsigned seen=0,nvm=0;uint32_t cap0=0;
+ unsigned seen=0,nvm=0,scan=0,cfg=0;uint32_t cap0=0,api1=0;
  struct iwl8265_fw_profile f={0};
  for(size_t off=HEADER;off<size;){
   if(size-off<8)return 0;
@@ -44,6 +44,10 @@ int iwl8265_read_profile(const void*blob,size_t size,struct iwl8265_fw_profile*o
   case SCAN_CHANNELS:
    if(n!=4)return 0;
    flag=8;f.scan_channels=le32(v);break;
+  case API_BITS:
+   if(n!=8||le32(v)>=4)return 0;
+   if(le32(v)==1){flag=64;api1=le32(v+4);}
+   break;
   case CAPA:
    if(n!=8||le32(v)>=4)return 0;
    if(!le32(v)){flag=16;cap0=le32(v+4);}
@@ -51,18 +55,30 @@ int iwl8265_read_profile(const void*blob,size_t size,struct iwl8265_fw_profile*o
   case CMD_VERSIONS:
    if(!n||(n&3)||n>1024)return 0;
    flag=32;
-   for(unsigned i=0;i<n;i+=4)if(v[i]==NVM_ACCESS&&v[i+1]==LEGACY){
-    if(++nvm!=1)return 0;
-    f.nvm_version=v[i+2];
+   for(unsigned i=0;i<n;i+=4)if(v[i+1]==LEGACY){
+    if(v[i]==NVM_ACCESS){
+     if(++nvm!=1)return 0;
+     f.nvm_version=v[i+2];
+    }else if(v[i]==SCAN_REQ){
+     if(++scan!=1)return 0;
+     f.scan_abi=v[i+2];
+    }else if(v[i]==SCAN_CFG){
+     if(++cfg!=1)return 0;
+     f.scan_config_abi=v[i+2];
+    }
    }
    break;
   }
   if(seen&flag)return 0;
   seen|=flag;off+=step;
  }
- if(seen!=63||nvm!=1||f.nvm_version!=3||!f.phy_sku||!f.paging_bytes||
+ if(seen!=127||nvm!=1||f.nvm_version!=3||!f.phy_sku||!f.paging_bytes||
     (f.paging_bytes&4095)||!f.scan_channels||f.scan_channels>64||!(cap0&DQA))return 0;
  f.dqa=1;f.command_queue=0;
  f.lar=(cap0&LAR)!=0;f.umac_scan=(cap0&UMAC_SCAN)!=0;
+ f.adaptive_dwell=(api1&1u)!=0;           /* API bit 32 */
+ f.adaptive_dwell_v2=(api1&(1u<<10))!=0; /* API bit 42 */
+ f.scan_ext_tail=(api1&(1u<<26))!=0;     /* API bit 58 */
+ if(f.umac_scan&&(!scan||!cfg))return 0;
  *out=f;return 1;
 }
