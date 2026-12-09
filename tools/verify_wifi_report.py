@@ -44,6 +44,13 @@ CAL_RESULTS = ("INIT CALIBRATION VERIFIED", "CALIBRATION FAILED", "CALIBRATION T
 INIT_RUNTIME_PATTERN = re.compile(INIT_CAL_PATTERN.pattern.replace("T=32", "T=33"))
 RUNTIME_RESULTS = ("REGULAR FIRMWARE VERIFIED", "REGULAR COMMAND TIMEOUT", "REGULAR FIRMWARE NO REPLY", "REGULAR FIRMWARE FAILED")
 INIT_SURVEY_PATTERN = re.compile(INIT_RUNTIME_PATTERN.pattern.replace("T=33", "T=34"))
+INIT_ROUTE_DETAIL_PATTERN = re.compile(INIT_SURVEY_PATTERN.pattern.replace("T=34", "T=35"))
+ROUTE_DETAILS = ("NOT REPORTED", "UPSTREAM TOPOLOGY UNKNOWN", "UNSUPPORTED ROOT PORT", "PCI CONFIG READ FAILED",
+                 "BRIDGE MEMORY DECODE OFF", "CARD BUS MASTER ALREADY ON", "PCI IDENTITY CHANGED",
+                 "ROOT CAPABILITY INVALID", "ROOT PORT NOT IN D0", "ROOT MSI ENABLED", "ROOT MSI-X ENABLED",
+                 "ROOT SLOT CONTROL PRESENT", "ROOT EVENTS ENABLED", "PCIE LINK NOT READY",
+                 "LEGACY INTERRUPT NOT MASKED", "SHARED BRIDGE BUS RANGE", "ANOTHER DEVICE ON THIS BUS",
+                 "ROOT POWER CAPABILITY MISSING")
 SURVEY_RESULTS = ("PASSIVE SURVEY COMPLETE", "SURVEY REJECTED", "SURVEY TIMEOUT")
 ROUTES = ("NOT CHECKED", "ALREADY FORWARDING", "ENABLED VERIFIED FORWARDING",
           "ROUTE REFUSED", "ROUTE CHANGED", "ROUTE RESTORE UNCERTAIN")
@@ -77,21 +84,26 @@ def decode(path):
         code = zxingcpp.read_barcode(frame, formats=zxingcpp.BarcodeFormat.QRCode)
     if not code:
         raise ValueError("No supported offline Wi-Fi report in the image")
-    deadline_trace = INIT_DEADLINE_PATTERN.fullmatch(code.text)
-    survey_trace = INIT_SURVEY_PATTERN.fullmatch(code.text)
-    runtime_trace = survey_trace or INIT_RUNTIME_PATTERN.fullmatch(code.text)
-    cal_trace = runtime_trace or INIT_CAL_PATTERN.fullmatch(code.text)
-    command_trace = cal_trace or INIT_COMMAND_PATTERN.fullmatch(code.text)
-    startup_trace = command_trace or deadline_trace or INIT_STARTUP_PATTERN.fullmatch(code.text)
-    profile_trace = startup_trace or INIT_PROFILE_PATTERN.fullmatch(code.text)
-    route_trace = profile_trace or INIT_ROUTE_PATTERN.fullmatch(code.text)
-    rx20_trace = route_trace or INIT_RX20_PATTERN.fullmatch(code.text)
-    contain_trace = rx20_trace or INIT_CONTAIN_PATTERN.fullmatch(code.text)
-    phase_trace = contain_trace or INIT_PHASE_PATTERN.fullmatch(code.text)
-    host_trace = phase_trace or INIT_HOST_PATTERN.fullmatch(code.text)
-    fault_trace = host_trace or INIT_FAULT_PATTERN.fullmatch(code.text)
-    trace = fault_trace or INIT_TRACE_PATTERN.fullmatch(code.text)
-    if match := trace or INIT_PATTERN.fullmatch(code.text):
+    return decode_text(code.text)
+
+
+def decode_text(payload):
+    deadline_trace = INIT_DEADLINE_PATTERN.fullmatch(payload)
+    detail_trace = INIT_ROUTE_DETAIL_PATTERN.fullmatch(payload)
+    survey_trace = detail_trace or INIT_SURVEY_PATTERN.fullmatch(payload)
+    runtime_trace = survey_trace or INIT_RUNTIME_PATTERN.fullmatch(payload)
+    cal_trace = runtime_trace or INIT_CAL_PATTERN.fullmatch(payload)
+    command_trace = cal_trace or INIT_COMMAND_PATTERN.fullmatch(payload)
+    startup_trace = command_trace or deadline_trace or INIT_STARTUP_PATTERN.fullmatch(payload)
+    profile_trace = startup_trace or INIT_PROFILE_PATTERN.fullmatch(payload)
+    route_trace = profile_trace or INIT_ROUTE_PATTERN.fullmatch(payload)
+    rx20_trace = route_trace or INIT_RX20_PATTERN.fullmatch(payload)
+    contain_trace = rx20_trace or INIT_CONTAIN_PATTERN.fullmatch(payload)
+    phase_trace = contain_trace or INIT_PHASE_PATTERN.fullmatch(payload)
+    host_trace = phase_trace or INIT_HOST_PATTERN.fullmatch(payload)
+    fault_trace = host_trace or INIT_FAULT_PATTERN.fullmatch(payload)
+    trace = fault_trace or INIT_TRACE_PATTERN.fullmatch(payload)
+    if match := trace or INIT_PATTERN.fullmatch(payload):
         group = match.groups()
         route = int(group[-1]) if route_trace else 0
         group = group[:-1] if route_trace else group
@@ -112,11 +124,16 @@ def decode(path):
                 or (result in (6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18) and (stage, chunks) != (13, 11))
                 or (result in (19, 20, 21, 22, 23, 24, 25) and (stage, chunks) != (13, 10))):
             raise ValueError("Inconsistent Trial 14 INIT report")
-        info = {"trial": 34 if survey_trace else 33 if runtime_trace else 32 if cal_trace else 31 if command_trace else 25 if deadline_trace else 24 if startup_trace else 22 if profile_trace else 21 if route_trace else 20 if rx20_trace else 19 if contain_trace else 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
+        info = {"trial": 35 if detail_trace else 34 if survey_trace else 33 if runtime_trace else 32 if cal_trace else 31 if command_trace else 25 if deadline_trace else 24 if startup_trace else 22 if profile_trace else 21 if route_trace else 20 if rx20_trace else 19 if contain_trace else 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
                 "stage": INIT_STAGES[stage], "result": (INIT_RESULTS + COMMAND_RESULTS + CAL_RESULTS + RUNTIME_RESULTS + SURVEY_RESULTS)[result],
-                "timer": TIMER[timer], "chunks": chunks, "raw_report": code.text}
+                "timer": TIMER[timer], "chunks": chunks, "raw_report": payload}
         if trace:
             sub, flags = more
+            if detail_trace and stage == 19 and route == 3:
+                if not 0 < sub < len(ROUTE_DETAILS) or flags or result not in (4, 11) or chunks:
+                    raise ValueError("Inconsistent Lab 35 route rejection")
+                info["upstream_rejection"] = ROUTE_DETAILS[sub]
+                sub = 0
             if (sub >= len(TRANSFER) or flags > 15 or ((sub or flags) and stage not in (12, 13))
                     or (flags & 14 and not flags & 1)
                     or (result in (6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25) and (sub != 17 or flags & 3 != 3))):
@@ -163,13 +180,13 @@ def decode(path):
                 raise ValueError("Inconsistent Lab 21 route observation")
             info["upstream_forwarding"] = ROUTES[route]
         return info
-    if match := DMA_PATTERN.fullmatch(code.text):
+    if match := DMA_PATTERN.fullmatch(payload):
         pci, dma, units, bar = map(int, match.groups())
         if not 0 < pci < len(NATIVE) or (bar and pci != 10) or (dma and not units):
             raise ValueError("Inconsistent Trial 13 DMA preflight")
         return {"trial":13, "pci":NATIVE[pci], "dma":DMA_MODE[dma],
-                "remapping_units":units, "full_bar_window":bool(bar), "raw_report":code.text}
-    if match := NATIVE_PATTERN.fullmatch(code.text):
+                "remapping_units":units, "full_bar_window":bool(bar), "raw_report":payload}
+    if match := NATIVE_PATTERN.fullmatch(payload):
         pre, result, timer = map(int, match.groups())
         if not (0 < pre < len(NATIVE) and 0 <= result < len(RESULTS)):
             raise ValueError("Unsupported Trial 12 native result")
@@ -178,15 +195,15 @@ def decode(path):
                 or (pre == 10 and (not result or (not timer and result != 8)))):
             raise ValueError("Inconsistent Trial 12 preflight, clock or timer result")
         return {"trial":12, "preflight":NATIVE[pre], "clock":RESULTS[result],
-                "timer":TIMER[timer], "raw_report":code.text}
-    if match := HANDOFF_PATTERN.fullmatch(code.text):
+                "timer":TIMER[timer], "raw_report":payload}
+    if match := HANDOFF_PATTERN.fullmatch(payload):
         handoff, result = map(int, match.groups())
         if (not 0 < result < len(RESULTS) or (handoff == 2 and result != 7)
                 or (handoff == 0 and result not in (3, 4, 8, 9))):
             raise ValueError("Unsupported Trial 11 handoff result")
         return {"trial": 11, "handoff": HANDOFF[handoff], "result": RESULTS[result],
-                "raw_report": code.text}
-    if not (match := PATTERN.fullmatch(code.text)):
+                "raw_report": payload}
+    if not (match := PATTERN.fullmatch(payload)):
         raise ValueError("No supported offline Wi-Fi report in the image")
     trial, result, matches, known, drivers, children, exclusive, pci, svc = map(int, match.groups())
     if not (trial == 10 and 0 < result < len(RESULTS) and known < 2 and pci < 8 and svc < 8):
@@ -197,7 +214,7 @@ def decode(path):
             "memory_decode": bool(pci & 2) if pci & 1 else None,
             "bus_master_enabled": bool(pci & 4) if pci & 1 else None,
             "controller_linked_wifi": bool(svc & 1), "controller_linked_wifi2": bool(svc & 2),
-            "controller_linked_snp": bool(svc & 4), "raw_report": code.text}
+            "controller_linked_snp": bool(svc & 4), "raw_report": payload}
 
 
 if __name__ == "__main__":

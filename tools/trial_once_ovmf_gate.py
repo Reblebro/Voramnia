@@ -15,7 +15,7 @@ DESKTOP = b"entering firmware input desktop"
 FIXTURE = b"RECOVERY FIXTURE: TEST ENTERED"
 
 
-def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False, init=False, init_missing=False, init_trace=False, init_phase=False, init_contain=False, init_rx20=False, init_route=False, init_profile=False, init_startup=False, init_deadline=False, init_command=False, init_cal=False, init_runtime=False, init_survey=False):
+def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False, init=False, init_missing=False, init_trace=False, init_phase=False, init_contain=False, init_rx20=False, init_route=False, init_profile=False, init_startup=False, init_deadline=False, init_command=False, init_cal=False, init_runtime=False, init_survey=False, init_route_detail=False):
     out = out.resolve()
     out.mkdir()
     variables, serial = out/"vars.fd", out/"serial.log"
@@ -105,6 +105,8 @@ def run(qemu, code, vars_, image, out, clock=False, native=False, dma=False, ini
                         marker = b"VORA-INIT6 T=33 P=01 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000"
                     if init_survey:
                         marker = b"VORA-INIT6 T=34 P=01 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000"
+                    if init_route_detail:
+                        marker = b"VORA-INIT6 T=35 P=01 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000"
                     step(b"8265 firmware missing or hash failed on this USB." if init_missing else
                          b"8265 firmware verified from this USB.", off)
                 state = step(marker, off)
@@ -167,10 +169,11 @@ def main():
     p.add_argument("--init-cal", action="store_true", help="Expect the opt-in INIT radio calibration report")
     p.add_argument("--init-runtime", action="store_true", help="Expect the one-boot regular firmware report")
     p.add_argument("--init-survey", action="store_true", help="Expect the one-boot passive survey report")
+    p.add_argument("--init-route-detail", action="store_true", help="Expect the Lab 35 route detail report")
     a = p.parse_args()
     run(a.qemu, a.code, a.vars, a.image, a.out, a.clock, a.native, a.dma,
-        a.init or a.init_missing or a.init_trace or a.init_phase or a.init_contain or a.init_rx20 or a.init_route or a.init_profile or a.init_startup or a.init_deadline or a.init_command or a.init_cal or a.init_runtime or a.init_survey,
-        a.init_missing, a.init_trace, a.init_phase, a.init_contain, a.init_rx20, a.init_route, a.init_profile, a.init_startup, a.init_deadline, a.init_command, a.init_cal, a.init_runtime, a.init_survey)
+        a.init or a.init_missing or a.init_trace or a.init_phase or a.init_contain or a.init_rx20 or a.init_route or a.init_profile or a.init_startup or a.init_deadline or a.init_command or a.init_cal or a.init_runtime or a.init_survey or a.init_route_detail,
+        a.init_missing, a.init_trace, a.init_phase, a.init_contain, a.init_rx20, a.init_route, a.init_profile, a.init_startup, a.init_deadline, a.init_command, a.init_cal, a.init_runtime, a.init_survey, a.init_route_detail)
 
 
 if __name__ == "__main__":

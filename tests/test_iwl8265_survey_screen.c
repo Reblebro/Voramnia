@@ -29,7 +29,11 @@ int main(int argc,char **argv){
   assert(painted);
  }
  char qr[INIT_REPORT_LEN];native_init_text(&r,qr);
+#ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
+ assert(strstr(qr,"VORA-INIT6 T=35")&&strstr(qr," A=23 ")&&!strstr(qr,"Lab")&&!strstr(qr,"Guest"));
+#else
  assert(strstr(qr,"VORA-INIT6 T=34")&&strstr(qr," A=23 ")&&!strstr(qr,"Lab")&&!strstr(qr,"Guest"));
+#endif
  if(argc>1){
   FILE*out=fopen(argv[1],"wb");assert(out);
   fprintf(out,"P6\n%u %u\n255\n",WIDTH,HEIGHT);
@@ -40,5 +44,18 @@ int main(int argc,char **argv){
   }
   assert(!fclose(out));
  }
+#ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
+ r=(struct native_init_report){.pci=IWL_NATIVE_WINDOW_READY,.dma=DMAR_IDENTITY,
+    .stage=IWL_LINK_ROUTE,.timer=WIFI_TIME_PM,.result=IWL_BOOT_START_FAILED,
+    .ran=1,.route=IWL_ROUTE_REFUSED,.route_detail=IWL_ROUTE_ROOT_EVENTS};
+ draw_native_init(&b,&r);
+ native_init_text(&r,qr);
+ assert(strcmp(qr,"VORA-INIT6 T=35 P=10 D=01 L=19 A=04 R=01 C=00 X=12 F=00 E=00 H=00 J=0000000003")==0);
+ unsigned pixels=0;
+ for(unsigned j=(HEIGHT-414)/2+200;j<(HEIGHT-414)/2+210;j++)
+  for(unsigned i=x;i<x+240;i++)if(fb[j*WIDTH+i]==0xeef6fa) pixels++;
+ assert(pixels>100);
+ puts("PASS: route rejection reaches the real display and the bounded offline report");
+#endif
  puts("PASS: actual Voramnia network panel preserves displayed SSID case without putting names in the QR report");
 }

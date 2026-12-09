@@ -7,6 +7,14 @@ enum iwl8265_route_result {
  IWL_ROUTE_NONE,IWL_ROUTE_ALREADY_OPEN,IWL_ROUTE_OPENED,
  IWL_ROUTE_REFUSED,IWL_ROUTE_CHANGED,IWL_ROUTE_RESTORE_UNCERTAIN
 };
+/* Stable diagnostic values for Lab 35; NONE means the inspection passed. */
+enum iwl8265_route_detail {
+ IWL_ROUTE_DETAIL_NONE,IWL_ROUTE_TOPOLOGY,IWL_ROUTE_ROOT_ID,IWL_ROUTE_READ,
+ IWL_ROUTE_MEM_OFF,IWL_ROUTE_ENDPOINT_ON,IWL_ROUTE_IDENTITY,
+ IWL_ROUTE_BAD_CAPS,IWL_ROUTE_POWER_STATE,IWL_ROUTE_MSI,IWL_ROUTE_MSIX,
+ IWL_ROUTE_SLOT,IWL_ROUTE_ROOT_EVENTS,IWL_ROUTE_LINK,
+ IWL_ROUTE_INTX,IWL_ROUTE_BUS_RANGE,IWL_ROUTE_SIBLING,IWL_ROUTE_NO_PM
+};
 struct iwl8265_route {
  const struct iwl8265_route_io *io;
  struct pcie_target endpoint,root;
@@ -14,10 +22,14 @@ struct iwl8265_route {
  uint16_t original,active;
  uint8_t exp,attempted,owned,closed;
  enum iwl8265_route_result result;
+ enum iwl8265_route_detail detail;
 };
 /* No shared-bus grants, policy changes, error acknowledgements or resets.
  * Only the exact Command.BME bit may be temporarily enabled on a verified
  * single-device Intel root port. Caller must keep the endpoint off at open. */
+/* Inspect exactly the same conditions as open, without a Command write. */
+enum iwl8265_route_detail iwl8265_route_inspect(const struct iwl8265_route_io*,
+                        const struct pci_inventory*,const struct pcie_target*);
 int iwl8265_route_open(struct iwl8265_route*,const struct iwl8265_route_io*,
                         const struct pci_inventory*,const struct pcie_target*);
 int iwl8265_route_ready(struct iwl8265_route*);

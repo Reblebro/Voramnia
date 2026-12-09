@@ -147,6 +147,16 @@ void draw_native_wifi(const struct boot_info*b,const struct native_wifi_status*s
 static void note_glyph(int,int,unsigned char);
 #endif
 static const char*init_detail(const struct native_init_report*s){
+#ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
+ static const char*const route[]={"","UPSTREAM TOPOLOGY UNKNOWN","UNSUPPORTED ROOT PORT",
+  "PCI CONFIG READ FAILED","BRIDGE MEMORY DECODE OFF","CARD BUS MASTER ALREADY ON",
+  "PCI IDENTITY CHANGED","ROOT CAPABILITY INVALID","ROOT PORT NOT IN D0",
+  "ROOT MSI ENABLED","ROOT MSI-X ENABLED","ROOT SLOT CONTROL PRESENT",
+  "ROOT EVENTS ENABLED","PCIE LINK NOT READY","LEGACY INTERRUPT NOT MASKED",
+  "SHARED BRIDGE BUS RANGE","ANOTHER DEVICE ON THIS BUS","ROOT POWER CAPABILITY MISSING"};
+ if(s->stage==IWL_LINK_ROUTE&&s->route_detail&&(unsigned)s->route_detail<sizeof route/sizeof route[0])
+  return route[s->route_detail];
+#endif
  static const char*const sub[]={"", "TRANSFER PLAN", "MAC ACCESS LEASE",
   "UNEXPECTED TX QUEUE", "STALE COMPLETION", "SRAM BANK CHECK","BUFFER CHECK",
   "DESCRIPTOR WRITE","MAC RELEASE","DEVICE ERROR","NO NEW TX SUMMARY","TIMER FAILED",
@@ -206,7 +216,9 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  const int x=(cx1-680)/2,y=(cy1-414)/2;
  rect(0,0,cx1,cy1,0x0a1422);rect(x,y,680,414,0x64a4bf);
  rect(x+1,y+1,678,412,0x142239);rect(x+1,y+1,678,44,0x19506a);
-#ifdef VORAMNIA_8265_SURVEY_LAB
+#ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
+ text(x+22,y+15,"VORAMNIA WIFI LAB 35",2,0xffffff);
+#elif defined(VORAMNIA_8265_SURVEY_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 34",2,0xffffff);
 #elif defined(VORAMNIA_8265_RUNTIME_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 33",2,0xffffff);

@@ -3,6 +3,9 @@
 #include "iwl8265_native_platform.h"
 #include "iwl8265_link.h"
 #include "native_wifi_timer.h"
+#ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
+#include "iwl8265_route.h"
+#endif
 #ifdef VORAMNIA_8265_SURVEY_LAB
 #include "iwl8265_survey_transport.h"
 #endif
@@ -14,6 +17,9 @@ struct native_init_report {
  enum iwl8265_boot_result result;
  unsigned chunks, ran, observations, faults, pci_faults, phase_aer[4], emergency, route;
  enum iwl8265_fh_phase transfer;
+#ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
+ enum iwl8265_route_detail route_detail;
+#endif
 #ifdef VORAMNIA_8265_SURVEY_LAB
  struct iwl_survey_view networks;
 #endif

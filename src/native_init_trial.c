@@ -550,6 +550,18 @@ static void native_firmware_run(const struct boot_info*b,struct pci_inventory*li
  if(!iwl8265_read_profile(b->wlan_firmware,IWL8265_FIRMWARE_BYTES,&t.profile)){
   out->ran=1;out->stage=IWL_LINK_PROFILE;out->result=IWL_BOOT_REJECTED;return;
  }
+#ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
+ /* Read PCI configuration before resetting the card or reserving DMA buffers.
+    The live route is independently re-evaluated at the existing write gate. */
+ const struct pcie_target endpoint={IWL8265_PCI_ID,b->wlan.class_revision,
+                                    b->wlan.bus,b->wlan.slot,b->wlan.function};
+ out->route_detail=iwl8265_route_inspect(&t.route_io,list,&endpoint);
+ if(out->route_detail){
+  out->ran=1;out->stage=IWL_LINK_ROUTE;out->route=IWL_ROUTE_REFUSED;
+  out->result=IWL_BOOT_START_FAILED;
+  return;
+ }
+#endif
  init_aer(&t,b,list,v);
  for(unsigned off=0;off<8192;off+=4096)
   __asm__ volatile("invlpg (%0)"::"r"((uintptr_t)b->wlan.base+off):"memory");
@@ -595,6 +607,10 @@ static void native_firmware_run(const struct boot_info*b,struct pci_inventory*li
  out->stage=t.link.stage;
  out->chunks=t.fh.ticket;out->transfer=t.fh.phase;out->observations=t.fh.observations;
  out->faults=t.fh.faults;out->pci_faults=t.pci_faults;out->emergency=t.emergency;out->route=t.route.result;
+#ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
+ if(t.link.stage==IWL_LINK_ROUTE&&t.route.result==IWL_ROUTE_REFUSED)
+  out->route_detail=t.route.detail;
+#endif
  for(unsigned i=0;i<4;i++)out->phase_aer[i]=t.phase_aer[i];
 }
 
@@ -609,7 +625,9 @@ void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct v
 #endif
 }
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
-#ifdef VORAMNIA_8265_SURVEY_LAB
+#ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
+ #define TRIAL_REVISION "35"
+#elif defined(VORAMNIA_8265_SURVEY_LAB)
  #define TRIAL_REVISION "34"
 #elif defined(VORAMNIA_8265_RUNTIME_LAB)
  #define TRIAL_REVISION "33"
@@ -623,7 +641,12 @@ void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN
  static const char fmt[]="VORA-INIT6 T=" TRIAL_REVISION " P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000";
  _Static_assert(sizeof fmt==INIT_REPORT_LEN,"INIT report size");
  for(size_t i=0;i<sizeof fmt;i++)out[i]=fmt[i];
- const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,s->transfer,s->observations};
+ unsigned detail=s->transfer;
+#ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
+ /* X is a route reason only at that stage, where no transfer has started. */
+ if(s->stage==IWL_LINK_ROUTE&&s->route==IWL_ROUTE_REFUSED)detail=s->route_detail;
+#endif
+ const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,detail,s->observations};
  for(unsigned i=0;i<sizeof values/sizeof values[0];i++){
   out[18+i*5]=(char)('0'+values[i]/10);out[19+i*5]=(char)('0'+values[i]%10);
  }

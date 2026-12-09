@@ -29,25 +29,36 @@ static void fixture(void){
  memset(&m,0,sizeof m);
  memset(&inventory,0,sizeof inventory);
  inventory.count=inventory.total=2;
- inventory.devices[0]=(struct pci_device){.slot=0x1c,.baseclass=6,.subclass=4,.vendor=0x8086,.device=0x9d14};
+ inventory.devices[0]=(struct pci_device){.slot=0x1c,.baseclass=6,.subclass=4,.vendor=0x8086,.device=0x9d10};
  inventory.devices[1]=(struct pci_device){.bus=2,.baseclass=2,.subclass=0x80,.vendor=0x8086,.device=0x24fd};
- m.root[0]=0x9d148086;
+ m.root[0]=0x9d108086;
  m.root[1]=0x02100002u; /* Both MSE and W1C/status next to the command word. */
  m.root[2]=0x060400f1;m.root[3]=0x10000;
  m.root[6]=0x020200;m.root[0x34/4]=0x40;
- m.root[0x40/4]=0x00425810; /* Gen2 PCIe root port capability, not Hot Plug slot. */
+ m.root[0x40/4]=0x00428010; /* Gen2 PCIe root port capability, not Hot Plug slot. */
  m.root[0x50/4]=0x00110000; /* Link speed Gen1, width x1, no training. */
- m.root[0x58/4]=0x00006801; /* D0 power management. */
- m.root[0x68/4]=5;          /* MSI off. */
+ m.root[0x80/4]=0x00009001; /* D0 power management. */
+ m.root[0x90/4]=5;          /* MSI off. */
  m.ep[0]=card.id;m.ep[1]=0x00100402;m.ep[2]=card.classrev;
 }
 static int open(struct iwl8265_route*r){
  *r=(struct iwl8265_route){0};
  return iwl8265_route_open(r,&io,&inventory,&card);
 }
+static void rejected(enum iwl8265_route_detail expected){
+ struct iwl8265_route r;
+ struct iwl8265_route_io read_only=io;
+ read_only.change=0;
+ const enum iwl8265_route_detail observed=iwl8265_route_inspect(&read_only,&inventory,&card);
+ if(observed!=expected)fprintf(stderr,"expected route reason %u, got %u\n",(unsigned)expected,(unsigned)observed);
+ assert(observed==expected&&!m.writes);
+ assert(!open(&r)&&r.result==IWL_ROUTE_REFUSED&&r.detail==expected&&!m.writes);
+ assert(iwl8265_route_close(&r)&&!m.writes);
+}
 int main(void){
  struct iwl8265_route r;
  fixture();
+ assert(!iwl8265_route_inspect(&io,&inventory,&card)&&!m.writes);
  assert(open(&r)&&r.result==IWL_ROUTE_OPENED&&m.root[1]==0x02100006&&m.writes==1);
  assert(iwl8265_route_ready(&r)&&iwl8265_route_close(&r)&&m.root[1]==0x02100002&&m.writes==2);
  assert(iwl8265_route_close(&r)&&!iwl8265_route_ready(&r)&&m.writes==2);
@@ -56,13 +67,13 @@ int main(void){
  fixture();m.sibling=1;assert(!open(&r)&&r.result==IWL_ROUTE_REFUSED&&!m.writes);
  fixture();m.root[6]|=1u<<16;assert(!open(&r)&&!m.writes); /* subordinate range shares other buses */
  fixture();m.ep[1]|=4;assert(!open(&r)&&!m.writes); /* endpoint must be quiescent first */
- fixture();m.root[0x68/4]|=1u<<16;assert(!open(&r)&&!m.writes);
- fixture();m.root[0x68/4]=0x80000011;assert(!open(&r)&&!m.writes);
+ fixture();m.root[0x90/4]|=1u<<16;assert(!open(&r)&&!m.writes);
+ fixture();m.root[0x90/4]=0x80000011;assert(!open(&r)&&!m.writes);
  fixture();m.root[0x5c/4]=8;assert(!open(&r)&&!m.writes); /* PME interrupt armed */
  fixture();m.root[0x3c/4]=1u<<8;assert(!open(&r)&&!m.writes);
  fixture();m.root[0x40/4]|=1u<<24;assert(!open(&r)&&!m.writes);
  fixture();m.root[0x50/4]|=1u<<27;assert(!open(&r)&&!m.writes); /* training */
- fixture();m.root[0x5c/4]=3; /* also D3 on PMCSR */
+ fixture();m.root[0x84/4]=3; /* also D3 on PMCSR */
  assert(!open(&r)&&!m.writes);
  fixture();m.fail_after_write=1;
  assert(!open(&r)&&m.writes==1&&r.attempted&&r.result==IWL_ROUTE_CHANGED);
@@ -71,6 +82,29 @@ int main(void){
  assert(!iwl8265_route_ready(&r)&&r.result==IWL_ROUTE_CHANGED&&!iwl8265_route_close(&r)&&m.writes==1);
  fixture();assert(open(&r));m.sibling=1;
  assert(!iwl8265_route_close(&r)&&r.result==IWL_ROUTE_RESTORE_UNCERTAIN&&m.writes==1);
+ /* Owner's post-Linux topology and command flags. Linux has already
+    configured forwarding and disabled INTx; this is not boot evidence. */
+ fixture();m.root[1]|=0x405u;
+ assert(!iwl8265_route_inspect(&io,&inventory,&card)&&!m.writes);
+ assert(open(&r)&&r.result==IWL_ROUTE_ALREADY_OPEN&&!m.writes);
+ fixture();inventory.total++;rejected(IWL_ROUTE_TOPOLOGY);
+ fixture();m.root[0]=0x9d0f8086;inventory.devices[0].device=0x9d0f;rejected(IWL_ROUTE_ROOT_ID);
+ fixture();m.root[1]&=~2u;rejected(IWL_ROUTE_MEM_OFF);
+ fixture();m.ep[1]=UINT32_MAX;rejected(IWL_ROUTE_READ);
+ fixture();m.ep[1]|=4;rejected(IWL_ROUTE_ENDPOINT_ON);
+ fixture();m.ep[2]^=1;rejected(IWL_ROUTE_IDENTITY);
+ fixture();m.root[0x90/4]=1;rejected(IWL_ROUTE_BAD_CAPS);
+ fixture();m.root[0x84/4]=3;rejected(IWL_ROUTE_POWER_STATE);
+ fixture();m.root[0x90/4]|=1u<<16;rejected(IWL_ROUTE_MSI);
+ fixture();m.root[0x90/4]=0x80000011;rejected(IWL_ROUTE_MSIX);
+ fixture();m.root[0x40/4]|=1u<<24;rejected(IWL_ROUTE_SLOT);
+ fixture();m.root[0x5c/4]=8;rejected(IWL_ROUTE_ROOT_EVENTS);
+ fixture();m.root[0x50/4]|=1u<<27;rejected(IWL_ROUTE_LINK);
+ fixture();m.root[0x3c/4]=1u<<8;rejected(IWL_ROUTE_INTX);
+ fixture();m.root[6]|=1u<<16;rejected(IWL_ROUTE_BUS_RANGE);
+ fixture();m.sibling=1;rejected(IWL_ROUTE_SIBLING);
+ fixture();m.root[0x80/4]&=~255u;rejected(IWL_ROUTE_NO_PM);
+ puts("PASS: exact route rejection codes without writes, including modeled ThinkPad bridge");
  puts("PASS: root port BME, actual single-card isolation, readback, IRQ/PM gating, and guarded restoration");
  return 0;
 }

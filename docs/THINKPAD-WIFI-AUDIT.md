@@ -478,3 +478,36 @@ this lab deliberately does not. This is not an internet connection:
 credential entry, association, WPA keys, packet transmit/receive and
 IP configuration are still separate work. No field image was signed
 or published.
+
+## Lab 35: identify the bridge check before startup
+
+Lab 34 ran on the owner's ThinkPad and reported
+`VORA-INIT6 T=34 P=10 D=01 L=19 A=04 R=01 C=00 X=00 F=00 E=00 H=00 J=4000000003`.
+The upstream route was refused before any firmware transfer. The report
+did not distinguish the cause. In Pop!_OS, this machine sees the approved
+Intel Sunrise Point-LP port `8086:9d10` at `00:1c.0`, with downstream
+bus 02 as both the secondary and subordinate bus. The only enumerated
+device there is the Intel 8265 `8086:24fd` at `02:00.0` (rev 78).
+Linux has memory decode and bridge bus mastering enabled and legacy
+INTx disabled. This is evidence of the topology and the configured Linux
+state, not of what the firmware hands off.
+
+The additional `NATIVE_8265_ROUTE_DETAIL_LAB=1` mode runs the same route
+classifier against live configuration space before resetting the card,
+writing endpoint registers, reserving its DMA buffers, or changing
+bridge forwarding. A refusal stays on the offline screen; the lab adds
+the specific rule or the untrusted-topology category to the printed
+report and the QR. In Lab 35 only, `X` at stage 19 with route code 3 is
+a bounded reason, not a transfer substage. No hardware identifiers,
+raw register bytes, or network names are added to the QR. The route
+still has to pass again immediately before any forwarding write.
+Existing forwarding is left as found. Enabling forwarding retains
+the same single-device, interrupt, power, link, readback and restoration
+requirements. No safety check is waived to make the hardware boot.
+
+The host fixture uses the owner's bridge ID and bus geometry. It verifies
+read-only inspection, matching refusal codes in the live gate, no
+writes on a denial, approved existing forwarding without a write, and
+the earlier verified open/restore behavior. The screen test exercises
+a real Lab 35 terminal report. This does not establish what condition
+failed on the physical ThinkPad or that a network can be joined.
