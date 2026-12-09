@@ -219,3 +219,42 @@ No Linux component is being run or linked. This is host simulation
 with the real firmware metadata, not a working ThinkPad build. Live
 INIT, scheduler, calibration, runtime paging, scan configuration and
 safe teardown still have to be proven before a physical scan.
+
+## Lab 28: pass calibration and paging into runtime
+
+A native scan needs the operational firmware, not just the part of
+the image that first says ALIVE. The authenticated default-calibration
+TLV contains distinct INIT and runtime flow/event masks. The pinned
+image also advertises PHY configuration v1, antenna configuration
+v1 and paging v1. The lab builds the INIT messages using the firmware
+and board antenna intersection, accepts bounded PHY database records,
+and seals them only after a matching configuration acknowledgement
+and INIT-complete notification. The records are tied to the same
+adapter and the original INIT generation. Stale acknowledgements,
+conflicting records and incomplete channel groups cannot complete it.
+
+The loader also extracts the genuine runtime paging data and CSS:
+five 32 KiB data blocks and a separate CSS page, with seven used pages
+in the last block. Before constructing the paging command it checks
+the original file's pin, exact sections, DMA alignment and disjoint
+CPU and bus ranges. Unused bytes in the CSS and last block are zero,
+and tampering before publication fails. Nothing here maps DMA,
+synchronizes pages or writes to the device; the owning driver must
+verify this, keep all published pages resident and prove shutdown
+before reclaiming them.
+
+The integrated lab will not replay calibration until it has a fresh
+runtime generation with verified INIT shutdown, runtime ALIVE,
+radio permission and an accepted paging command. Replay order is
+antenna configuration, general/non-channel records, channel groups,
+then runtime PHY configuration. The passive scan codec is unavailable
+until that last acknowledgement. Tests exercise the exact pinned
+Intel firmware and synthetic replies. The real 8265 still has not
+supplied these replies on the ThinkPad, and the physical boot trial
+does not enable this path.
+
+References: [Intel command layout](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/api/config.h),
+[INIT and runtime sequence](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/mvm/fw.c),
+[PHY database handling](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/iwl-phy-db.c),
+and [Intel paging loader](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/intel/iwlwifi/fw/paging.c).
+These are ABI references; no Linux runtime is linked.

@@ -33,7 +33,10 @@ int iwl8265_scan_board_read(const struct iwl_nvm_reader*r,struct iwl8265_scan_bo
  if(r->sections[1].length<lar_at+2)return 0;
  const uint32_t phy=le32(r->bytes+r->sections[5].begin+4);
  if(phy==UINT32_MAX||!(phy&3u))return 0;
- struct iwl8265_scan_board b={.nvm_version=version,.bands=phy&3u,.lar=(le16(reg+lar_at)&7u)!=0};
+ const uint32_t radio=le32(r->bytes+r->sections[5].begin);
+ if(radio==UINT32_MAX)return 0;
+ struct iwl8265_scan_board b={.nvm_version=version,.bands=phy&3u,.lar=(le16(reg+lar_at)&7u)!=0,
+                              .tx_ant=(radio>>24)&15u,.rx_ant=(radio>>28)&15u};
  for(unsigned i=0;i<IWL_SCAN_BOARD_CHANNELS;i++)
   if((b.bands&(i<14?1u:2u))&&rx20(le16(reg+2*i)))b.rx20|=1ull<<i;
  if(!b.rx20)return 0;

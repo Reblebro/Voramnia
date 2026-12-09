@@ -8,7 +8,7 @@ enum {
  IWL_SCAN_V7_BYTES=IWL_SCAN_V7_FIXED+IWL_SCAN_FW_SLOTS*IWL_SCAN_SLOT_BYTES+IWL_SCAN_V1_TAIL
 };
 #define IWL_SCAN_CHANNEL_MASK ((1ull<<IWL_SCAN_BOARD_CHANNELS)-1)
-struct iwl8265_scan_board {uint64_t rx20;uint32_t nvm_version;unsigned bands,lar;};
+struct iwl8265_scan_board {uint64_t rx20;uint32_t nvm_version;unsigned bands,lar,tx_ant,rx_ant;};
 /* Results are short-lived hardware capability data; no MAC or raw NVM. */
 int iwl8265_scan_board_read(const struct iwl_nvm_reader*,struct iwl8265_scan_board*);
 /* Exact v3 firmware MCC response payload after the verified transaction
