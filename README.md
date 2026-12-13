@@ -11,3 +11,7 @@ This main branch now carries the canonical native component source files, approv
 This is **not yet the newest bootable hardware release**. The current local hardware lab source has not been synchronized into this repository. Do not replace the current Wi-Fi/storage work with the older desktop review baseline. Integrate these components into the current complete source, run `python3 tools/check_official_components.py <candidate-source>`, and pass native boot, storage and hardware acceptance before labeling or publishing a release. Keep update installation manual.
 
 No new hardware image or release is published by this component checkpoint.
+
+## Native file storage requirement
+
+The Files manager and bounded native file-volume engine are required components. The first review implementation supports nested directories, create/read/write, rename and confirmed deletion, with explicit durable saves and dual recovery banks. Its isolated virtual storage is not a production physical filesystem. A hardware release must include verified persistent file storage on the supported target device. No existing partition may be automatically formatted. Current file-volume guest tests are pending.

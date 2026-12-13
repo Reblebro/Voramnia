@@ -18,10 +18,11 @@ def check(candidate):
         b=p.read_bytes()
         if hashlib.sha256(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()!=digest:errors.append("Component revision differs; revalidate and update manifest: "+path)
     for path,tokens in {
-        "Makefile":["moros_ui","moros_native","appearance","owner_icons"],
+        "Makefile":["moros_ui","moros_native","appearance","owner_icons","file_manager","files"],
         "src/desktop.h":["moros_ui","vora_appearance"],
         "src/desktop.c":["moros_ui_init","MOROS","appearance"],
         "src/graphics.c":["moros_ui_draw","owner_moros","owner_naroth","owner_aether","appearance"],
+        "src/kernel.c":["fm_bind","vf_mount","vf_save"],
     }.items():
         p=candidate/path
         if not p.is_file():errors.append("Missing OS integration file: "+path);continue

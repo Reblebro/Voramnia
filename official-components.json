@@ -3,10 +3,11 @@
   "required": [
     "moros",
     "appearance-studio",
-    "approved-application-artwork"
+    "approved-application-artwork",
+    "native-file-manager"
   ],
   "moros_revision": "25f3e65c8105b3adcef43eb4877b6d9694618f57",
-  "reference_integration": "3f6ef7bac842243edc77592d586e791130891be04de48036049624a8429ad7b9",
+  "reference_integration": "3f231e021037da70961b2f1b408815306c4e78cb042a7caa3a5c8df81ab978e9",
   "hardware_release_status": "not_promoted_current_hardware_source_required",
   "required_sources": {
     "src/appearance.c": "c969c678c74f202682f4e776e36b51e7324129b9149cf7d2f214a0b9a08bd442",
@@ -22,7 +23,11 @@
     "src/moros_prefs.c": "93281cce3cc3633808ce438e094eaa883a17a7e65bc17163b9e5285c56c27b3b",
     "src/moros_prefs.h": "6c843319646e88f54c48fffcc62a21343d22b1253dcf4a00f8849b965f06789c",
     "src/moros_ui.c": "8e28940e04baa9bab2933e7d3d6ffd27c5e56f0ebf4a692e7b2cd1e4d788aeae",
-    "src/moros_ui.h": "d47619219ab6373ebb967fdeee1265b7f1c1ac97534e9c3525a690101554bbdc"
+    "src/moros_ui.h": "d47619219ab6373ebb967fdeee1265b7f1c1ac97534e9c3525a690101554bbdc",
+    "src/file_manager.c": "59e88501d16efe35f51b158ac0c18731919ccf7fbe979c9eb98fb50dadd49862",
+    "src/file_manager.h": "5893e0813420068ac61bcff70d8bab4596eac25eb4da9768c074535019fe124c",
+    "src/files.c": "92df2aa07f9b65b90b2ce5bb873767c8f51ee37349a8b71efe69fa4a9f2c94c8",
+    "src/files.h": "e5ad8d46c1955baf08231ae8045ddbaf6e85372bfae5302596eae26b71e31845"
   },
   "approved_assets": {
     "assets/moros-64.png": "24fb52d97979f4e428ee73894e7b70d37d59473b7e712372d34b1a4492ba7c90",
@@ -41,6 +46,7 @@
     "Preserve current hardware and Wi-Fi code; do not replace with review baseline.",
     "Validate current hardware source and desktop integration.",
     "Keep updates manual; physical writes require supported native storage.",
-    "Require real native guest and hardware display evidence before publication."
+    "Require real native guest and hardware display evidence before publication.",
+    "Native Files must open from the desktop, create and read actual file contents, and retain files across cold boots. Verify the current physical-disk driver and filesystem before claiming hardware persistence."
   ]
 }
