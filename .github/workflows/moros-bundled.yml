@@ -57,6 +57,10 @@ jobs:
         run: |
           make VM_STORAGE=0 VORA_NVME_FILES=1 all
           python3 tools/boot_nvme_files.py native-evidence/nvme-files
+      - name: Verify Amalgamation-backed Files in native NVMe guest
+        run: |
+          make VM_STORAGE=0 VORA_NVME_FILES=1 VORA_AMALGAM_FILES=1 all
+          python3 tools/boot_amalgam_files.py native-evidence/amalgam-files
       - uses: actions/upload-artifact@v4
         if: always()
         with:

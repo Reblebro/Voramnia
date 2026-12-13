@@ -9,3 +9,6 @@ Original filesystem, inspired by RAM caching, exFAT large-file simplicity, XFS e
 - Next stages: dynamic inode/extent trees and allocation metadata, per-block checksums, incremental writes, Unicode names, owned handles and permissions, asynchronous parallel I/O, read-ahead/writeback policies, explicit safe migration, hardware qualification. No performance claims until measured against real workloads.
 
 The independent sparse fixture exercises a file length greater than 4 GiB and a physical sector address above 2^32 without materializing a multi-terabyte disk. It verifies a tail read and rejects a correctly checksummed out-of-bounds extent. This is addressing evidence, not large-file throughput or an actual 4 GiB write benchmark.
+
+## Desktop integration candidate
+An opt-in native NVMe Amalgamation build binds Files directly to the new transaction engine. It preserves the legacy Files volume and does not convert it. File listing uses 64-bit lengths; the built-in text editor remains bounded to 4 KiB and refuses larger files without modifying them. The isolated 16 MiB QEMU namespace requires its distinct serial and exact Amalgamation header. The guest acceptance test independently checks metadata, file contents, all unrelated bytes, and cold-boot restoration. Physical SSD qualification and a scalable metadata format remain unfinished.

@@ -2,7 +2,16 @@
 #include "io.h"
 #include <stddef.h>
 #define DEPTH 8u
+#ifdef VORA_AMALGAM_FILES
+#include "amalgam.h"
+#define NS_BLOCKS 32768u
+#define VOLUME_BLOCKS NS_BLOCKS
+#define SERIAL "VORA-AMALGAM-QEMU"
+#else
 #define NS_BLOCKS 4096u
+#define VOLUME_BLOCKS VF_VOLUME_BLOCKS
+#define SERIAL "VORA-FILES-QEMU"
+#endif
 #define WAIT 20000000u
 typedef struct {uint32_t d[16];} sqe;
 typedef struct {uint32_t d[4];} cqe;
@@ -48,12 +57,12 @@ static int command(queue*q,unsigned op,unsigned ns,uint64_t prp,uint32_t d10,uin
 }
 static uint64_t get(unsigned off,unsigned n){uint64_t v=0;for(unsigned i=0;i<n;i++)v|=(uint64_t)data[off+i]<<(8*i);return v;}
 static int identity(void){
- static const char expected[]="VORA-FILES-QEMU";
+ static const char expected[]=SERIAL;
  for(unsigned i=0;i<20;i++){unsigned char v=i<sizeof expected-1?(unsigned char)expected[i]:' ';if(data[4+i]!=v)return 0;}
  return get(516,4)>=1;
 }
 static int transfer(unsigned op,unsigned n,void*p){
- if(!healthy||n>=VF_VOLUME_BLOCKS||!p||(op==1&&(!n||!can_write)))return 0;
+ if(!healthy||n>=VOLUME_BLOCKS||!p||(op==1&&(!n||!can_write)))return 0;
  if(op==1)for(unsigned i=0;i<VF_BLOCK;i++)data[i]=((const unsigned char*)p)[i];
  if(!command(&io,op,1,(uintptr_t)data,n,0,0))return 0;
  if(op==2)for(unsigned i=0;i<VF_BLOCK;i++)((unsigned char*)p)[i]=data[i];
@@ -108,7 +117,11 @@ int nvme_files_init(const struct pci_inventory*inv,pci_read read,void*ctx,struct
  if(!command(&admin,5,0,(uintptr_t)io_cq,1u|((DEPTH-1)<<16),1,0))return fail();
  if(!command(&admin,1,0,(uintptr_t)io_sq,1u|((DEPTH-1)<<16),1u|(1u<<16),0))return fail();
  unsigned char header[VF_BLOCK],expected[VF_BLOCK];
+#ifdef VORA_AMALGAM_FILES
+ va_header(expected,NS_BLOCKS);
+#else
  vf_format_header(expected);
+#endif
  if(!rd(0,0,header))return fail();
  for(unsigned i=0;i<VF_BLOCK;i++)if(header[i]!=expected[i])return fail();
  can_write=1;out->ctx=0;out->read=rd;out->write=wr;out->flush=fl;return 1;

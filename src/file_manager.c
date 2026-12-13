@@ -3,49 +3,132 @@ static void bump(file_manager*f){f->revision++;}
 static void mode(file_manager*f,unsigned m){f->mode=m;f->length=0;f->input[0]=0;f->changed=0;f->status=0;bump(f);}
 void fm_init(file_manager*f){unsigned char*p=(unsigned char*)f;for(unsigned i=0;i<sizeof *f;i++)p[i]=0;f->revision=1;}
 void fm_bind(file_manager*f,vf_store*s){f->store=s;f->parent=f->selected=0;mode(f,FM_LIST);}
-static unsigned selected(const file_manager*f){return vf_child(f->store,f->parent,f->selected);}
-static void clamp(file_manager*f){unsigned n=vf_children(f->store,f->parent);if(f->selected>=n)f->selected=n?n-1:0;}
+#ifdef VORA_AMALGAM_FILES
+void fm_bind_amalgam(file_manager*f,va_fs*a){f->store=0;f->amalgam=a;f->parent=f->selected=0;mode(f,FM_LIST);}
+static const va_catalog* catalog(const file_manager*f){return f->amalgam->transaction?&f->amalgam->draft:&f->amalgam->live;}
+static int transaction(file_manager*f){return f->amalgam->transaction||va_begin(f->amalgam);}
+static int text_source(void*c,uint64_t off,void*p,unsigned n){const unsigned char*s=c;unsigned char*b=p;for(unsigned i=0;i<n;i++)b[i]=s[off+i];return 1;}
+int fm_commit_amalgam(file_manager*f){return f->amalgam&&f->amalgam->mounted&&!f->amalgam->error&&(!f->amalgam->transaction||va_commit(f->amalgam));}
+#endif
+int fm_mounted(const file_manager*f){
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam)return f->amalgam->mounted;
+#endif
+ return f->store&&f->store->mounted;
+}
+int fm_dirty(const file_manager*f){
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam)return f->amalgam->transaction;
+#endif
+ return f->store&&f->store->dirty;
+}
+uint64_t fm_generation(const file_manager*f){
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam)return f->amalgam->generation;
+#endif
+ return f->store?f->store->generation:0;
+}
+int fm_info(const file_manager*f,unsigned id,fm_entry*out){
+ if(!id||!out||!fm_mounted(f))return 0;
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam){if(id>VA_NODES)return 0;const va_node*a=&catalog(f)->node[id-1];if(!a->kind)return 0;out->kind=a->kind;out->parent=a->parent;out->length=a->length;out->name=a->name;return 1;}
+#endif
+ if(id>VF_COUNT)return 0;
+ const vf_entry*a=&f->store->e[id-1];if(!a->kind)return 0;out->kind=a->kind;out->parent=a->parent;out->length=a->length;out->name=a->name;return 1;
+}
+unsigned fm_child(const file_manager*f,unsigned parent,unsigned pos){
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam){for(unsigned i=0;i<VA_NODES;i++){const va_node*a=&catalog(f)->node[i];if(a->kind&&a->parent==parent){if(!pos)return i+1;pos--;}}return 0;}
+#endif
+ return vf_child(f->store,parent,pos);
+}
+unsigned fm_children(const file_manager*f,unsigned parent){
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam){unsigned n=0;for(unsigned i=0;i<VA_NODES;i++){const va_node*a=&catalog(f)->node[i];if(a->kind&&a->parent==parent)n++;}return n;}
+#endif
+ return vf_children(f->store,parent);
+}
+static unsigned selected(const file_manager*f){return fm_child(f,f->parent,f->selected);}
+static void clamp(file_manager*f){unsigned n=fm_children(f,f->parent);if(f->selected>=n)f->selected=n?n-1:0;}
 static void close(file_manager*f){f->open=0;mode(f,FM_LIST);}
 void fm_toggle(file_manager*f){if(f->open){if(f->mode==FM_EDIT&&f->changed){f->mode=FM_DISCARD;bump(f);}else if(f->mode==FM_DISCARD){f->mode=FM_EDIT;bump(f);}else close(f);}else{f->open=1;mode(f,FM_LIST);clamp(f);}}
 static void load_input(file_manager*f,const unsigned char*p,unsigned n){f->length=n;for(unsigned i=0;i<n;i++)f->input[i]=(char)p[i];f->input[n]=0;}
-static int ready(const file_manager*f){return f->store&&f->store->mounted&&!f->store->error;}
+static int ready(const file_manager*f){
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam)return f->amalgam->mounted&&!f->amalgam->error;
+#endif
+ return f->store&&f->store->mounted&&!f->store->error;
+}
+static unsigned create(file_manager*f,unsigned kind){
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam)return transaction(f)?va_create(f->amalgam,f->parent,f->input,kind):0;
+#endif
+ return vf_create(f->store,f->parent,f->input,kind);
+}
+static int rename_entry(file_manager*f){
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam)return transaction(f)&&va_move(f->amalgam,f->target,f->parent,f->input);
+#endif
+ return vf_rename(f->store,f->target,f->input);
+}
+static int remove_entry(file_manager*f){
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam)return transaction(f)&&va_remove(f->amalgam,f->target);
+#endif
+ return vf_remove(f->store,f->target);
+}
+static int write_entry(file_manager*f){
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam)return transaction(f)&&va_replace(f->amalgam,f->target,f->length,text_source,f->input);
+#endif
+ return vf_write(f->store,f->target,f->input,f->length);
+}
+static int open_text(file_manager*f,unsigned id,uint64_t length){
+ if(length>VF_BYTES){f->status=5;bump(f);return 0;}
+#ifdef VORA_AMALGAM_FILES
+ if(f->amalgam){
+  if(length&&!va_read(f->amalgam,id,0,f->input,(unsigned)length)){f->status=3;bump(f);return 0;}
+  f->length=(unsigned)length;f->input[length]=0;
+ }else
+#endif
+ {load_input(f,f->store->e[id-1].data,(unsigned)length);}
+ for(unsigned i=0;i<f->length;i++)if(f->input[i]!='\n'&&((unsigned char)f->input[i]<32||(unsigned char)f->input[i]>126)){f->status=4;bump(f);return 0;}
+ f->mode=FM_EDIT;f->target=id;f->changed=f->status=0;bump(f);return 1;
+}
 void fm_key(file_manager*f,enum fm_key key){
  if(!f->open)return;
  if(f->mode==FM_DISCARD){if(key==FM_ENTER)mode(f,FM_LIST);else if(key==FM_BACK){f->mode=FM_EDIT;bump(f);}return;}
  if(key==FM_BACK){
   if(f->mode==FM_EDIT&&f->changed){f->mode=FM_DISCARD;bump(f);}
   else if(f->mode!=FM_LIST)mode(f,FM_LIST);
-  else if(f->parent&&f->store){f->parent=f->store->e[f->parent-1].parent;f->selected=0;bump(f);}
+  else if(f->parent){fm_entry e;if(fm_info(f,f->parent,&e))f->parent=e.parent;else f->parent=0;f->selected=0;bump(f);}
   else close(f);
   return;
  }
  if(key==FM_SAVE){
   if(!ready(f)){f->status=3;bump(f);return;}
-  if(f->mode==FM_EDIT){if(!vf_write(f->store,f->target,f->input,f->length)){f->status=2;bump(f);return;}f->changed=0;}
+  if(f->mode==FM_EDIT){if(!write_entry(f)){f->status=2;bump(f);return;}f->changed=0;}
   else if(f->mode!=FM_LIST)return;
   f->save_pending=1;f->status=0;bump(f);return;
  }
  if(f->mode!=FM_LIST){
   if(key!=FM_ENTER||!ready(f))return;
   unsigned id=0;
-  if(f->mode==FM_NEW_FILE||f->mode==FM_NEW_DIR){id=vf_create(f->store,f->parent,f->input,f->mode==FM_NEW_DIR?VF_DIRECTORY:VF_FILE);}
-  else if(f->mode==FM_RENAME)id=vf_rename(f->store,f->target,f->input)?f->target:0;
-  else if(f->mode==FM_DELETE)id=vf_remove(f->store,f->target)?f->target:0;
+  if(f->mode==FM_NEW_FILE||f->mode==FM_NEW_DIR){id=create(f,f->mode==FM_NEW_DIR?VF_DIRECTORY:VF_FILE);}
+  else if(f->mode==FM_RENAME)id=rename_entry(f)?f->target:0;
+  else if(f->mode==FM_DELETE)id=remove_entry(f)?f->target:0;
   else return;
   if(!id){f->status=2;bump(f);return;}
   mode(f,FM_LIST);clamp(f);return;
  }
- unsigned n=vf_children(f->store,f->parent),id=selected(f);
+ unsigned n=fm_children(f,f->parent),id=selected(f);
  switch(key){
  case FM_UP:if(f->selected)f->selected--;break;
  case FM_DOWN:if(f->selected+1<n)f->selected++;break;
  case FM_ENTER:
-  if(id){vf_entry*e=&f->store->e[id-1];if(e->kind==VF_DIRECTORY){f->parent=id;f->selected=0;}else{
-   for(unsigned i=0;i<e->length;i++)if(e->data[i]!='\n'&&(e->data[i]<32||e->data[i]>126)){f->status=4;bump(f);return;}
-   mode(f,FM_EDIT);f->target=id;load_input(f,e->data,e->length);
-  }}break;
+  {fm_entry e;if(fm_info(f,id,&e)){if(e.kind==VF_DIRECTORY){f->parent=id;f->selected=0;}else open_text(f,id,e.length);}}break;
  case FM_NEW:case FM_FOLDER:if(ready(f))mode(f,key==FM_NEW?FM_NEW_FILE:FM_NEW_DIR);else f->status=3;break;
- case FM_NAME:if(id&&ready(f)){mode(f,FM_RENAME);f->target=id;const char*s=f->store->e[id-1].name;unsigned n=0;while(s[n])n++;load_input(f,(const unsigned char*)s,n);}break;
+ case FM_NAME:if(id&&ready(f)){mode(f,FM_RENAME);f->target=id;fm_entry e;if(!fm_info(f,id,&e))return;const char*s=e.name;unsigned n=0;while(s[n])n++;load_input(f,(const unsigned char*)s,n);}break;
  case FM_REMOVE:if(id&&ready(f)){mode(f,FM_DELETE);f->target=id;}break;
  default:break;
  }
@@ -70,5 +153,5 @@ void fm_click(file_manager*f,int w,int h,int x,int y){
   else if(x<224){fm_key(f,FM_BACK);}
   return;
  }
- if(f->mode==FM_LIST&&x>=12&&x<ww-12&&y>=82&&y<hh-65){unsigned rows=(unsigned)(hh-147)/24;if(!rows)return;unsigned first=f->selected/rows*rows;unsigned pos=first+(unsigned)(y-82)/24;if(pos<vf_children(f->store,f->parent)){if(pos==f->selected)fm_key(f,FM_ENTER);else{f->selected=pos;bump(f);}}}
+ if(f->mode==FM_LIST&&x>=12&&x<ww-12&&y>=82&&y<hh-65){unsigned rows=(unsigned)(hh-147)/24;if(!rows)return;unsigned first=f->selected/rows*rows;unsigned pos=first+(unsigned)(y-82)/24;if(pos<fm_children(f,f->parent)){if(pos==f->selected)fm_key(f,FM_ENTER);else{f->selected=pos;bump(f);}}}
 }

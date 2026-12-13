@@ -185,16 +185,16 @@ static void files_draw(const struct desktop*d){
  const file_manager*f=&d->files;const vora_palette*p=desktop_palette(d);int x,y,w,h;fm_bounds(d->w,d->h,&x,&y,&w,&h);
  rect(x,y,w,h,p->bar);rect(x,y,w,2,p->accent);text(x+14,y+10,"VORAMNIA FILES",2,p->ink);
  rect(x+w-32,y,32,32,p->edge);text(x+w-21,y+10,"X",2,p->ink);
- if(!f->store||!f->store->mounted)text(x+16,y+48,"NO MOUNTED FILE VOLUME / STORAGE UNAVAILABLE",1,p->ink);
- else {text(x+16,y+43,"LOCATION:",1,p->dim);fm_label(x+82,y+43,f->parent?f->store->e[f->parent-1].name:"ROOT",48,p->ink);
-  text(x+w-202,y+43,f->store->dirty?"UNSAVED / F2 SAVE":"FILE VOLUME READY",1,p->ink);}
+ if(!fm_mounted(f))text(x+16,y+48,"NO MOUNTED FILE VOLUME / STORAGE UNAVAILABLE",1,p->ink);
+ else {text(x+16,y+43,"LOCATION:",1,p->dim);fm_entry parent;fm_label(x+82,y+43,fm_info(f,f->parent,&parent)?parent.name:"ROOT",48,p->ink);
+  text(x+w-202,y+43,fm_dirty(f)?"UNSAVED / F2 SAVE":"FILE VOLUME READY",1,p->ink);}
  if(f->mode==FM_LIST){
   rect(x+12,y+62,w-24,18,p->panel);text(x+22,y+68,"NAME",1,p->dim);text(x+w-140,y+68,"SIZE / TYPE",1,p->dim);
   unsigned rows=(unsigned)(h-147)/24,first=rows?f->selected/rows*rows:0;
-  for(unsigned i=0;i<rows;i++){unsigned id=vf_child(f->store,f->parent,first+i);if(!id)break;const vf_entry*e=&f->store->e[id-1];int yy=y+82+(int)i*24;
+  for(unsigned i=0;i<rows;i++){unsigned id=fm_child(f,f->parent,first+i);fm_entry entry;if(!fm_info(f,id,&entry))break;const fm_entry*e=&entry;int yy=y+82+(int)i*24;
    if(first+i==f->selected)rect(x+12,yy,w-24,22,p->edge);
    rect(x+20,yy+5,12,12,e->kind==VF_DIRECTORY?p->accent:p->dim);
-   fm_label(x+44,yy+8,e->name,48,p->ink);if(e->kind==VF_DIRECTORY)text(x+w-140,yy+8,"FOLDER",1,p->ink);else number(x+w-140,yy+4,e->length,p->ink);
+   fm_label(x+44,yy+8,e->name,48,p->ink);if(e->kind==VF_DIRECTORY)text(x+w-140,yy+8,"FOLDER",1,p->ink);else if(e->length<=UINT32_MAX)number(x+w-140,yy+4,(unsigned)e->length,p->ink);else text(x+w-140,yy+8,"OVER 4 GIB",1,p->ink);
   }
  }else if(f->mode==FM_EDIT){
   text(x+16,y+65,"TEXT EDITOR / F2 SAVE",1,p->accent);rect(x+12,y+82,w-24,h-150,p->panel);
@@ -207,7 +207,7 @@ static void files_draw(const struct desktop*d){
   if(f->mode==FM_NEW_FILE||f->mode==FM_NEW_DIR||f->mode==FM_RENAME){rect(x+16,y+120,w-32,30,p->panel);fm_label(x+24,y+132,f->input,47,p->ink);}
   if(f->mode==FM_DELETE)text(x+16,y+130,"NONEMPTY FOLDERS CANNOT BE DELETED",1,p->dim);
  }
- const char*status=f->status==1?"SAVED TO FILE VOLUME":f->status==2?"INVALID NAME / FULL VOLUME / NONEMPTY FOLDER":f->status==3?"STORAGE UNAVAILABLE OR SAVE FAILED":f->status==4?"BINARY FILE / TEXT EDITOR UNAVAILABLE":f->mode==FM_EDIT&&f->changed?"UNSAVED TEXT EDIT":"";
+ const char*status=f->status==1?"SAVED TO FILE VOLUME":f->status==2?"INVALID NAME / FULL VOLUME / NONEMPTY FOLDER":f->status==3?"STORAGE UNAVAILABLE OR SAVE FAILED":f->status==4?"BINARY FILE / TEXT EDITOR UNAVAILABLE":f->status==5?"FILE TOO LARGE FOR TEXT EDITOR":f->mode==FM_EDIT&&f->changed?"UNSAVED TEXT EDIT":"";
  text(x+12,y+h-57,status,1,p->ink);
  int by=y+h-40;
  if(f->mode==FM_LIST){const char*buttons[]={"NEW F9","FOLDER F10","RENAME F11","DELETE","SAVE F2","BACK"};int bw=(w-24)/6;for(int i=0;i<6;i++){rect(x+12+i*bw,by,bw-4,30,p->edge);text(x+18+i*bw,by+11,buttons[i],1,p->ink);}}

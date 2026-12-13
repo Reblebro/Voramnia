@@ -17,7 +17,13 @@ static void value(const char*s,uint64_t x){log(s);hex(x);log("\r\n");}
 void fatal_exception(uint64_t vector,uint64_t error,uint64_t rip){log("VORAMNIA: FATAL EXCEPTION\r\n");value("VECTOR ",vector);value("ERROR ",error);value("RIP ",rip);if(vector==14){uint64_t cr2;__asm__ volatile("mov %%cr2,%0":"=r"(cr2));value("CR2 ",cr2);}for(;;)__asm__ volatile("cli; hlt");}
 static uint32_t pci_port(void*ctx,uint8_t b,uint8_t s,uint8_t f,uint8_t reg){(void)ctx;outl(0xcf8,0x80000000u|((uint32_t)b<<16)|((uint32_t)s<<11)|((uint32_t)f<<8)|(reg&0xfc));return inl(0xcfc);}
 static struct desktop d,old;
-#if defined(VORA_VM_FILES)||defined(VORA_NVME_FILES)
+#if defined(VORA_AMALGAM_FILES)
+static va_fs amalgam;
+static vf_io native_file_io;
+static int am_read(void*c,uint64_t n,void*p){vf_io*i=c;return n<32768u&&i->read(i->ctx,(unsigned)n,p);}
+static int am_write(void*c,uint64_t n,const void*p){vf_io*i=c;return n>0&&n<32768u&&i->write(i->ctx,(unsigned)n,p);}
+static int am_flush(void*c){vf_io*i=c;return i->flush(i->ctx);}
+#elif defined(VORA_VM_FILES)||defined(VORA_NVME_FILES)
 static vf_store file_volume,file_scratch;
 #endif
 #ifdef VORA_VM_FILES
@@ -102,6 +108,9 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
 #ifdef VORA_VM_FILES
  vf_io file_io={&storage,file_read,file_write,file_flush};
  if(disk&&vf_mount(&file_volume,&file_scratch,&file_io)==1){fm_bind(&d.files,&file_volume);log("VORAMNIA: FILE VOLUME READY\r\n");}
+#elif defined(VORA_AMALGAM_FILES)
+ va_io am_io={&native_file_io,32768u,am_read,am_write,am_flush};
+ if(own_paging&&nvme_files_init(&pci,pci_port,0,&vm,&native_file_io)&&va_mount(&amalgam,&am_io)){fm_bind_amalgam(&d.files,&amalgam);log("VORAMNIA: NATIVE AMALGAM FILE VOLUME READY\r\n");}
 #elif defined(VORA_NVME_FILES)
  vf_io file_io;
  if(own_paging&&nvme_files_init(&pci,pci_port,0,&vm,&file_io)&&vf_mount(&file_volume,&file_scratch,&file_io)==1){fm_bind(&d.files,&file_volume);log("VORAMNIA: NATIVE NVME FILE VOLUME READY\r\nVORAMNIA: FILE VOLUME READY\r\n");}
@@ -132,7 +141,9 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  else if(a==SAVE&&d.notes_open){uint64_t g;if(d.notes_storage&&state_note_save(&storage,&d.note,&g)==1){d.notes_status=NOTE_SAVED;value("VORAMNIA: NOTE SAVED GENERATION ",g);value("VORAMNIA: NOTE SAVED LENGTH ",d.note.length);}else d.notes_status=d.notes_storage?NOTE_SAVE_FAILED:NOTE_VOLATILE;}
  else if(a==SAVE){uint64_t g;if(disk&&state_save(&storage,&d,&g)==1){value("VORAMNIA: SAVED GENERATION ",g);value("VORAMNIA: SAVED X ",d.preferred[0].x);value("VORAMNIA: SAVED Y ",d.preferred[0].y);}else log("VORAMNIA: SAVE FAILED\r\n");continue;}else desktop_action(&d,a);}
  if(d.files.save_pending){d.files.save_pending=0;
-#if defined(VORA_VM_FILES)||defined(VORA_NVME_FILES)
+#if defined(VORA_AMALGAM_FILES)
+  d.files.status=fm_commit_amalgam(&d.files)?1u:3u;
+#elif defined(VORA_VM_FILES)||defined(VORA_NVME_FILES)
   d.files.status=d.files.store&&vf_save(&file_volume,&file_scratch,&file_io)?1u:3u;
 #else
   d.files.status=3;
@@ -149,4 +160,4 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
   int ok=disk&&(op==1?offline_request(&storage,(struct update_version){0,0,OWNER_PREVIEW_PATCH},&d.offline):offline_cancel(&storage));
   d.update_request_result=ok?(op==1?1u:2u):3u;
  }
- redraw_desktop(b,&old,&d);value("VORAMNIA: REDRAW PIXELS ",graphics_writes());value("VORAMNIA: ICON X ",d.icons[0].x);value("VORAMNIA: ICON Y ",d.icons[0].y);value("VORAMNIA: SETTINGS OPEN ",d.settings_open);value("VORAMNIA: SETTINGS PAGE ",d.settings_page);value("VORAMNIA: UPDATE DECISION ",d.update_check_result);value("VORAMNIA: OFFLINE STATUS ",d.offline.status);value("VORAMNIA: UPDATE REQUEST ",d.update_request_result);value("VORAMNIA: NOTES OPEN ",d.notes_open);value("VORAMNIA: NOTES LENGTH ",d.note.length);value("VORAMNIA: MOROS OPEN ",d.moros_open);value("VORAMNIA: MOROS VIEW ",d.moros.view);value("VORAMNIA: MOROS QUERY LENGTH ",d.moros.query_length);value("VORAMNIA: MOROS DENSITY ",d.moros.density);value("VORAMNIA: MOROS PREF STATUS ",d.moros.pref_status);value("VORAMNIA: MOROS PREF GENERATION ",d.moros.pref_generation);value("VORAMNIA: MOROS LIBRARY GENERATION ",d.moros.library_generation);value("VORAMNIA: MOROS LIBRARY COUNT ",d.moros.count);value("VORAMNIA: MOROS LIBRARY STATUS ",d.moros.library_status);value("VORAMNIA: MOROS MODAL ",d.moros.modal);value("VORAMNIA: MOROS PALETTE ",d.moros.palette);value("VORAMNIA: MOROS FINISH ",d.moros.finish);value("VORAMNIA: MOROS PROFILE USED ",d.moros.profiles.slot[0].used);value("VORAMNIA: MOROS PROFILE PALETTE ",d.moros.profiles.slot[0].appearance.palette);value("VORAMNIA: MOROS ACCENT ",d.moros.accent);value("VORAMNIA: MOROS CONTROLS LOW ",(unsigned)d.moros.controls);value("VORAMNIA: MOROS CONTROLS HIGH ",(unsigned)(d.moros.controls>>32));value("VORAMNIA: MOROS PROFILE ACCENT ",d.moros.profiles.slot[0].appearance.accent);value("VORAMNIA: MOROS FIRST FAVORITE ",d.moros.count?d.moros.games[0].favorite:0);value("VORAMNIA: FILES OPEN ",d.files.open);value("VORAMNIA: FILES MODE ",d.files.mode);value("VORAMNIA: FILES STATUS ",d.files.status);value("VORAMNIA: FILES PARENT ",d.files.parent);value("VORAMNIA: FILES LENGTH ",d.files.length);value("VORAMNIA: FILES COUNT ",vf_children(d.files.store,d.files.parent));value("VORAMNIA: FILES GENERATION ",d.files.store?d.files.store->generation:0);log("VORAMNIA: INPUT APPLIED\r\n");}}
+ redraw_desktop(b,&old,&d);value("VORAMNIA: REDRAW PIXELS ",graphics_writes());value("VORAMNIA: ICON X ",d.icons[0].x);value("VORAMNIA: ICON Y ",d.icons[0].y);value("VORAMNIA: SETTINGS OPEN ",d.settings_open);value("VORAMNIA: SETTINGS PAGE ",d.settings_page);value("VORAMNIA: UPDATE DECISION ",d.update_check_result);value("VORAMNIA: OFFLINE STATUS ",d.offline.status);value("VORAMNIA: UPDATE REQUEST ",d.update_request_result);value("VORAMNIA: NOTES OPEN ",d.notes_open);value("VORAMNIA: NOTES LENGTH ",d.note.length);value("VORAMNIA: MOROS OPEN ",d.moros_open);value("VORAMNIA: MOROS VIEW ",d.moros.view);value("VORAMNIA: MOROS QUERY LENGTH ",d.moros.query_length);value("VORAMNIA: MOROS DENSITY ",d.moros.density);value("VORAMNIA: MOROS PREF STATUS ",d.moros.pref_status);value("VORAMNIA: MOROS PREF GENERATION ",d.moros.pref_generation);value("VORAMNIA: MOROS LIBRARY GENERATION ",d.moros.library_generation);value("VORAMNIA: MOROS LIBRARY COUNT ",d.moros.count);value("VORAMNIA: MOROS LIBRARY STATUS ",d.moros.library_status);value("VORAMNIA: MOROS MODAL ",d.moros.modal);value("VORAMNIA: MOROS PALETTE ",d.moros.palette);value("VORAMNIA: MOROS FINISH ",d.moros.finish);value("VORAMNIA: MOROS PROFILE USED ",d.moros.profiles.slot[0].used);value("VORAMNIA: MOROS PROFILE PALETTE ",d.moros.profiles.slot[0].appearance.palette);value("VORAMNIA: MOROS ACCENT ",d.moros.accent);value("VORAMNIA: MOROS CONTROLS LOW ",(unsigned)d.moros.controls);value("VORAMNIA: MOROS CONTROLS HIGH ",(unsigned)(d.moros.controls>>32));value("VORAMNIA: MOROS PROFILE ACCENT ",d.moros.profiles.slot[0].appearance.accent);value("VORAMNIA: MOROS FIRST FAVORITE ",d.moros.count?d.moros.games[0].favorite:0);value("VORAMNIA: FILES OPEN ",d.files.open);value("VORAMNIA: FILES MODE ",d.files.mode);value("VORAMNIA: FILES STATUS ",d.files.status);value("VORAMNIA: FILES PARENT ",d.files.parent);value("VORAMNIA: FILES LENGTH ",d.files.length);value("VORAMNIA: FILES COUNT ",fm_children(&d.files,d.files.parent));value("VORAMNIA: FILES GENERATION ",fm_generation(&d.files));log("VORAMNIA: INPUT APPLIED\r\n");}}
