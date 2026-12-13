@@ -1,5 +1,5 @@
 #include "graphics.h"
-#include "moros_owner_icons.h"
+#include "../build/owner_icons.h"
 /* Original 5x7 uppercase glyphs, one 5-bit row per byte. */
 static const uint8_t letters[36][7]={
 {14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{14,17,16,16,16,17,14},{30,17,17,17,17,17,30},{31,16,16,30,16,16,31},{31,16,16,30,16,16,16},{14,17,16,23,17,17,15},{17,17,17,31,17,17,17},{14,4,4,4,4,4,14},{7,2,2,2,18,18,12},{17,18,20,24,20,18,17},{16,16,16,16,16,16,31},{17,27,21,21,17,17,17},{17,25,21,19,17,17,17},{14,17,17,17,17,17,14},{30,17,17,30,16,16,16},{14,17,17,17,21,18,13},{30,17,17,30,20,18,17},{15,16,16,14,1,1,30},{31,4,4,4,4,4,4},{17,17,17,17,17,17,14},{17,17,17,17,17,10,4},{17,17,17,21,21,21,10},{17,17,10,4,10,17,17},{17,17,10,4,4,4,4},{31,1,2,4,8,16,31},
@@ -24,22 +24,39 @@ static void moros_row(int x,int y,const uint32_t*p,int n){
 }
 static void text(int x,int y,const char*s,int z,uint32_t c){for(;*s;s++,x+=6*z){int k=*s>='A'&&*s<='Z'?*s-'A':*s>='0'&&*s<='9'?*s-'0'+26:-1;if(k>=0){for(int j=0;j<7;j++)for(int i=0;i<5;i++)if(letters[k][j]&(16>>i))rect(x+i*z,y+j*z,z,z,c);}else if(*s=='.')rect(x+2*z,y+6*z,z,z,c);else if(*s==','){rect(x+2*z,y+5*z,z,2*z,c);rect(x+z,y+6*z,z,z,c);}else if(*s=='-')rect(x+z,y+3*z,3*z,z,c);else if(*s==':'){rect(x+2*z,y+2*z,z,z,c);rect(x+2*z,y+5*z,z,z,c);}else if(*s=='/')for(int i=0;i<5;i++)rect(x+(4-i)*z,y+(i+1)*z,z,z,c);}}
 static void number(int x,int y,unsigned n,uint32_t c){char s[12];int i=0;do{s[i++]=(char)('0'+n%10);n/=10;}while(n);for(int j=0;j<i/2;j++){char t=s[j];s[j]=s[i-j-1];s[i-j-1]=t;}s[i]=0;text(x,y,s,2,c);}
-#if MOROS_OWNER_ICONS
+/* All three assets have a 64x64 original; preserve exact pixels at size 64.
+ * Fixed-point bilinear resampling and clipped row output, no allocation. */
+static uint32_t blend_icon(uint32_t v,uint32_t bg){
+ unsigned a=v>>24;uint32_t out=0;
+ for(unsigned shift=0;shift<=16;shift+=8)
+  out|=((((v>>shift)&255u)*a+((bg>>shift)&255u)*(255u-a)+127u)/255u)<<shift;
+ return out;
+}
+static uint32_t interp_icon(uint32_t a,uint32_t b,unsigned t){
+ uint32_t out=0;
+ for(unsigned shift=0;shift<=16;shift+=8)
+  out|=((((a>>shift)&255u)*(256u-t)+((b>>shift)&255u)*t+128u)>>8)<<shift;
+ return out;
+}
 static void owner_icon_draw(int x,int y,int size,const uint32_t*data,uint32_t bg){
- for(int j=0;j<size;j++)for(int i=0;i<size;i++){
-  uint32_t v=data[j*size+i],a=v>>24;if(!a)continue;
-  uint32_t out=0;
-  for(unsigned shift=0;shift<=16;shift+=8)out|=((((v>>shift)&255u)*a+((bg>>shift)&255u)*(255u-a)+127u)/255u)<<shift;
-  rect(x+i,y+j,1,1,out);
+ if(size<1||size>128||!moros_visible(x,y,size,size))return;
+ uint32_t row[128];
+ for(int j=0;j<size;j++){
+  if(y+j<cy0||y+j>=cy1)continue;
+  unsigned py=(unsigned)j*63u*256u/(unsigned)(size>1?size-1:1),iy=py>>8,ny=iy<63?iy+1:iy;
+  for(int i=0;i<size;i++){
+   unsigned px=(unsigned)i*63u*256u/(unsigned)(size>1?size-1:1),ix=px>>8,nx=ix<63?ix+1:ix;
+   uint32_t a=interp_icon(blend_icon(data[iy*64+ix],bg),blend_icon(data[iy*64+nx],bg),px&255u);
+   uint32_t b=interp_icon(blend_icon(data[ny*64+ix],bg),blend_icon(data[ny*64+nx],bg),px&255u);
+   row[i]=interp_icon(a,b,py&255u);
+  }
+  moros_row(x,y+j,row,size);
  }
 }
-#endif
 static const char*names[ICON_COUNT]={"NAROTH","AETHER","NEXIO","PARALLAX","SCALE"};
 static const uint32_t colors[ICON_COUNT]={0xa78bfa,0x57c5e8,0x70e0b1,0xf1ad69,0xded8f5};
 static void icon_draw(const struct desktop*d,int i){int x=d->icons[i].x,y=d->icons[i].y,sel=i==d->selected;uint32_t c=colors[i];rect(x,y,ICON_W,ICON_H,sel?0x272345:0x151b2e);rect(x,y,ICON_W,2,sel?c:0x394059);
-#if MOROS_OWNER_ICONS
- if(i==0||i==1){owner_icon_draw(x+32,y+6,48,i==0?owner_naroth:owner_aether,sel?0x272345:0x151b2e);text(x+8,y+62,names[i],2,0xe5e8f6);return;}
-#endif
+ if(i==0||i==1){owner_icon_draw(x+24,y+2,64,i==0?owner_naroth:owner_aether,sel?0x272345:0x151b2e);text(x+8,y+68,names[i],2,0xe5e8f6);return;}
  rect(x+35,y+10,42,42,0x0e1323);rect(x+39,y+14,34,34,c);rect(x+44,y+19,24,24,0x151b2e);
  rect(x+43,y+18,26,26,0x151b2e);char letter[2]={names[i][0],0};text(x+50,y+23,letter,2,c);text(x+8,y+62,names[i],2,0xe5e8f6);}
 /* Deterministic, clipped procedural wallpaper; no assets or animation required. */
@@ -159,11 +176,9 @@ static void notes_draw(const struct desktop*d){
  text(x+12,y+272,status,2,0xbfc4d9);
 }
 static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(0,0,w,TOP_H,0x101525);rect(0,TOP_H-1,w,1,0x454065);text(16,12,"VORAMNIA SOVEREIGNTY",2,0xe8e5ff);rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W,4,NOTES_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W+8,12,"NOTES",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W-104,4,100,32,0x292542);
-#if MOROS_OWNER_ICONS
  owner_icon_draw(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W-101,8,24,owner_moros,0x292542);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W-72,14,"MOROS",1,0x80d9e9);
-#else
- text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W-94,12,"MOROS",2,0x80d9e9);
-#endif
+ /* Dedicated built-in launcher tile, separate from the five historical layout slots. */
+ rect(w-136,56,112,82,0x151b2e);owner_icon_draw(w-112,58,64,owner_moros,0x151b2e);text(w-120,124,"MOROS",2,0xe5e8f6);
  for(int i=0;i<ICON_COUNT;i++){if(i!=d->selected)icon_draw(d,i);}icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);if(d->settings_open)settings_draw(d);if(d->notes_open)notes_draw(d);if(d->moros_open){const moros_painter p={rect,text,moros_row,moros_visible};moros_ui_draw(&d->moros,w,h,&p);}if(d->mouse_visible){for(int j=0;j<15;j++){int n=j<10?j/2+2:2;rect(d->mx,d->my+j,n,1,0x101525);if(n>2)rect(d->mx+1,d->my+j,n-2,1,0xffffff);}}}
 static void region(const struct desktop*d,int x,int y,int w,int h){cx0=x<0?0:x;cy0=y<0?0:y;cx1=x+w>d->w?d->w:x+w;cy1=y+h>d->h?d->h:y+h;if(cx0<cx1&&cy0<cy1)scene(d);}
 void draw_desktop(const struct boot_info*b,const struct desktop*d){fb=b;writes=0;region(d,0,0,d->w,d->h);}

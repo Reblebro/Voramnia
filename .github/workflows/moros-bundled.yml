@@ -7,8 +7,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y clang lld gcc make python3 qemu-system-x86 ovmf
+      - name: Checkout exact SHA-256 commit
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin https://github.com/Reblebro/Voramnia.git
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$SOURCE_COMMIT"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - run: sudo apt-get update && sudo apt-get install -y clang lld gcc make python3 python3-pil qemu-system-x86 ovmf
       - name: Build the bundled OS
         run: make VM_STORAGE=0 all
       - name: Verify native framebuffer

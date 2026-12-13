@@ -48,6 +48,7 @@ void desktop_mouse(struct desktop*d,int dx,int dy,unsigned buttons){d->mouse_vis
 if((buttons&1)&&!(d->buttons&1)&&d->mx>=d->w-SETTINGS_BUTTON_W&&d->my<TOP_H){desktop_action(d,SETTINGS);d->buttons=buttons;return;}
  if((buttons&1)&&!(d->buttons&1)&&d->mx>=d->w-SETTINGS_BUTTON_W-NOTES_BUTTON_W&&d->mx<d->w-SETTINGS_BUTTON_W&&d->my<TOP_H){desktop_action(d,NOTES);d->buttons=buttons;return;}
  if(d->notes_open){d->drag=-1;d->buttons=buttons;return;}
+ if(!d->settings_open&&(buttons&1)&&!(d->buttons&1)&&d->mx>=d->w-136&&d->mx<d->w-24&&d->my>=56&&d->my<138){desktop_action(d,MOROS);d->buttons=buttons;return;}
  if(d->settings_open){
   int x=(d->w-SETTINGS_W)/2,y=(d->h-SETTINGS_H)/2;
   if((buttons&1)&&!(d->buttons&1)){

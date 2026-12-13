@@ -19,6 +19,9 @@ SOURCES := moros_native moros_catalog moros_prefs moros_library_store moros_art 
 OBJECTS := $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
 all: build/voramnia.img
+build/owner_icons.h: assets/moros-64.png assets/naroth-64.png assets/aether-64.png assets/approved-icons.json tools/embed_owner_icons.py
+	python3 tools/embed_owner_icons.py $@
+build/graphics.obj: build/owner_icons.h
 build/%.obj: src/%.c $(wildcard src/*.h) build/.mode
 	mkdir -p build/EFI/BOOT
 	$(CC) $(CFLAGS) -c $< -o $@
