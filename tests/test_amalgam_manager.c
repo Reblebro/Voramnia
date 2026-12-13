@@ -24,5 +24,14 @@ int main(void){
  unsigned file=va_find(&restored,2,"A");unsigned char data[2];assert(file&&va_read(&restored,file,0,data,2)&&!memcmp(data,"XY",2));
  fm_bind_amalgam(&f,&restored);fm_key(&f,FM_DOWN);fm_key(&f,FM_ENTER);fm_key(&f,FM_ENTER);assert(f.mode==FM_EDIT&&f.length==2&&!memcmp(f.input,"XY",2));
  fm_char(&f,'Z');fm_key(&f,FM_BACK);assert(f.mode==FM_DISCARD);fm_key(&f,FM_ENTER);assert(f.mode==FM_LIST&&!fm_dirty(&f));assert(va_verify(&restored,file));
- puts("PASS: Files manager lists >5MiB, refuses unsafe editing, creates and persists nested text on Amalgamation, cold reopen, discard protection");
+ fm_key(&f,FM_BACK);assert(f.parent==0);fm_key(&f,FM_UP);assert(f.selected==0);
+ fm_key(&f,FM_COPY);assert(fm_clipboard_mode(&f)==1);
+ fm_key(&f,FM_DOWN);fm_key(&f,FM_ENTER);assert(f.parent==2);fm_key(&f,FM_PASTE);assert(f.mode==FM_PASTE_NAME);
+ fm_char(&f,'2');fm_char(&f,'\n');assert(f.mode==FM_LIST&&fm_dirty(&f));assert(fm_commit_amalgam(&f));
+ unsigned copy_id=va_find(&restored,2,"LARGE.BIN2");assert(copy_id&&va_verify(&restored,copy_id)&&restored.live.node[copy_id-1].length==5u*1024u*1024u+7);
+ fm_key(&f,FM_DOWN);assert(f.selected==1);fm_key(&f,FM_CUT);assert(fm_clipboard_mode(&f)==2);fm_key(&f,FM_BACK);fm_key(&f,FM_PASTE);assert(f.mode==FM_PASTE_NAME);fm_char(&f,'\n');assert(fm_commit_amalgam(&f));
+ assert(va_find(&restored,0,"LARGE.BIN2")==copy_id&&!va_find(&restored,2,"LARGE.BIN2")&&va_verify(&restored,copy_id));
+ assert(va_mount(&fs,&io)&&va_verify(&fs,big)&&va_verify(&fs,copy_id));
+ uint64_t bad=fs.live.node[big-1].extent[0].start;disk[bad][0]^=1;assert(va_begin(&fs)&&!va_clone(&fs,big,0,"CORRUPT.BIN")&&!va_find(&fs,0,"CORRUPT.BIN"));va_abort(&fs);disk[bad][0]^=1;
+ puts("PASS: >5MiB listing and guard, nested text persistence, streamed copy, cut/move, corruption rejection and cold reopen");
 }

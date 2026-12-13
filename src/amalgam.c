@@ -126,6 +126,17 @@ int va_replace(va_fs*f,unsigned id,uint64_t length,va_source source,void*ctx){
  }
  a->crc=~sum;return 1;
 }
+struct clone_source {va_fs*f;unsigned id;};
+static int clone_read(void*c,uint64_t offset,void*p,unsigned n){struct clone_source*s=c;return va_read(s->f,s->id,offset,p,n);}
+unsigned va_clone(va_fs*f,unsigned id,unsigned parent,const char*name){
+ if(!tx(f)||!id||id>VA_NODES||f->live.node[id-1].kind!=VA_FILE||!directory(&f->draft,parent)||!name_ok(name)||find(&f->draft,parent,name))return 0;
+ if(!va_verify(f,id))return 0;
+ const va_node*src=f->live.node+id-1;unsigned dest=va_create(f,parent,name,VA_FILE);if(!dest)return 0;
+ struct clone_source c={f,id};
+ if(!va_replace(f,dest,src->length,clone_read,&c)){if(tx(f))va_remove(f,dest);return 0;}
+ if(f->draft.node[dest-1].crc!=src->crc){fail(f);return 0;}
+ return dest;
+}
 int va_commit(va_fs*f){
  if(!tx(f)||!valid(&f->draft,f->io.blocks)||!prepare(f))return 0;
  unsigned bank=f->bank^1u;uint64_t at=bank_start(bank);unsigned char p[VA_BLOCK],check[VA_BLOCK];uint32_t sum=~0u;

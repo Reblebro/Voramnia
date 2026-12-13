@@ -26,6 +26,8 @@ unsigned va_create(va_fs*,unsigned,const char*,unsigned);
 int va_move(va_fs*,unsigned,unsigned,const char*);
 int va_remove(va_fs*,unsigned);
 int va_replace(va_fs*,unsigned,uint64_t,va_source,void*);
+/* Copy a committed regular file to a new draft entry, streaming checked bytes. */
+unsigned va_clone(va_fs*,unsigned,unsigned,const char*);
 int va_commit(va_fs*);
 int va_read(va_fs*,unsigned,uint64_t,void*,unsigned);
 int va_verify(va_fs*,unsigned);

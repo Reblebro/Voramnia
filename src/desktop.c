@@ -39,7 +39,7 @@ void desktop_action(struct desktop*d,enum action a){
   switch(a){case UP:fm_key(&d->files,FM_UP);break;case DOWN:fm_key(&d->files,FM_DOWN);break;
    case APPEARANCE_APPLY:fm_key(&d->files,FM_ENTER);break;case CLOSE_SETTINGS:fm_key(&d->files,FM_BACK);break;
    case MOROS_FAVORITE:fm_key(&d->files,FM_NEW);break;case MOROS_IMPORT:fm_key(&d->files,FM_FOLDER);break;
-   case MOROS_DETAILS:fm_key(&d->files,FM_NAME);break;case FILE_DELETE:fm_key(&d->files,FM_REMOVE);break;case SAVE:fm_key(&d->files,FM_SAVE);break;default:break;}
+   case MOROS_DETAILS:fm_key(&d->files,FM_NAME);break;case REQUEST_UPDATE:fm_key(&d->files,FM_COPY);break;case CANCEL_UPDATE:fm_key(&d->files,FM_CUT);break;case MOROS:fm_key(&d->files,FM_PASTE);break;case FILE_DELETE:fm_key(&d->files,FM_REMOVE);break;case SAVE:fm_key(&d->files,FM_SAVE);break;default:break;}
   return;
  }
  if(a==FILES&&!d->appearance_open&&!d->moros_open&&!d->notes_open){d->settings_open=0;d->drag=-1;fm_toggle(&d->files);return;}
