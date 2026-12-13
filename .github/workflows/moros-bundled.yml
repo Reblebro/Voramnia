@@ -23,6 +23,11 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_appearance.c src/{appearance,desktop,state,files,file_manager,moros_native,moros_catalog,moros_prefs,moros_library_store,moros_art,moros_ui}.c -o /tmp/vora-appearance-test
           /tmp/vora-appearance-test
+      - name: Verify Amalgam native filesystem core
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_amalgam.c src/amalgam.c -o /tmp/vora-amalgam-test
+          /tmp/vora-amalgam-test
+          clang --target=x86_64-pc-windows-msvc -std=c11 -O2 -ffreestanding -fno-builtin -Wall -Wextra -Werror -c src/amalgam.c -o /tmp/vora-amalgam.obj
       - name: Verify file volume and manager
         run: |
           cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_files.c src/files.c -o /tmp/vora-files-test
