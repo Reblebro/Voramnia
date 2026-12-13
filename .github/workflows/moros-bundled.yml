@@ -44,6 +44,10 @@ jobs:
           python3 tools/moros/boot_voramnia.py . --out native-evidence/prefs-restore --prefs restore --state /tmp/moros-state.img
           python3 tools/moros/boot_voramnia.py . --out native-evidence/library-write --library write --state /tmp/moros-library-state.img
           python3 tools/moros/boot_voramnia.py . --out native-evidence/library-restore --library restore --state /tmp/moros-library-state.img
+      - name: Verify actual file creation and cold-boot storage
+        run: |
+          make VM_STORAGE=1 MOROS_VM_PREFS=1 VORA_VM_FILES=1 all
+          python3 tools/boot_files.py native-evidence/files
       - uses: actions/upload-artifact@v4
         if: always()
         with:
