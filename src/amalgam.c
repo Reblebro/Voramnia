@@ -1,6 +1,7 @@
 #include "amalgam.h"
 _Static_assert(VA_NODES*128u==VA_META_BLOCKS*VA_BLOCK,"metadata format");
-static void zero(void*p,unsigned n){unsigned char*b=p;for(unsigned i=0;i<n;i++)b[i]=0;}
+/* Freestanding build: never lower buffer initialization to libc memset. */
+static void zero(void*p,unsigned n){volatile unsigned char*b=p;for(unsigned i=0;i<n;i++)b[i]=0;}
 static void copy(void*p,const void*q,unsigned n){unsigned char*a=p;const unsigned char*b=q;for(unsigned i=0;i<n;i++)a[i]=b[i];}
 static int equal(const void*p,const void*q,unsigned n){const unsigned char*a=p,*b=q;for(unsigned i=0;i<n;i++)if(a[i]!=b[i])return 0;return 1;}
 static int blank(const unsigned char*p,unsigned n){for(unsigned i=0;i<n;i++)if(p[i])return 0;return 1;}
@@ -79,7 +80,7 @@ int va_remove(va_fs*f,unsigned id){if(!tx(f)||!id||id>VA_NODES||!f->draft.node[i
 static int fail(va_fs*f){f->error=1;f->transaction=0;return 0;}
 static int prepare(va_fs*f){
  if(f->prepared)return 1;
- unsigned char p[VA_BLOCK]={0};
+ unsigned char p[VA_BLOCK];zero(p,VA_BLOCK);
  /* Retire the inactive metadata header before reusing its former data.
     The active generation and every extent it references remain untouched. */
  if(!f->io.write(f->io.ctx,bank_start(f->bank^1u),p)||!f->io.flush(f->io.ctx))return fail(f);
