@@ -57,6 +57,10 @@ jobs:
         run: |
           make VM_STORAGE=0 VORA_NVME_FILES=1 all
           python3 tools/boot_nvme_files.py native-evidence/nvme-files
+      - name: Verify Amalgamation file-manager adapter and large-file guard
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DVORA_AMALGAM_FILES -Isrc tests/test_amalgam_manager.c src/{files,file_manager,amalgam}.c -o /tmp/vora-amalgam-manager-test
+          /tmp/vora-amalgam-manager-test
       - name: Verify Amalgamation-backed Files in native NVMe guest
         run: |
           make VM_STORAGE=0 VORA_NVME_FILES=1 VORA_AMALGAM_FILES=1 all
