@@ -66,7 +66,9 @@ void fm_click(file_manager*f,int w,int h,int x,int y){
  if(x>=ww-32&&x<ww&&y>=0&&y<32){fm_key(f,FM_BACK);return;}
  if(y>=hh-40&&y<hh-10&&x>=12&&x<ww-12){
   if(f->mode==FM_LIST){unsigned j=(unsigned)(x-12)/((ww-24)/6);const enum fm_key keys[]={FM_NEW,FM_FOLDER,FM_NAME,FM_REMOVE,FM_SAVE,FM_BACK};if(j<6)fm_key(f,keys[j]);}
-  else if(x<112)fm_key(f,f->mode==FM_EDIT?FM_SAVE:FM_ENTER);else if(x<224)fm_key(f,FM_BACK);return;
+  else if(x<112){fm_key(f,f->mode==FM_EDIT?FM_SAVE:FM_ENTER);}
+  else if(x<224){fm_key(f,FM_BACK);}
+  return;
  }
  if(f->mode==FM_LIST&&x>=12&&x<ww-12&&y>=82&&y<hh-65){unsigned rows=(unsigned)(hh-147)/24;if(!rows)return;unsigned first=f->selected/rows*rows;unsigned pos=first+(unsigned)(y-82)/24;if(pos<vf_children(f->store,f->parent)){if(pos==f->selected)fm_key(f,FM_ENTER);else{f->selected=pos;bump(f);}}}
 }
