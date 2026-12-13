@@ -32,6 +32,8 @@ jobs:
           python3 tools/provision_file_volume.py evidence/VORA-DAT.BIN
           cp build/voramnia.img evidence/voramnia-files.img
           mcopy -i evidence/voramnia-files.img@@1048576 evidence/VORA-DAT.BIN ::VORA-DAT.BIN
+      - name: Verify real boot-media save and reboot
+        run: python3 tools/boot_media_files_gate.py evidence/guest evidence/voramnia-files.img
       - uses: actions/upload-artifact@v4
         if: success()
         with:
