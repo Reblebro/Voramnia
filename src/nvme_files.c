@@ -50,7 +50,7 @@ static uint64_t get(unsigned off,unsigned n){uint64_t v=0;for(unsigned i=0;i<n;i
 static int identity(void){
  static const char expected[]="VORA-FILES-QEMU";
  for(unsigned i=0;i<20;i++){unsigned char v=i<sizeof expected-1?(unsigned char)expected[i]:' ';if(data[4+i]!=v)return 0;}
- return get(516,4)==1;
+ return get(516,4)>=1;
 }
 static int transfer(unsigned op,unsigned n,void*p){
  if(!healthy||n>=VF_VOLUME_BLOCKS||!p||(op==1&&(!n||!can_write)))return 0;
@@ -96,6 +96,11 @@ int nvme_files_init(const struct pci_inventory*inv,pci_read read,void*ctx,struct
  healthy=1;
  clear(data,sizeof data);
  if(!command(&admin,6,0,(uintptr_t)data,1,0,0)||!identity())return fail();
+ /* NN is the maximum namespace identifier, not the active count.
+  * Independently require exactly the one explicitly prepared namespace. */
+ clear(data,sizeof data);
+ if(!command(&admin,6,0,(uintptr_t)data,2,0,0)||get(0,4)!=1)return fail();
+ for(unsigned i=4;i<4096;i++)if(data[i])return fail();
  clear(data,sizeof data);
  if(!command(&admin,6,1,(uintptr_t)data,0,0,0))return fail();
  unsigned fmt=data[26]&15u;
