@@ -21,11 +21,17 @@ jobs:
         run: make VM_STORAGE=0 all
       - name: Verify desktop appearance transactions and persistence
         run: |
-          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_appearance.c src/{appearance,desktop,state,moros_native,moros_catalog,moros_prefs,moros_library_store,moros_art,moros_ui}.c -o /tmp/vora-appearance-test
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_appearance.c src/{appearance,desktop,state,files,file_manager,moros_native,moros_catalog,moros_prefs,moros_library_store,moros_art,moros_ui}.c -o /tmp/vora-appearance-test
           /tmp/vora-appearance-test
+      - name: Verify file volume and manager
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_files.c src/files.c -o /tmp/vora-files-test
+          /tmp/vora-files-test
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_file_manager.c src/files.c src/file_manager.c -o /tmp/vora-fm-test
+          /tmp/vora-fm-test
       - name: Verify native framebuffer
         run: |
-          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tools/moros/test_voramnia.c src/{desktop,graphics,input,appearance,moros_native,moros_catalog,moros_prefs,moros_library_store,moros_art,moros_ui}.c -o /tmp/moros-voramnia-test
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tools/moros/test_voramnia.c src/{desktop,graphics,input,appearance,files,file_manager,moros_native,moros_catalog,moros_prefs,moros_library_store,moros_art,moros_ui}.c -o /tmp/moros-voramnia-test
           /tmp/moros-voramnia-test
           mkdir -p native-evidence
           mv moros-native-*.ppm native-evidence/

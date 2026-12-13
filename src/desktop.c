@@ -9,7 +9,7 @@ static void project(struct desktop*d,int i){d->icons[i].x=clamp(d->preferred[i].
 void desktop_place(struct desktop*d,int i,int x,int y){if(i<0||i>=ICON_COUNT)return;d->preferred[i].x=clamp(x,0,d->w-desktop_icon_w(d));d->preferred[i].y=clamp(y,TOP_H,d->h-BOTTOM_H-desktop_icon_h(d));project(d,i);}
 void desktop_resize(struct desktop*d,int w,int h){if(w<640||h<480||w>16384||h>16384)return;d->w=w;d->h=h;for(int i=0;i<ICON_COUNT;i++)project(d,i);d->mx=clamp(d->mx,0,w-1);d->my=clamp(d->my,0,h-1);d->drag=-1;}
 static void default_layout(struct desktop*d){int rows=(d->h-TOP_H-BOTTOM_H-16)/(desktop_icon_h(d)+12);if(rows<1)rows=1;for(int i=0;i<ICON_COUNT;i++)desktop_place(d,i,24+(i/rows)*(desktop_icon_w(d)+12),TOP_H+16+(i%rows)*(desktop_icon_h(d)+12));}
-void desktop_init(struct desktop*d,int w,int h){d->appearance=vora_presets[0];d->appearance_draft=d->appearance;d->appearance_open=d->appearance_confirm=d->appearance_row=d->appearance_locks=0;d->appearance_revision=1;d->appearance_seed=0x564f5241u;moros_ui_init(&d->moros);d->moros_open=0;d->w=w;d->h=h;d->selected=0;d->step=1;d->mx=w/2;d->my=h/2;d->drag=-1;d->grab_x=d->grab_y=0;d->buttons=d->mouse_visible=d->settings_open=0;d->update_check_result=UPDATE_IDLE;d->update_check_pending=d->update_request_pending=d->update_request_result=0;for(unsigned i=0;i<32;i++)d->offline.manifest_digest[i]=0;d->offline.status=OFFLINE_UNCHECKED;d->offline.version.major=d->offline.version.minor=d->offline.version.patch=0;d->settings_page=SETTINGS_UPDATES;d->notes_open=d->notes_storage=d->note.length=0;d->notes_status=NOTE_EMPTY;for(unsigned i=0;i<=NOTE_CAPACITY;i++)d->note.text[i]=0;unsigned char*hbytes=(unsigned char*)&d->hardware;for(unsigned i=0;i<sizeof d->hardware;i++)hbytes[i]=0;default_layout(d);}
+void desktop_init(struct desktop*d,int w,int h){fm_init(&d->files);d->appearance=vora_presets[0];d->appearance_draft=d->appearance;d->appearance_open=d->appearance_confirm=d->appearance_row=d->appearance_locks=0;d->appearance_revision=1;d->appearance_seed=0x564f5241u;moros_ui_init(&d->moros);d->moros_open=0;d->w=w;d->h=h;d->selected=0;d->step=1;d->mx=w/2;d->my=h/2;d->drag=-1;d->grab_x=d->grab_y=0;d->buttons=d->mouse_visible=d->settings_open=0;d->update_check_result=UPDATE_IDLE;d->update_check_pending=d->update_request_pending=d->update_request_result=0;for(unsigned i=0;i<32;i++)d->offline.manifest_digest[i]=0;d->offline.status=OFFLINE_UNCHECKED;d->offline.version.major=d->offline.version.minor=d->offline.version.patch=0;d->settings_page=SETTINGS_UPDATES;d->notes_open=d->notes_storage=d->note.length=0;d->notes_status=NOTE_EMPTY;for(unsigned i=0;i<=NOTE_CAPACITY;i++)d->note.text[i]=0;unsigned char*hbytes=(unsigned char*)&d->hardware;for(unsigned i=0;i<sizeof d->hardware;i++)hbytes[i]=0;default_layout(d);}
 int desktop_note_char(struct desktop*d,unsigned char c){
  if(!d->notes_open)return 0;
  if(c==8){if(!d->note.length)return 0;d->note.text[--d->note.length]=0;}
@@ -34,6 +34,15 @@ static void appearance_action(struct desktop*d,enum action a){
  d->appearance_revision++;
 }
 void desktop_action(struct desktop*d,enum action a){
+ if(d->files.open){
+  if(a==FILES){fm_toggle(&d->files);return;}
+  switch(a){case UP:fm_key(&d->files,FM_UP);break;case DOWN:fm_key(&d->files,FM_DOWN);break;
+   case APPEARANCE_APPLY:fm_key(&d->files,FM_ENTER);break;case CLOSE_SETTINGS:fm_key(&d->files,FM_BACK);break;
+   case MOROS_FAVORITE:fm_key(&d->files,FM_NEW);break;case MOROS_IMPORT:fm_key(&d->files,FM_FOLDER);break;
+   case MOROS_DETAILS:fm_key(&d->files,FM_NAME);break;case FILE_DELETE:fm_key(&d->files,FM_REMOVE);break;case SAVE:fm_key(&d->files,FM_SAVE);break;default:break;}
+  return;
+ }
+ if(a==FILES&&!d->appearance_open&&!d->moros_open&&!d->notes_open){d->settings_open=0;d->drag=-1;fm_toggle(&d->files);return;}
  if(d->appearance_open){appearance_action(d,a);return;}
  if(a==MOROS){if(d->moros_open&&!moros_ui_request_close(&d->moros))return;d->moros_open=!d->moros_open;d->notes_open=0;d->settings_open=0;d->drag=-1;return;}
  if(d->moros_open){
@@ -63,10 +72,11 @@ void desktop_action(struct desktop*d,enum action a){
   else if(a==DOWN&&d->settings_page==SETTINGS_DESKTOP)appearance_open(d);
   return;
  }
- int i=d->selected,x=d->icons[i].x,y=d->icons[i].y;switch(a){case LEFT:x-=d->step;break;case RIGHT:x+=d->step;break;case UP:y-=d->step;break;case DOWN:y+=d->step;break;case NEXT:d->selected=(i+1)%ICON_COUNT;return;case PREVIOUS:d->selected=(i+ICON_COUNT-1)%ICON_COUNT;return;case SAVE:case SETTINGS:case CLOSE_SETTINGS:case CHECK_UPDATES:case NOTES:case REQUEST_UPDATE:case CANCEL_UPDATE:case MOROS:case MOROS_FAVORITE:case MOROS_IMPORT:case MOROS_DETAILS:case APPEARANCE_APPLY:return;case STEP:d->step=d->step==1?16:1;return;case RESET:d->selected=0;d->step=1;d->drag=-1;default_layout(d);return;}desktop_place(d,i,x,y);}
+ int i=d->selected,x=d->icons[i].x,y=d->icons[i].y;switch(a){case LEFT:x-=d->step;break;case RIGHT:x+=d->step;break;case UP:y-=d->step;break;case DOWN:y+=d->step;break;case NEXT:d->selected=(i+1)%ICON_COUNT;return;case PREVIOUS:d->selected=(i+ICON_COUNT-1)%ICON_COUNT;return;case SAVE:case SETTINGS:case CLOSE_SETTINGS:case CHECK_UPDATES:case NOTES:case REQUEST_UPDATE:case CANCEL_UPDATE:case MOROS:case MOROS_FAVORITE:case MOROS_IMPORT:case MOROS_DETAILS:case APPEARANCE_APPLY:case FILES:case FILE_DELETE:return;case STEP:d->step=d->step==1?16:1;return;case RESET:d->selected=0;d->step=1;d->drag=-1;default_layout(d);return;}desktop_place(d,i,x,y);}
 
 static int hit(const struct desktop*d,int i){return d->mx>=d->icons[i].x&&d->mx<d->icons[i].x+desktop_icon_w(d)&&d->my>=d->icons[i].y&&d->my<d->icons[i].y+desktop_icon_h(d);}
 void desktop_mouse(struct desktop*d,int dx,int dy,unsigned buttons){d->mouse_visible=1;d->mx=clamp(d->mx+clamp(dx,-32768,32768),0,d->w-1);d->my=clamp(d->my+clamp(dy,-32768,32768),0,d->h-1);
+ if(d->files.open){if((buttons&1)&&!(d->buttons&1))fm_click(&d->files,d->w,d->h,d->mx,d->my);d->buttons=buttons;return;}
  if(d->appearance_open){
   if((buttons&1)&&!(d->buttons&1)){
    int x,y,w,h;desktop_appearance_bounds(d,&x,&y,&w,&h);int px=d->mx-x,py=d->my-y;
@@ -78,6 +88,7 @@ void desktop_mouse(struct desktop*d,int dx,int dy,unsigned buttons){d->mouse_vis
  if((buttons&1)&&!(d->buttons&1)&&d->my<TOP_H&&d->mx>=d->w-SETTINGS_BUTTON_W-NOTES_BUTTON_W-104&&d->mx<d->w-SETTINGS_BUTTON_W-NOTES_BUTTON_W){desktop_action(d,MOROS);d->buttons=buttons;return;}
 if((buttons&1)&&!(d->buttons&1)&&d->mx>=d->w-SETTINGS_BUTTON_W&&d->my<TOP_H){desktop_action(d,SETTINGS);d->buttons=buttons;return;}
  if((buttons&1)&&!(d->buttons&1)&&d->mx>=d->w-SETTINGS_BUTTON_W-NOTES_BUTTON_W&&d->mx<d->w-SETTINGS_BUTTON_W&&d->my<TOP_H){desktop_action(d,NOTES);d->buttons=buttons;return;}
+ if(!d->notes_open&&!d->settings_open&&(buttons&1)&&!(d->buttons&1)&&d->my>=56&&d->my<56+desktop_icon_h(d)&&d->mx>=d->w-36-2*desktop_icon_w(d)&&d->mx<d->w-36-desktop_icon_w(d)){desktop_action(d,FILES);d->buttons=buttons;return;}
  if(d->notes_open){d->drag=-1;d->buttons=buttons;return;}
  if(!d->settings_open&&(buttons&1)&&!(d->buttons&1)&&d->mx>=d->w-24-desktop_icon_w(d)&&d->mx<d->w-24&&d->my>=56&&d->my<56+desktop_icon_h(d)){desktop_action(d,MOROS);d->buttons=buttons;return;}
  if(d->settings_open){
