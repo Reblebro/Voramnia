@@ -15,3 +15,7 @@ No new hardware image or release is published by this component checkpoint.
 ## Native file storage requirement
 
 The Files manager and bounded native file-volume engine are required components. The first review implementation supports nested directories, create/read/write, rename and confirmed deletion, with explicit durable saves and dual recovery banks. Its isolated virtual storage is not a production physical filesystem. A hardware release must include verified persistent file storage on the supported target device. No existing partition may be automatically formatted. Current file-volume guest tests are pending.
+
+## Project Amalgamation
+
+The original native filesystem core combines bounded RAM caching, 64-bit extent allocation, allocation-group locality, and transactional metadata recovery. Its v1 core tests passed (3 MiB streamed file, cache, move, out-of-space rejection, torn commit recovery and data CRC detection); expanded sparse large-file validation is pending. See [AMALGAMATION.md](AMALGAMATION.md). The new on-disk format is experimental and is not yet connected to the Files application; no automatic formatting or migration. The existing native Files manager remains the required verified component. The separate native NVMe QEMU lab has passed cold-boot file persistence; physical SSD qualification remains outstanding.
