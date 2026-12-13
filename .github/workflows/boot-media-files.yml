@@ -1,0 +1,39 @@
+name: Boot media Files trial
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  storage-trial:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout exact SHA-256 commit
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin https://github.com/Reblebro/Voramnia.git
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "$SOURCE_COMMIT"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - run: sudo apt-get update && sudo apt-get install -y clang lld gcc make python3 qemu-system-x86 ovmf mtools
+      - name: Verify file engine and boot-media protocol
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_files.c src/files.c -o /tmp/test-files
+          /tmp/test-files
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_file_manager.c src/files.c src/file_manager.c -o /tmp/test-file-manager
+          /tmp/test-file-manager
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -fshort-wchar -Isrc tests/test_uefi_files.c src/uefi_files.c src/files.c -o /tmp/test-uefi-files
+          /tmp/test-uefi-files
+      - name: Build opt-in boot-media Files trial
+        run: make USB_TRIAL=1 FIRMWARE_DESKTOP=1 USB_FILES=1 all
+      - name: Prepare disposable disk image only
+        run: |
+          mkdir -p evidence
+          python3 tools/provision_file_volume.py evidence/VORA-DAT.BIN
+          cp build/voramnia.img evidence/voramnia-files.img
+          mcopy -i evidence/voramnia-files.img@@1048576 evidence/VORA-DAT.BIN ::VORA-DAT.BIN
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: boot-media-files-trial
+          path: evidence/

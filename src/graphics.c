@@ -555,6 +555,43 @@ static void wifi_window(const struct desktop*d){
 }
 
 #endif
+#ifdef VORA_USB_FILES
+static void fm_label(int x,int y,const char*s,unsigned max,uint32_t color){
+ char b[80];unsigned i=0;if(max>79)max=79;for(;i<max&&s[i];i++){unsigned char c=(unsigned char)s[i];b[i]=(char)(c>='a'&&c<='z'?c-32:c);}b[i]=0;text(x,y,b,1,color);
+}
+static void files_draw(const struct desktop*d){
+ const file_manager*f=&d->files;const struct {uint32_t bar,panel,edge,ink,accent,dim;} colors={0x101525,0x151b2e,0x394059,0xe5e8f6,0x80d9e9,0xbfc4d9},*p=&colors;int x,y,w,h;fm_bounds(d->w,d->h,&x,&y,&w,&h);
+ rect(x,y,w,h,p->bar);rect(x,y,w,2,p->accent);text(x+14,y+10,"VORAMNIA FILES",2,p->ink);
+ rect(x+w-32,y,32,32,p->edge);text(x+w-21,y+10,"X",2,p->ink);
+ if(!f->store||!f->store->mounted)text(x+16,y+48,"NO MOUNTED FILE VOLUME / STORAGE UNAVAILABLE",1,p->ink);
+ else {text(x+16,y+43,"LOCATION:",1,p->dim);fm_label(x+82,y+43,f->parent?f->store->e[f->parent-1].name:"ROOT",48,p->ink);
+  text(x+w-202,y+43,f->store->dirty?"UNSAVED / F2 SAVE":"BOOT MEDIA VOLUME READY",1,p->ink);}
+ if(f->mode==FM_LIST){
+  rect(x+12,y+62,w-24,18,p->panel);text(x+22,y+68,"NAME",1,p->dim);text(x+w-140,y+68,"SIZE / TYPE",1,p->dim);
+  unsigned rows=(unsigned)(h-147)/24,first=rows?f->selected/rows*rows:0;
+  for(unsigned i=0;i<rows;i++){unsigned id=vf_child(f->store,f->parent,first+i);if(!id)break;const vf_entry*e=&f->store->e[id-1];int yy=y+82+(int)i*24;
+   if(first+i==f->selected)rect(x+12,yy,w-24,22,p->edge);
+   rect(x+20,yy+5,12,12,e->kind==VF_DIRECTORY?p->accent:p->dim);
+   fm_label(x+44,yy+8,e->name,48,p->ink);if(e->kind==VF_DIRECTORY)text(x+w-140,yy+8,"FOLDER",1,p->ink);else number(x+w-140,yy+4,e->length,p->ink);
+  }
+ }else if(f->mode==FM_EDIT){
+  text(x+16,y+65,"TEXT EDITOR / F2 SAVE",1,p->accent);rect(x+12,y+82,w-24,h-150,p->panel);
+  unsigned cols=(unsigned)(w-48)/6,rows=(unsigned)(h-166)/14,start=0,line=0,col=0;
+  for(unsigned i=0;i<f->length;i++){if(f->input[i]=='\n'||++col>=cols){line++;col=0;if(line>=rows){while(start<i&&f->input[start]!='\n'&&start%cols!=cols-1)start++;if(start<i)start++;}}}
+  col=line=0;for(unsigned i=start;i<f->length&&line<rows;i++){unsigned char ch=(unsigned char)f->input[i];if(ch=='\n'){line++;col=0;continue;}char a[2]={(char)ch,0};fm_label(x+24+(int)col*6,y+94+(int)line*14,a,1,p->ink);if(++col>=cols){line++;col=0;}}
+ }else{
+  const char*msg=f->mode==FM_NEW_FILE?"NEW TEXT FILE":f->mode==FM_NEW_DIR?"NEW FOLDER":f->mode==FM_RENAME?"RENAME ENTRY":f->mode==FM_DELETE?"DELETE SELECTED ENTRY?":"DISCARD UNSAVED TEXT EDIT?";
+  text(x+16,y+90,msg,2,p->ink);
+  if(f->mode==FM_NEW_FILE||f->mode==FM_NEW_DIR||f->mode==FM_RENAME){rect(x+16,y+120,w-32,30,p->panel);fm_label(x+24,y+132,f->input,47,p->ink);}
+  if(f->mode==FM_DELETE)text(x+16,y+130,"NONEMPTY FOLDERS CANNOT BE DELETED",1,p->dim);
+ }
+ const char*status=f->status==1?"SAVED TO FILE VOLUME":f->status==2?"INVALID NAME / FULL VOLUME / NONEMPTY FOLDER":f->status==3?"STORAGE UNAVAILABLE OR SAVE FAILED":f->status==4?"BINARY FILE / TEXT EDITOR UNAVAILABLE":f->mode==FM_EDIT&&f->changed?"UNSAVED TEXT EDIT":"";
+ text(x+12,y+h-57,status,1,p->ink);
+ int by=y+h-40;
+ if(f->mode==FM_LIST){const char*buttons[]={"NEW F9","FOLDER F10","RENAME F11","DELETE","SAVE F2","BACK"};int bw=(w-24)/6;for(int i=0;i<6;i++){rect(x+12+i*bw,by,bw-4,30,p->edge);text(x+18+i*bw,by+11,buttons[i],1,p->ink);}}
+ else{rect(x+12,by,100,30,p->edge);text(x+22,by+11,f->mode==FM_EDIT?"SAVE F2":"CONFIRM",1,p->ink);rect(x+122,by,100,30,p->panel);text(x+132,by+11,"BACK / ESC",1,p->ink);}
+}
+#endif
 static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(0,0,w,TOP_H,0x101525);rect(0,TOP_H-1,w,1,0x454065);
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
  if(firmware_status&FW_DESKTOP){
@@ -587,8 +624,14 @@ static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(
 #endif
  report_draw(d);
 #endif
+#ifdef VORA_USB_FILES
+ if(firmware_status&FW_DESKTOP){int fx=w-136,fy=56;rect(fx,fy,112,82,0x151b2e);rect(fx+24,fy+10,64,12,0x80d9e9);rect(fx+24,fy+20,64,44,0x394059);text(fx+24,fy+68,"FILES",2,0xe5e8f6);}
+#endif
  if(d->settings_open)settings_draw(d);
  if(d->notes_open)notes_draw(d);
+#ifdef VORA_USB_FILES
+ if(d->files.open)files_draw(d);
+#endif
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
  if(firmware_status&FW_NET_OPEN)wifi_window(d);
 #endif
@@ -636,6 +679,9 @@ void draw_firmware_status(const struct boot_info*b,const struct desktop*d,unsign
 #endif
 void draw_desktop(const struct boot_info*b,const struct desktop*d){fb=b;writes=0;region(d,0,0,d->w,d->h);}
 void redraw_desktop(const struct boot_info*b,const struct desktop*old,const struct desktop*d){if(old->w!=d->w||old->h!=d->h){draw_desktop(b,d);return;}fb=b;writes=0;
+#ifdef VORA_USB_FILES
+ if(old->files.open!=d->files.open||(d->files.open&&old->files.revision!=d->files.revision)){int x,y,w,h;fm_bounds(d->w,d->h,&x,&y,&w,&h);region(d,x,y,w,h);}
+#endif
 #ifdef VORAMNIA_USB_TRIAL
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
  if(!(firmware_status&FW_DESKTOP))

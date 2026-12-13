@@ -45,6 +45,9 @@ ifneq ($(RELAY_LAB),)
 $(error Do not combine the physical input trial and relay lab)
 endif
 CFLAGS += -DVORAMNIA_FIRMWARE_DESKTOP
+ifeq ($(USB_FILES),1)
+CFLAGS += -DVORA_USB_FILES
+endif
 endif
 ifeq ($(NATIVE_8265_LAB),1)
 ifneq ($(USB_TRIAL):$(FIRMWARE_DESKTOP):$(RELAY_LAB),1::)
@@ -119,7 +122,7 @@ endif
 .PHONY: FORCE
 build/.mode: FORCE
 	mkdir -p build
-	@printf "%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" "$(RELAY_LAB)" "$(SIGNED_RELAY_LAB)" "$(LAB_CANDIDATE)" "$(LAB_KEY_H)" "$(FIRMWARE_DESKTOP)" "$(NATIVE_8265_LAB)" "$(NATIVE_8265_TRIAL)" "$(DMA_8265_PREFLIGHT)" "$(INIT_8265_TRIAL)" "$(NATIVE_8265_COMMAND_LAB)" "$(NATIVE_8265_CAL_LAB)" "$(NATIVE_8265_RUNTIME_LAB)" "$(NATIVE_8265_SURVEY_LAB)" "$(NATIVE_8265_ROUTE_DETAIL_LAB)" "$(NATIVE_8265_FIXED_SLOT_LAB)" "$(NATIVE_8265_BRIDGE_IRQ_LAB)" > build/.mode.new
+	@printf "%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" "$(RELAY_LAB)" "$(SIGNED_RELAY_LAB)" "$(LAB_CANDIDATE)" "$(LAB_KEY_H)" "$(FIRMWARE_DESKTOP)" "$(NATIVE_8265_LAB)" "$(NATIVE_8265_TRIAL)" "$(DMA_8265_PREFLIGHT)" "$(INIT_8265_TRIAL)" "$(NATIVE_8265_COMMAND_LAB)" "$(NATIVE_8265_CAL_LAB)" "$(NATIVE_8265_RUNTIME_LAB)" "$(NATIVE_8265_SURVEY_LAB)" "$(NATIVE_8265_ROUTE_DETAIL_LAB)" "$(NATIVE_8265_FIXED_SLOT_LAB)" "$(NATIVE_8265_BRIDGE_IRQ_LAB):$(USB_FILES)" > build/.mode.new
 	@cmp -s build/.mode.new $@ || cp build/.mode.new $@
 	@rm -f build/.mode.new
 SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
@@ -140,6 +143,9 @@ build/uefi_relay_lab.obj: $(LAB_KEY_H)
 endif
 ifeq ($(FIRMWARE_DESKTOP),1)
 SOURCES += uefi_desktop uefi_usb_mouse iwl8265_probe
+ifeq ($(USB_FILES),1)
+SOURCES += files file_manager uefi_files
+endif
 endif
 ifeq ($(NATIVE_8265_LAB),1)
 SOURCES += uefi_iwl8265_native iwl8265_native

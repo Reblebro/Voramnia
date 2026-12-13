@@ -1,4 +1,7 @@
 #include "uefi_desktop.h"
+#ifdef VORA_USB_FILES
+#include "uefi_files.h"
+#endif
 enum { SCAN_UP=1, SCAN_DOWN=2, SCAN_RIGHT=3, SCAN_LEFT=4, SCAN_HOME=5,
        SCAN_F3=13, SCAN_F4=14, SCAN_F5=15, SCAN_F8=18, SCAN_ESCAPE=23 };
 
@@ -23,6 +26,24 @@ unsigned efi_absolute_sample(struct efi_absolute_track*t,int x,int y,unsigned co
  return EFI_ABS_MOVE|EFI_ABS_PRESS;
 }
 enum efi_desktop_key efi_desktop_apply_key(struct desktop*d,uint16_t scan,uint16_t ch){
+ 
+#ifdef VORA_USB_FILES
+ if(scan==22){if(!d->notes_open&&!d->settings_open)fm_toggle(&d->files);return EFI_DESK_APPLIED;}
+ if(d->files.open){
+  switch(scan){
+  case SCAN_UP:fm_key(&d->files,FM_UP);break;
+  case SCAN_DOWN:fm_key(&d->files,FM_DOWN);break;
+  case SCAN_ESCAPE:fm_key(&d->files,FM_BACK);break;
+  case 8:fm_key(&d->files,FM_REMOVE);break;
+  case 12:fm_key(&d->files,FM_SAVE);break;
+  case 19:fm_key(&d->files,FM_NEW);break;
+  case 20:fm_key(&d->files,FM_FOLDER);break;
+  case 21:fm_key(&d->files,FM_NAME);break;
+  case 0:if(ch=='\r')ch='\n';if(ch<=127)fm_char(&d->files,(unsigned char)ch);break;
+  default:return EFI_DESK_IGNORED;
+  }return EFI_DESK_APPLIED;
+ }
+#endif
  if(scan==SCAN_F8)return EFI_DESK_NATIVE;
  if(d->notes_open&&!scan){
   if(ch=='\r')ch='\n';
@@ -99,6 +120,9 @@ static struct guid wifi1={0x0da55bc9,0x45f8,0x4bb4,{0x87,0x19,0x52,0x24,0xf1,0x8
 static struct guid wifi2={0x1b0fb9bf,0x699d,0x4fdd,{0xa7,0xc3,0x25,0x46,0x68,0x1b,0xf6,0x3b}};
 /* Static snapshots avoid an oversized EFI stack and compiler-emitted libc calls. */
 static struct desktop view,previous;
+#ifdef VORA_USB_FILES
+static vf_store user_volume,user_scratch;
+#endif
 static void snapshot(void){
  unsigned char*d=(unsigned char*)&previous;const unsigned char*s=(const unsigned char*)&view;
  for(size_t i=0;i<sizeof view;i++)d[i]=s[i];
@@ -264,6 +288,11 @@ void efi_input_desktop(handle image,struct system_table*s,const struct boot_info
   graphics_firmware_buffer(scratch,b->width);
  else scratch=0;
  desktop_init(&view,b->width,b->height);
+#ifdef VORA_USB_FILES
+ efi_files file_handle;vf_io file_io;
+ int file_open=efi_files_open(&file_handle,image,s,&file_io);
+ if(file_open&&vf_mount(&user_volume,&user_scratch,&file_io)==1){fm_bind(&view.files,&user_volume);}
+#endif
  draw_firmware_status(b,&view,flags);
  draw_desktop(b,&view);
  struct pointer_entry*absolute_drag=0;
@@ -273,7 +302,11 @@ void efi_input_desktop(handle image,struct system_table*s,const struct boot_info
   if(in&&in->read){
    struct key key={0};
    if(in->read(in,&key)==0){
-    if(key.scan==SCAN_F4){
+    if(key.scan==SCAN_F4
+#ifdef VORA_USB_FILES
+       &&!view.files.open
+#endif
+       ){
      flags=(flags&~(FW_NATIVE_PROMPT|FW_NET_REPORT))^FW_NET_OPEN;
      flags|=FW_KEY;
      view.drag=-1;
@@ -310,10 +343,16 @@ void efi_input_desktop(handle image,struct system_table*s,const struct boot_info
   }
   relative_buttons=buttons;
   if(relative_recent)relative_recent--;
+#ifdef VORA_USB_FILES
+  if(view.files.save_pending){view.files.save_pending=0;view.files.status=file_open&&view.files.store&&vf_save(&user_volume,&user_scratch,&file_io)?1u:3u;view.files.revision++;}
+#endif
   redraw_desktop(b,&previous,&view);
   draw_firmware_status(b,&view,flags);
   if(delay(5000)!=0)break;
  }
+#ifdef VORA_USB_FILES
+ if(file_open)efi_files_close(&file_handle);
+#endif
  efi_usb_mouse_close(&direct);
  graphics_firmware_buffer(0,0);
  if(scratch)((free_pool_fn)s->boot->fn[6])(scratch);

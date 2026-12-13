@@ -1,0 +1,5 @@
+# Boot-media Files trial
+
+Based on the latest connected ThinkPad USB branch (0df82f312291b207aedc017c3a8fc081f3c1a988544d4909156c7d5eb0738411), preserving Wi-Fi and recovery sources. Opt-in build: USB_TRIAL=1 FIRMWARE_DESKTOP=1 USB_FILES=1. The existing firmware desktop opens Files with F12 or its tile. Storage is a pre-provisioned exact-size VORA-DAT.BIN on the loaded EFI application's own volume, opened read/write without create. Explicit F2 saves only. No enumeration of unrelated disks, partition formatting, raw writes, automatic mount of internal SSDs, or Linux runtime. The older default builds remain no-write. A prepared volume is required; missing, malformed, wrong-size or read-only media must not be formatted or replaced.
+
+This is firmware-assisted USB storage before ExitBootServices, not a native NVMe driver or a completed hardware release. The native kernel review has already passed cold-boot virtio persistence. Current ThinkPad lab and true native SSD acceptance remain outstanding. The first volume has 16 entries and 4 KiB per file; development limits. No real hardware test claimed.
