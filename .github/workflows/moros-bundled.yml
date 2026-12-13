@@ -48,6 +48,10 @@ jobs:
         run: |
           make VM_STORAGE=1 MOROS_VM_PREFS=1 VORA_VM_FILES=1 all
           python3 tools/boot_files.py native-evidence/files
+      - name: Verify native NVMe file volume after ExitBootServices
+        run: |
+          make VM_STORAGE=0 VORA_NVME_FILES=1 all
+          python3 tools/boot_nvme_files.py native-evidence/nvme-files
       - uses: actions/upload-artifact@v4
         if: always()
         with:

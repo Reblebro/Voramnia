@@ -7,6 +7,9 @@
 #include "vm.h"
 #include "timer.h"
 #include "virtio_state.h"
+#ifdef VORA_NVME_FILES
+#include "nvme_files.h"
+#endif
 static void serial_init(void){outb(0x3f9,0);outb(0x3fb,0x80);outb(0x3f8,1);outb(0x3fb,3);outb(0x3fa,0xc7);outb(0x3fc,0x0b);}
 static void log(const char*s){for(;*s;s++){unsigned n=10000;while(n--&&!(inb(0x3fd)&0x20)){}if(inb(0x3fd)&0x20)outb(0x3f8,*s);}}
 static void hex(uint64_t x){char s[19]="0x0000000000000000";for(int i=17;i>=2;i--){s[i]="0123456789abcdef"[x&15];x>>=4;}log(s);}
@@ -14,8 +17,10 @@ static void value(const char*s,uint64_t x){log(s);hex(x);log("\r\n");}
 void fatal_exception(uint64_t vector,uint64_t error,uint64_t rip){log("VORAMNIA: FATAL EXCEPTION\r\n");value("VECTOR ",vector);value("ERROR ",error);value("RIP ",rip);if(vector==14){uint64_t cr2;__asm__ volatile("mov %%cr2,%0":"=r"(cr2));value("CR2 ",cr2);}for(;;)__asm__ volatile("cli; hlt");}
 static uint32_t pci_port(void*ctx,uint8_t b,uint8_t s,uint8_t f,uint8_t reg){(void)ctx;outl(0xcf8,0x80000000u|((uint32_t)b<<16)|((uint32_t)s<<11)|((uint32_t)f<<8)|(reg&0xfc));return inl(0xcfc);}
 static struct desktop d,old;
-#ifdef VORA_VM_FILES
+#if defined(VORA_VM_FILES)||defined(VORA_NVME_FILES)
 static vf_store file_volume,file_scratch;
+#endif
+#ifdef VORA_VM_FILES
 static int file_read(void*c,unsigned n,void*p){struct state_io*io=c;return n<VF_VOLUME_BLOCKS&&io->read(io->ctx,STATE_DISK_SECTORS+n,p);}
 static int file_write(void*c,unsigned n,const void*p){struct state_io*io=c;return n>0&&n<VF_VOLUME_BLOCKS&&io->write(io->ctx,STATE_DISK_SECTORS+n,p);}
 static int file_flush(void*c){struct state_io*io=c;return io->flush(io->ctx);}
@@ -97,6 +102,9 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
 #ifdef VORA_VM_FILES
  vf_io file_io={&storage,file_read,file_write,file_flush};
  if(disk&&vf_mount(&file_volume,&file_scratch,&file_io)==1){fm_bind(&d.files,&file_volume);log("VORAMNIA: FILE VOLUME READY\r\n");}
+#elif defined(VORA_NVME_FILES)
+ vf_io file_io;
+ if(own_paging&&nvme_files_init(&pci,pci_port,0,&vm,&file_io)&&vf_mount(&file_volume,&file_scratch,&file_io)==1){fm_bind(&d.files,&file_volume);log("VORAMNIA: NATIVE NVME FILE VOLUME READY\r\nVORAMNIA: FILE VOLUME READY\r\n");}
 #endif
  d.hardware.valid=1;d.hardware.ram_mib=valid_memory?(unsigned)(mem.free_pages/256>UINT32_MAX?UINT32_MAX:mem.free_pages/256):0;
  d.hardware.paging=own_paging;d.hardware.acpi=b->acpi.rsdp_valid;d.hardware.ps2_advertised=b->acpi.has_8042;d.hardware.mouse_ready=mouse_ok;d.hardware.layout_storage=disk;
@@ -124,7 +132,7 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  else if(a==SAVE&&d.notes_open){uint64_t g;if(d.notes_storage&&state_note_save(&storage,&d.note,&g)==1){d.notes_status=NOTE_SAVED;value("VORAMNIA: NOTE SAVED GENERATION ",g);value("VORAMNIA: NOTE SAVED LENGTH ",d.note.length);}else d.notes_status=d.notes_storage?NOTE_SAVE_FAILED:NOTE_VOLATILE;}
  else if(a==SAVE){uint64_t g;if(disk&&state_save(&storage,&d,&g)==1){value("VORAMNIA: SAVED GENERATION ",g);value("VORAMNIA: SAVED X ",d.preferred[0].x);value("VORAMNIA: SAVED Y ",d.preferred[0].y);}else log("VORAMNIA: SAVE FAILED\r\n");continue;}else desktop_action(&d,a);}
  if(d.files.save_pending){d.files.save_pending=0;
-#ifdef VORA_VM_FILES
+#if defined(VORA_VM_FILES)||defined(VORA_NVME_FILES)
   d.files.status=d.files.store&&vf_save(&file_volume,&file_scratch,&file_io)?1u:3u;
 #else
   d.files.status=3;

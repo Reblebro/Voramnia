@@ -11,14 +11,23 @@ ifeq ($(MOROS_VM_PREFS),1)
 CFLAGS += -DMOROS_VM_PREFS
 endif
 endif
+ifeq ($(VORA_NVME_FILES),1)
+ifneq ($(VM_STORAGE),0)
+$(error VORA_NVME_FILES requires VM_STORAGE=0)
+endif
+CFLAGS += -DVORA_NVME_FILES
+endif
 # Rebuild when storage mode changes, even without make clean.
 .PHONY: FORCE
 build/.mode: FORCE
 	mkdir -p build
-	@printf "%s\n" "$(VM_STORAGE):$(MOROS_VM_PREFS):$(VORA_VM_FILES)" > build/.mode.new
+	@printf "%s\n" "$(VM_STORAGE):$(MOROS_VM_PREFS):$(VORA_VM_FILES):$(VORA_NVME_FILES)" > build/.mode.new
 	@cmp -s build/.mode.new $@ || cp build/.mode.new $@
 	@rm -f build/.mode.new
 SOURCES := files file_manager appearance moros_native moros_catalog moros_prefs moros_library_store moros_art moros_ui boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
+ifeq ($(VORA_NVME_FILES),1)
+SOURCES += nvme_files
+endif
 OBJECTS := $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
 all: build/voramnia.img
