@@ -108,6 +108,7 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  else if(a==SAVE&&disk&&!d.moros.modal&&d.moros.library_storage&&(d.moros.view==MV_HOME||d.moros.view==MV_LIBRARY||d.moros.view==MV_EMULATION)){uint64_t g=d.moros.library_generation;int r=moros_library_save(&library_io,&moros_library,&moros_scratch,library_workspace,sizeof library_workspace,&g);moros_ui_library_state(&d.moros,1,r==1?MPS_SAVED:MPS_ERROR,g);}
 #endif
  else desktop_action(&d,a);}
+ else if(d.appearance_open){desktop_action(&d,a);}
  else if(ch){if(!desktop_note_char(&d,ch))continue;}
  else if(a==SAVE&&d.notes_open){uint64_t g;if(d.notes_storage&&state_note_save(&storage,&d.note,&g)==1){d.notes_status=NOTE_SAVED;value("VORAMNIA: NOTE SAVED GENERATION ",g);value("VORAMNIA: NOTE SAVED LENGTH ",d.note.length);}else d.notes_status=d.notes_storage?NOTE_SAVE_FAILED:NOTE_VOLATILE;}
  else if(a==SAVE){uint64_t g;if(disk&&state_save(&storage,&d,&g)==1){value("VORAMNIA: SAVED GENERATION ",g);value("VORAMNIA: SAVED X ",d.preferred[0].x);value("VORAMNIA: SAVED Y ",d.preferred[0].y);}else log("VORAMNIA: SAVE FAILED\r\n");continue;}else desktop_action(&d,a);}

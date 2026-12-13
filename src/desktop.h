@@ -4,6 +4,7 @@
 #include "update_policy.h"
 #include "offline_update.h"
  #include "moros_ui.h"
+#include "appearance.h"
 #define NOTE_CAPACITY 240
 #define NOTES_W 480
 #define NOTES_H 300
@@ -33,8 +34,11 @@ struct hardware_report {
  unsigned paging,acpi,ps2_advertised,mouse_ready,layout_storage;
 };
 struct icon { int x,y; };
-struct desktop { unsigned moros_open; moros_ui moros; int w,h,selected,step; struct icon icons[ICON_COUNT],preferred[ICON_COUNT]; int mx,my,drag,grab_x,grab_y; unsigned buttons,mouse_visible,settings_open,settings_page; enum update_decision update_check_result; unsigned update_check_pending,update_request_pending,update_request_result; struct offline_report offline; unsigned notes_open,notes_storage; enum note_status notes_status; struct note note; struct hardware_report hardware; };
-enum action { LEFT, RIGHT, UP, DOWN, NEXT, PREVIOUS, STEP, RESET, SAVE, SETTINGS, CLOSE_SETTINGS, CHECK_UPDATES, NOTES, REQUEST_UPDATE, CANCEL_UPDATE, MOROS, MOROS_FAVORITE, MOROS_IMPORT, MOROS_DETAILS };
+struct desktop { vora_appearance appearance,appearance_draft; unsigned appearance_open,appearance_confirm,appearance_row,appearance_locks,appearance_revision; uint32_t appearance_seed; unsigned moros_open; moros_ui moros; int w,h,selected,step; struct icon icons[ICON_COUNT],preferred[ICON_COUNT]; int mx,my,drag,grab_x,grab_y; unsigned buttons,mouse_visible,settings_open,settings_page; enum update_decision update_check_result; unsigned update_check_pending,update_request_pending,update_request_result; struct offline_report offline; unsigned notes_open,notes_storage; enum note_status notes_status; struct note note; struct hardware_report hardware; };
+enum action { LEFT, RIGHT, UP, DOWN, NEXT, PREVIOUS, STEP, RESET, SAVE, SETTINGS, CLOSE_SETTINGS, CHECK_UPDATES, NOTES, REQUEST_UPDATE, CANCEL_UPDATE, MOROS, MOROS_FAVORITE, MOROS_IMPORT, MOROS_DETAILS, APPEARANCE_APPLY };
+int desktop_icon_w(const struct desktop*);
+int desktop_icon_h(const struct desktop*);
+void desktop_appearance_bounds(const struct desktop*,int*,int*,int*,int*);
 void desktop_init(struct desktop*,int,int);
 void desktop_action(struct desktop*,enum action);
 void desktop_place(struct desktop*,int,int,int);

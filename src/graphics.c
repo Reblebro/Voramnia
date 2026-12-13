@@ -53,16 +53,35 @@ static void owner_icon_draw(int x,int y,int size,const uint32_t*data,uint32_t bg
   moros_row(x,y+j,row,size);
  }
 }
+static vora_appearance desktop_visual(const struct desktop*d){return d->appearance_open?d->appearance_draft:d->appearance;}
+static const vora_palette*desktop_palette(const struct desktop*d){return &vora_palettes[desktop_visual(d).palette];}
 static const char*names[ICON_COUNT]={"NAROTH","AETHER","NEXIO","PARALLAX","SCALE"};
 static const uint32_t colors[ICON_COUNT]={0xa78bfa,0x57c5e8,0x70e0b1,0xf1ad69,0xded8f5};
-static void icon_draw(const struct desktop*d,int i){int x=d->icons[i].x,y=d->icons[i].y,sel=i==d->selected;uint32_t c=colors[i];rect(x,y,ICON_W,ICON_H,sel?0x272345:0x151b2e);rect(x,y,ICON_W,2,sel?c:0x394059);
- if(i==0||i==1){owner_icon_draw(x+24,y+2,64,i==0?owner_naroth:owner_aether,sel?0x272345:0x151b2e);text(x+8,y+68,names[i],2,0xe5e8f6);return;}
- rect(x+35,y+10,42,42,0x0e1323);rect(x+39,y+14,34,34,c);rect(x+44,y+19,24,24,0x151b2e);
- rect(x+43,y+18,26,26,0x151b2e);char letter[2]={names[i][0],0};text(x+50,y+23,letter,2,c);text(x+8,y+62,names[i],2,0xe5e8f6);}
+static void icon_draw(const struct desktop*d,int i){
+ int x=d->icons[i].x,y=d->icons[i].y,sel=i==d->selected;
+ int w=desktop_icon_w(d),h=desktop_icon_h(d);vora_appearance a=desktop_visual(d);const vora_palette*p=desktop_palette(d);
+ uint32_t bg=sel?p->edge:p->panel,c=colors[i];
+ if(!a.tile||sel){rect(x,y,w,h,bg);rect(x,y,w,2,sel?p->accent:p->edge);}else bg=p->bg;
+ int size=(int)a.icon_size,ix=x+(w-size)/2;
+ if(i==0||i==1)owner_icon_draw(ix,y+2,size,i==0?owner_naroth:owner_aether,bg);
+ else {rect(ix,y+2,size,size,p->panel);rect(ix+4,y+6,size-8,size-8,c);rect(ix+8,y+10,size-16,size-16,bg);char letter[2]={names[i][0],0};text(ix+size/2-5,y+size/2-5,letter,2,c);}
+ if(a.labels)text(x+8,y+size+4,names[i],a.text_scale,p->ink);
+}
+static void moros_tile_draw(const struct desktop*d){
+ vora_appearance a=desktop_visual(d);const vora_palette*p=desktop_palette(d);
+ int w=desktop_icon_w(d),h=desktop_icon_h(d),x=d->w-24-w,y=56,size=(int)a.icon_size;
+ if(!a.tile)rect(x,y,w,h,p->panel);
+ owner_icon_draw(x+(w-size)/2,y+2,size,owner_moros,a.tile?p->bg:p->panel);
+ if(a.labels)text(x+8,y+size+4,"MOROS",a.text_scale,p->ink);
+}
 /* Deterministic, clipped procedural wallpaper; no assets or animation required. */
 static uint32_t star_hash(uint32_t n){n^=n>>16;n*=0x7feb352du;n^=n>>15;n*=0x846ca68bu;return n^(n>>16);}
-static void wallpaper(int w,int h){
- for(int y=cy0;y<cy1;y++){unsigned t=(unsigned)y*12/(unsigned)h;rect(0,y,w,1,((3+t/3)<<16)|((5+t/3)<<8)|(12+t));}
+static void wallpaper(const struct desktop*d){
+ int w=d->w,h=d->h;vora_appearance a=desktop_visual(d);const vora_palette*p=desktop_palette(d);
+ if(a.wallpaper==1){rect(0,0,w,h,p->bg);return;}
+ for(int y=cy0;y<cy1;y++){unsigned t=(unsigned)y*(a.wallpaper==3?190u:48u)/(unsigned)h;rect(0,y,w,1,interp_icon(p->bg,p->panel,t));}
+ if(a.wallpaper==2){for(int x=0;x<w;x+=48)rect(x,0,1,h,p->edge);for(int y=0;y<h;y+=48)rect(0,y,w,1,p->edge);return;}
+ if(a.wallpaper==3)return;
  for(unsigned i=0;i<840;i++){
   uint32_t a=star_hash(i+31),b=star_hash(i+1901);
   int x=(int)(a%(unsigned)w),y=(int)(b%(unsigned)h);
@@ -71,8 +90,9 @@ static void wallpaper(int w,int h){
  }
 }
 static void settings_draw(const struct desktop*d){
+ const vora_palette*p=desktop_palette(d);
  int x=(d->w-SETTINGS_W)/2,y=(d->h-SETTINGS_H)/2;
- rect(x,y,SETTINGS_W,SETTINGS_H,0x111827);rect(x,y,SETTINGS_W,1,0x52658b);
+ rect(x,y,SETTINGS_W,SETTINGS_H,p->bar);rect(x,y,SETTINGS_W,1,p->edge);
  rect(x,y,SETTINGS_W,32,0x1b2438);text(x+12,y+9,"SETTINGS",2,0xe5e8f6);
  rect(x+SETTINGS_W-32,y,32,32,0x303b58);text(x+SETTINGS_W-21,y+9,"X",2,0xffffff);
  const char* tabs[SETTINGS_PAGE_COUNT]={"UPDATES","DESKTOP","APPLICATIONS","HARDWARE"};
@@ -88,7 +108,7 @@ static void settings_draw(const struct desktop*d){
   text(x+28,y+SETTINGS_STEP_Y+7,d->step==1?"MOVE STEP: 1 PIXEL":"MOVE STEP: 16 PIXELS",2,0xe5e8f6);
   text(x+20,y+180,"SPACE OR CLICK TO CHANGE KEYBOARD MOVE STEP",1,0xbfc4d9);
   text(x+20,y+198,"F2 SAVES LAYOUT AND STEP IF STORAGE IS READY",1,0xbfc4d9);
-  text(x+20,y+216,"WALLPAPER: OMNIVARETH DEEP SPACE",1,0xbfc4d9);
+  rect(x+20,y+214,280,34,p->edge);text(x+32,y+224,"APPEARANCE STUDIO / DOWN",2,p->ink);
  }else if(d->settings_page==SETTINGS_APPS){
   text(x+20,y+80,"APPLICATION COMPATIBILITY",2,0xe5e8f6);
   text(x+20,y+116,"LINUX ELF64: STATIC LOAD PLAN PREFLIGHT",1,0xbfc4d9);
@@ -158,6 +178,31 @@ static void settings_draw(const struct desktop*d){
  }
  text(x+20,y+260,"TAB SWITCH PAGE / ESC CLOSE",1,0xbfc4d9);
 }
+static void appearance_draw(const struct desktop*d){
+ int x,y,w,h;desktop_appearance_bounds(d,&x,&y,&w,&h);
+ const vora_palette*p=desktop_palette(d);vora_appearance a=d->appearance_draft;
+ rect(x,y,w,h,p->bar);rect(x,y,w,2,p->accent);
+ text(x+14,y+12,d->appearance_confirm?"UNSAVED APPEARANCE":"VORAMNIA APPEARANCE STUDIO",2,p->ink);
+ if(d->appearance_confirm){text(x+14,y+60,"APPLY YOUR CHANGES OR DISCARD THEM",2,p->ink);}
+ else{
+  const char*rows[]={"ENTIRE DESKTOP","PALETTE","WALLPAPER","ICON SIZE (PX)","ICON TILES","ICON LABELS","LABEL TYPE"};
+  const char*walls[]={"DEEP SPACE","SOLID","BLUEPRINT GRID","GRADIENT"};
+  for(unsigned i=0;i<7;i++){
+   int yy=y+48+(int)i*36;rect(x+12,yy,w-24,32,i==d->appearance_row?p->edge:p->panel);
+   text(x+22,yy+9,rows[i],2,p->ink);
+   const char*v=i==0?(vora_appearance_match(a)<8?vora_preset_names[vora_appearance_match(a)]:"CUSTOM"):i==1?vora_preset_names[a.palette]:i==2?walls[a.wallpaper]:i==4?(a.tile?"BARE":"FRAMED"):i==5?(a.labels?"ON":"OFF"):i==6?(a.text_scale==2?"LARGE":"SMALL"):"";
+   if(i==3)number(x+w/2,yy+9,a.icon_size,p->ink);else text(x+w/2,yy+9,v,1,p->ink);
+   if(i)text(x+w-85,yy+12,d->appearance_locks&(1u<<i)?"LOCKED":"UNLOCKED",1,p->ink);
+  }
+ }
+ const char*second=d->appearance_confirm?"DISCARD":"MIX";
+ const char*third=d->appearance_confirm?"EDIT":"CLOSE";
+ int by=y+h-40;
+ rect(x+12,by,100,30,p->edge);text(x+24,by+9,"APPLY",2,p->ink);
+ rect(x+122,by,100,30,p->panel);text(x+132,by+11,second,1,p->ink);
+ rect(x+w-112,by,100,30,p->panel);text(x+w-100,by+9,third,2,p->ink);
+ if(!d->appearance_confirm)text(x+238,by+12,"ARROWS / SPACE LOCK / F10 MIX",1,p->dim);
+}
 static void notes_draw(const struct desktop*d){
  int x=(d->w-NOTES_W)/2,y=(d->h-NOTES_H)/2;
  rect(x,y,NOTES_W,NOTES_H,0x111827);rect(x,y,NOTES_W,32,0x1b2438);text(x+12,y+9,"OWNER NOTES",2,0xe5e8f6);
@@ -175,11 +220,11 @@ static void notes_draw(const struct desktop*d){
  const char*status=d->notes_status==NOTE_SAVED?"SAVED":d->notes_status==NOTE_DIRTY?"UNSAVED":d->notes_status==NOTE_SAVE_FAILED?"SAVE FAILED":!d->notes_storage?"VOLATILE - NO STORAGE":"EMPTY";
  text(x+12,y+272,status,2,0xbfc4d9);
 }
-static void scene(const struct desktop*d){int w=d->w,h=d->h;wallpaper(w,h);rect(0,0,w,TOP_H,0x101525);rect(0,TOP_H-1,w,1,0x454065);text(16,12,"VORAMNIA SOVEREIGNTY",2,0xe8e5ff);rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W,4,NOTES_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W+8,12,"NOTES",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W-104,4,100,32,0x292542);
+static void scene(const struct desktop*d){int w=d->w,h=d->h;const vora_palette*p=desktop_palette(d);wallpaper(d);rect(0,0,w,TOP_H,p->bar);rect(0,TOP_H-1,w,1,p->edge);text(16,12,"VORAMNIA SOVEREIGNTY",2,0xe8e5ff);rect(w-SETTINGS_BUTTON_W,4,SETTINGS_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W+12,12,"SETTINGS",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W,4,NOTES_BUTTON_W-4,32,0x1b2438);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W+8,12,"NOTES",2,0xe5e8f6);rect(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W-104,4,100,32,0x292542);
  owner_icon_draw(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W-101,8,24,owner_moros,0x292542);text(w-SETTINGS_BUTTON_W-NOTES_BUTTON_W-72,14,"MOROS",1,0x80d9e9);
  /* Dedicated built-in launcher tile, separate from the five historical layout slots. */
- rect(w-136,56,112,82,0x151b2e);owner_icon_draw(w-112,58,64,owner_moros,0x151b2e);text(w-120,124,"MOROS",2,0xe5e8f6);
- for(int i=0;i<ICON_COUNT;i++){if(i!=d->selected)icon_draw(d,i);}icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);if(d->settings_open)settings_draw(d);if(d->notes_open)notes_draw(d);if(d->moros_open){const moros_painter p={rect,text,moros_row,moros_visible};moros_ui_draw(&d->moros,w,h,&p);}if(d->mouse_visible){for(int j=0;j<15;j++){int n=j<10?j/2+2:2;rect(d->mx,d->my+j,n,1,0x101525);if(n>2)rect(d->mx+1,d->my+j,n-2,1,0xffffff);}}}
+ moros_tile_draw(d);
+ for(int i=0;i<ICON_COUNT;i++){if(i!=d->selected)icon_draw(d,i);}icon_draw(d,d->selected);rect(0,h-BOTTOM_H,w,BOTTOM_H,0x101525);rect(0,h-BOTTOM_H,w,1,0x454065);text(12,h-25,"X:",2,0x9d9aba);number(38,h-25,d->icons[d->selected].x,0xffffff);text(100,h-25,"Y:",2,0x9d9aba);number(126,h-25,d->icons[d->selected].y,0xffffff);text(190,h-25,"STEP:",2,0x9d9aba);number(252,h-25,d->step,0xffffff);text(300,h-25,"TAB SELECT / ARROWS MOVE",1,0xbfc4d9);text(300,h-13,"SPACE STEP / HOME RESET / F2 SAVE",1,0xbfc4d9);if(d->settings_open)settings_draw(d);if(d->appearance_open)appearance_draw(d);if(d->notes_open)notes_draw(d);if(d->moros_open){const moros_painter p={rect,text,moros_row,moros_visible};moros_ui_draw(&d->moros,w,h,&p);}if(d->mouse_visible){for(int j=0;j<15;j++){int n=j<10?j/2+2:2;rect(d->mx,d->my+j,n,1,0x101525);if(n>2)rect(d->mx+1,d->my+j,n-2,1,0xffffff);}}}
 static void region(const struct desktop*d,int x,int y,int w,int h){cx0=x<0?0:x;cy0=y<0?0:y;cx1=x+w>d->w?d->w:x+w;cy1=y+h>d->h?d->h:y+h;if(cx0<cx1&&cy0<cy1)scene(d);}
 void draw_desktop(const struct boot_info*b,const struct desktop*d){fb=b;writes=0;region(d,0,0,d->w,d->h);}
-void redraw_desktop(const struct boot_info*b,const struct desktop*old,const struct desktop*d){if(old->w!=d->w||old->h!=d->h){draw_desktop(b,d);return;}fb=b;writes=0;if(old->moros_open!=d->moros_open||(d->moros_open&&old->moros.revision!=d->moros.revision)){moros_damage_rect damage[2];if(old->moros_open&&d->moros_open&&moros_ui_selection_damage(&old->moros,&d->moros,d->w,d->h,damage)==2){for(unsigned k=0;k<2;k++)region(d,damage[k].x,damage[k].y,damage[k].w,damage[k].h);}else{int x,y,w,h,ox,oy,ow,oh;moros_ui_bounds(&d->moros,d->w,d->h,&x,&y,&w,&h);moros_ui_bounds(&old->moros,d->w,d->h,&ox,&oy,&ow,&oh);if(old->moros_open&&d->moros_open&&(x!=ox||y!=oy||w!=ow||h!=oh))region(d,ox,oy,ow,oh);region(d,d->moros_open?x:ox,d->moros_open?y:oy,d->moros_open?w:ow,d->moros_open?h:oh);}}if(old->notes_open!=d->notes_open||(d->notes_open&&(old->note.length!=d->note.length||old->notes_status!=d->notes_status)))region(d,(d->w-NOTES_W)/2,(d->h-NOTES_H)/2,NOTES_W,NOTES_H);if(old->settings_open!=d->settings_open||(d->settings_open&&(old->settings_page!=d->settings_page||old->update_check_result!=d->update_check_result||old->update_request_result!=d->update_request_result||old->offline.status!=d->offline.status||old->offline.version.major!=d->offline.version.major||old->offline.version.minor!=d->offline.version.minor||old->offline.version.patch!=d->offline.version.patch||old->step!=d->step)))region(d,(d->w-SETTINGS_W)/2,(d->h-SETTINGS_H)/2,SETTINGS_W,SETTINGS_H);for(int i=0;i<ICON_COUNT;i++){int moved=old->icons[i].x!=d->icons[i].x||old->icons[i].y!=d->icons[i].y;int sel=(i==old->selected)!=(i==d->selected);if(moved||sel){region(d,old->icons[i].x,old->icons[i].y,ICON_W,ICON_H);if(moved)region(d,d->icons[i].x,d->icons[i].y,ICON_W,ICON_H);}}if(old->selected!=d->selected||old->step!=d->step||old->icons[old->selected].x!=d->icons[d->selected].x||old->icons[old->selected].y!=d->icons[d->selected].y)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);if(old->mouse_visible!=d->mouse_visible||old->mx!=d->mx||old->my!=d->my){if(old->mouse_visible)region(d,old->mx,old->my,8,15);if(d->mouse_visible)region(d,d->mx,d->my,8,15);}}
+void redraw_desktop(const struct boot_info*b,const struct desktop*old,const struct desktop*d){if(old->w!=d->w||old->h!=d->h||old->appearance_revision!=d->appearance_revision){draw_desktop(b,d);return;}fb=b;writes=0;if(old->moros_open!=d->moros_open||(d->moros_open&&old->moros.revision!=d->moros.revision)){moros_damage_rect damage[2];if(old->moros_open&&d->moros_open&&moros_ui_selection_damage(&old->moros,&d->moros,d->w,d->h,damage)==2){for(unsigned k=0;k<2;k++)region(d,damage[k].x,damage[k].y,damage[k].w,damage[k].h);}else{int x,y,w,h,ox,oy,ow,oh;moros_ui_bounds(&d->moros,d->w,d->h,&x,&y,&w,&h);moros_ui_bounds(&old->moros,d->w,d->h,&ox,&oy,&ow,&oh);if(old->moros_open&&d->moros_open&&(x!=ox||y!=oy||w!=ow||h!=oh))region(d,ox,oy,ow,oh);region(d,d->moros_open?x:ox,d->moros_open?y:oy,d->moros_open?w:ow,d->moros_open?h:oh);}}if(old->notes_open!=d->notes_open||(d->notes_open&&(old->note.length!=d->note.length||old->notes_status!=d->notes_status)))region(d,(d->w-NOTES_W)/2,(d->h-NOTES_H)/2,NOTES_W,NOTES_H);if(old->settings_open!=d->settings_open||(d->settings_open&&(old->settings_page!=d->settings_page||old->update_check_result!=d->update_check_result||old->update_request_result!=d->update_request_result||old->offline.status!=d->offline.status||old->offline.version.major!=d->offline.version.major||old->offline.version.minor!=d->offline.version.minor||old->offline.version.patch!=d->offline.version.patch||old->step!=d->step)))region(d,(d->w-SETTINGS_W)/2,(d->h-SETTINGS_H)/2,SETTINGS_W,SETTINGS_H);for(int i=0;i<ICON_COUNT;i++){int moved=old->icons[i].x!=d->icons[i].x||old->icons[i].y!=d->icons[i].y;int sel=(i==old->selected)!=(i==d->selected);if(moved||sel){region(d,old->icons[i].x,old->icons[i].y,desktop_icon_w(old),desktop_icon_h(old));if(moved)region(d,d->icons[i].x,d->icons[i].y,desktop_icon_w(d),desktop_icon_h(d));}}if(old->selected!=d->selected||old->step!=d->step||old->icons[old->selected].x!=d->icons[d->selected].x||old->icons[old->selected].y!=d->icons[d->selected].y)region(d,0,d->h-BOTTOM_H,d->w,BOTTOM_H);if(old->mouse_visible!=d->mouse_visible||old->mx!=d->mx||old->my!=d->my){if(old->mouse_visible)region(d,old->mx,old->my,8,15);if(d->mouse_visible)region(d,d->mx,d->my,8,15);}}
