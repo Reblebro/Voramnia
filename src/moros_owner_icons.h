@@ -1,0 +1,1 @@
+#define MOROS_OWNER_ICONS 0

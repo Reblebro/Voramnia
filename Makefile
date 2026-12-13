@@ -4,15 +4,18 @@ LINK := lld-link
 CFLAGS := --target=x86_64-pc-windows-msvc -std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror
 ifeq ($(VM_STORAGE),1)
 CFLAGS += -DVORAMNIA_VM_STORAGE
+ifeq ($(MOROS_VM_PREFS),1)
+CFLAGS += -DMOROS_VM_PREFS
+endif
 endif
 # Rebuild when storage mode changes, even without make clean.
 .PHONY: FORCE
 build/.mode: FORCE
 	mkdir -p build
-	@printf "%s\n" "$(VM_STORAGE)" > build/.mode.new
+	@printf "%s\n" "$(VM_STORAGE):$(MOROS_VM_PREFS)" > build/.mode.new
 	@cmp -s build/.mode.new $@ || cp build/.mode.new $@
 	@rm -f build/.mode.new
-SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
+SOURCES := moros_native moros_catalog moros_prefs moros_library_store moros_art moros_ui boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
 OBJECTS := $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
 all: build/voramnia.img
@@ -33,15 +36,15 @@ test: all
 	python3 tests/test_signed_vm_update.py
 	python3 tests/test_approved_vm_update.py
 	python3 tests/test_thinkpad_inventory.py
-	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_state.c src/state.c src/desktop.c -o build/test_state
+	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_state.c src/state.c src/desktop.c src/moros_native.c src/moros_catalog.c src/moros_prefs.c src/moros_library_store.c src/moros_art.c src/moros_ui.c -o build/test_state
 	./build/test_state
-	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_notes.c src/state.c src/desktop.c src/input.c src/graphics.c -o build/test_notes
+	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_notes.c src/state.c src/desktop.c src/moros_native.c src/moros_catalog.c src/moros_prefs.c src/moros_library_store.c src/moros_art.c src/moros_ui.c src/input.c src/graphics.c -o build/test_notes
 	./build/test_notes
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_reclaim.c src/memory.c -o build/test_reclaim
 	./build/test_reclaim
-	cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_desktop.c src/desktop.c src/graphics.c -o build/test_desktop
+	cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_desktop.c src/desktop.c src/moros_native.c src/moros_catalog.c src/moros_prefs.c src/moros_library_store.c src/moros_art.c src/moros_ui.c src/graphics.c -o build/test_desktop
 	./build/test_desktop
-	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_core.c src/memory.c src/pci.c src/acpi.c src/input.c src/desktop.c src/graphics.c -o build/test_core
+	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_core.c src/memory.c src/pci.c src/acpi.c src/input.c src/desktop.c src/moros_native.c src/moros_catalog.c src/moros_prefs.c src/moros_library_store.c src/moros_art.c src/moros_ui.c src/graphics.c -o build/test_core
 	./build/test_core
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_vm.c src/vm.c src/acpi.c -o build/test_vm
 	./build/test_vm
@@ -61,7 +64,7 @@ clean:
 	rm -rf build
 boot-test: all
 	python3 tests/test_gate.py
-	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_state.c src/state.c src/desktop.c -o build/test_state
+	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_state.c src/state.c src/desktop.c src/moros_native.c src/moros_catalog.c src/moros_prefs.c src/moros_library_store.c src/moros_art.c src/moros_ui.c -o build/test_state
 	./build/test_state
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_reclaim.c src/memory.c -o build/test_reclaim
 	./build/test_reclaim

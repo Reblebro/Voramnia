@@ -1,0 +1,33 @@
+name: Bundled Moros native review
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  native-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang lld gcc make python3 qemu-system-x86 ovmf
+      - name: Build the bundled OS
+        run: make VM_STORAGE=0 all
+      - name: Verify native framebuffer
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tools/moros/test_voramnia.c src/{desktop,graphics,input,moros_native,moros_catalog,moros_prefs,moros_library_store,moros_art,moros_ui}.c -o /tmp/moros-voramnia-test
+          /tmp/moros-voramnia-test
+          mkdir -p native-evidence
+          mv moros-native-*.ppm native-evidence/
+      - name: Boot and launch built-in Moros
+        run: python3 tools/moros/boot_voramnia.py . --out native-evidence
+      - name: Verify isolated virtual persistence
+        run: |
+          make VM_STORAGE=1 MOROS_VM_PREFS=1 all
+          python3 tools/moros/boot_voramnia.py . --out native-evidence/prefs-write --prefs write --state /tmp/moros-state.img
+          python3 tools/moros/boot_voramnia.py . --out native-evidence/prefs-restore --prefs restore --state /tmp/moros-state.img
+          python3 tools/moros/boot_voramnia.py . --out native-evidence/library-write --library write --state /tmp/moros-library-state.img
+          python3 tools/moros/boot_voramnia.py . --out native-evidence/library-restore --library restore --state /tmp/moros-library-state.img
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bundled-moros-evidence
+          path: native-evidence/

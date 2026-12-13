@@ -14,6 +14,27 @@ static void value(const char*s,uint64_t x){log(s);hex(x);log("\r\n");}
 void fatal_exception(uint64_t vector,uint64_t error,uint64_t rip){log("VORAMNIA: FATAL EXCEPTION\r\n");value("VECTOR ",vector);value("ERROR ",error);value("RIP ",rip);if(vector==14){uint64_t cr2;__asm__ volatile("mov %%cr2,%0":"=r"(cr2));value("CR2 ",cr2);}for(;;)__asm__ volatile("cli; hlt");}
 static uint32_t pci_port(void*ctx,uint8_t b,uint8_t s,uint8_t f,uint8_t reg){(void)ctx;outl(0xcf8,0x80000000u|((uint32_t)b<<16)|((uint32_t)s<<11)|((uint32_t)f<<8)|(reg&0xfc));return inl(0xcfc);}
 static struct desktop d,old;
+#ifdef MOROS_VM_PREFS
+#include "moros_library_store.h"
+#define MOROS_PREF_LBA 1032u
+#define MOROS_LIBRARY_LBA 1034u
+_Static_assert(MOROS_LIBRARY_LBA+2*MLS_BANK_BLOCKS<=STATE_DISK_SECTORS,"Moros library exceeds state disk");
+static moros_catalog moros_scratch;
+static moros_game scratch_records[256];
+static moros_fields scratch_fields[256];
+static unsigned char library_workspace[MLS_PAYLOAD];
+static int library_read(void*c,unsigned slot,void*p){struct state_io*io=c;return slot<2*MLS_BANK_BLOCKS&&io->read(io->ctx,MOROS_LIBRARY_LBA+slot,p);}
+static int library_write(void*c,unsigned slot,const void*p){struct state_io*io=c;return slot<2*MLS_BANK_BLOCKS&&io->write(io->ctx,MOROS_LIBRARY_LBA+slot,p);}
+_Static_assert(MOROS_PREF_LBA>=OFFLINE_PAYLOAD_SECTOR+OFFLINE_PAYLOAD_LIMIT/STATE_SECTOR,"Moros overlaps update payload");
+_Static_assert(MOROS_PREF_LBA+1<STATE_DISK_SECTORS,"Moros exceeds VM disk");
+static int pref_read(void*c,unsigned slot,void*p){struct state_io*io=c;return slot<2&&io->read(io->ctx,MOROS_PREF_LBA+slot,p);}
+static int pref_write(void*c,unsigned slot,const void*p){struct state_io*io=c;return slot<2&&io->write(io->ctx,MOROS_PREF_LBA+slot,p);}
+static int pref_flush(void*c){struct state_io*io=c;return io->flush(io->ctx);}
+#endif
+
+static moros_catalog moros_library;
+static moros_game moros_records[256];
+static moros_fields moros_record_fields[256];
 static _Alignas(4096) uint64_t tables[512][512];
 static struct vm vm;
 static void halt(void) __attribute__((noreturn));
@@ -51,10 +72,21 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  value("VORAMNIA: ACPI RSDP VALID ",b->acpi.rsdp_valid);value("VORAMNIA: ACPI FADT VALID ",b->acpi.fadt_valid);
  uint32_t original=inl(0xcf8);outl(0xcf8,0x80000000u);if(inl(0xcf8)==0x80000000u){pci_scan(&pci,pci_port,0);value("VORAMNIA: PCI DEVICES ",pci.total);for(unsigned i=0;i<pci.count;i++){struct pci_device*p=&pci.devices[i];log("PCI ");hex(((uint64_t)p->bus<<16)|((uint64_t)p->slot<<8)|p->func);log(" ID ");hex(((uint64_t)p->vendor<<16)|p->device);log(" CLASS ");hex(((uint64_t)p->baseclass<<16)|((uint64_t)p->subclass<<8)|p->prog_if);log("\r\n");}}else log("VORAMNIA: PCI LEGACY CONFIG UNAVAILABLE\r\n");outl(0xcf8,original);
  int mouse_ok=b->acpi.has_8042&&ps2_mouse_init();log(mouse_ok?"VORAMNIA: PS2 MOUSE READY\r\n":"VORAMNIA: PS2 MOUSE UNAVAILABLE\r\n");desktop_init(&d,b->width,b->height);
+ moros_catalog_init(&moros_library,moros_records,moros_record_fields,256);moros_ui_bind_catalog(&d.moros,&moros_library);
  struct state_io storage;int disk=own_paging&&virtio_state_init(&pci,pci_port,0,&storage);if(disk){struct state_layout layout;int r=state_load(&storage,&layout);if(r>=0)log("VORAMNIA: STATE DISK READY\r\n");if(r==1){state_apply(&d,&layout);value("VORAMNIA: RESTORED GENERATION ",layout.generation);value("VORAMNIA: RESTORED X ",d.preferred[0].x);value("VORAMNIA: RESTORED Y ",d.preferred[0].y);}if(r<0)disk=0;}
  if(disk){uint64_t generation=0;int r=state_note_load(&storage,&d.note,&generation);if(r>=0){d.notes_storage=1;d.notes_status=r?NOTE_SAVED:NOTE_EMPTY;if(r==1){value("VORAMNIA: NOTE RESTORED GENERATION ",generation);value("VORAMNIA: NOTE RESTORED LENGTH ",d.note.length);}}}
 #ifndef VORAMNIA_VM_STORAGE
  log("VORAMNIA: HARDWARE PREVIEW STORAGE DISABLED\r\n");
+#endif
+#ifdef MOROS_VM_PREFS
+ moros_pref_io pref_io={&storage,pref_read,pref_write,pref_flush};
+ if(disk)moros_ui_load_preferences(&d.moros,&pref_io);
+ moros_library_io library_io={&storage,library_read,library_write,pref_flush};
+ if(disk){
+  uint64_t g=0;moros_catalog_init(&moros_scratch,scratch_records,scratch_fields,256);
+  int r=moros_library_load(&library_io,&moros_library,&moros_scratch,library_workspace,sizeof library_workspace,&g);
+  moros_ui_refresh_catalog(&d.moros);moros_ui_library_state(&d.moros,r>=0,r<0?MPS_ERROR:r?MPS_SAVED:MPS_READY,g);
+ }
 #endif
  d.hardware.valid=1;d.hardware.ram_mib=valid_memory?(unsigned)(mem.free_pages/256>UINT32_MAX?UINT32_MAX:mem.free_pages/256):0;
  d.hardware.paging=own_paging;d.hardware.acpi=b->acpi.rsdp_valid;d.hardware.ps2_advertised=b->acpi.has_8042;d.hardware.mouse_ready=mouse_ok;d.hardware.layout_storage=disk;
@@ -69,8 +101,14 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  draw_desktop(b,&d);log("VORAMNIA: DESKTOP READY\r\n");
  int clock=own_paging&&timer_start(&b->acpi);if(clock){__asm__ volatile("sti":::"memory");log("VORAMNIA: TIMER ARMED\r\n");for(unsigned tries=0;tries<16;tries++){__asm__ volatile("cli":::"memory");uint64_t before=timer_ticks();__asm__ volatile("sti; hlt; cli":::"memory");uint64_t after=timer_ticks();__asm__ volatile("sti":::"memory");if(after>before){value("VORAMNIA: IDLE TICKS BEFORE ",before);value("VORAMNIA: IDLE TICKS AFTER ",after);log("VORAMNIA: HALT WAKE VERIFIED\r\n");break;}}}else log("VORAMNIA: TIMER FALLBACK\r\n");
  if(b->acpi.fadt_valid&&!b->acpi.has_8042){log("VORAMNIA: NO 8042; HALTING INPUT LOOP\r\n");if(!clock)halt();while(!timer_ticks())__asm__ volatile("hlt");log("VORAMNIA: TIMER IRQ VERIFIED\r\n");for(;;)__asm__ volatile("hlt");}
- unsigned reported=0;for(;;){if(clock&&!reported&&timer_ticks()){reported=1;log("VORAMNIA: TIMER IRQ VERIFIED\r\n");}unsigned st=inb(0x64);if(st==0xff||!(st&1)){if(clock)__asm__ volatile("hlt":::"memory");else __asm__ volatile("pause");continue;}unsigned sc=inb(0x60);if(st&0xc0){if(st&0x20)mouse.count=0;else kb.extended=kb.skip=0;continue;}if(st&0x20){int dx,dy;unsigned buttons;if(!mouse_ok||!mouse_byte(&mouse,sc,&dx,&dy,&buttons))continue;copy_desktop(&old,&d);desktop_mouse(&d,dx,dy,buttons);}else{enum action a=SAVE;unsigned char ch=0;if(d.notes_open){if(!keyboard_editor_byte(&kb,sc,&a,&ch))continue;}else if(!keyboard_byte(&kb,sc,&a))continue;copy_desktop(&old,&d);
- if(ch){if(!desktop_note_char(&d,ch))continue;}
+ unsigned reported=0;for(;;){if(clock&&!reported&&timer_ticks()){reported=1;log("VORAMNIA: TIMER IRQ VERIFIED\r\n");}unsigned st=inb(0x64);if(st==0xff||!(st&1)){if(clock)__asm__ volatile("hlt":::"memory");else __asm__ volatile("pause");continue;}unsigned sc=inb(0x60);if(st&0xc0){if(st&0x20)mouse.count=0;else kb.extended=kb.skip=0;continue;}if(st&0x20){int dx,dy;unsigned buttons;if(!mouse_ok||!mouse_byte(&mouse,sc,&dx,&dy,&buttons))continue;copy_desktop(&old,&d);desktop_mouse(&d,dx,dy,buttons);}else{enum action a=SAVE;unsigned char ch=0;if(d.notes_open||d.moros_open){if(!keyboard_editor_byte(&kb,sc,&a,&ch))continue;}else if(!keyboard_byte(&kb,sc,&a))continue;copy_desktop(&old,&d);
+ if(d.moros_open){if(ch)moros_ui_char(&d.moros,ch,d.w,d.h,0,0);
+#ifdef MOROS_VM_PREFS
+ else if(a==SAVE&&d.moros.view==MV_SETTINGS&&disk)moros_ui_save_preferences(&d.moros,&pref_io);
+ else if(a==SAVE&&disk&&!d.moros.modal&&d.moros.library_storage&&(d.moros.view==MV_HOME||d.moros.view==MV_LIBRARY||d.moros.view==MV_EMULATION)){uint64_t g=d.moros.library_generation;int r=moros_library_save(&library_io,&moros_library,&moros_scratch,library_workspace,sizeof library_workspace,&g);moros_ui_library_state(&d.moros,1,r==1?MPS_SAVED:MPS_ERROR,g);}
+#endif
+ else desktop_action(&d,a);}
+ else if(ch){if(!desktop_note_char(&d,ch))continue;}
  else if(a==SAVE&&d.notes_open){uint64_t g;if(d.notes_storage&&state_note_save(&storage,&d.note,&g)==1){d.notes_status=NOTE_SAVED;value("VORAMNIA: NOTE SAVED GENERATION ",g);value("VORAMNIA: NOTE SAVED LENGTH ",d.note.length);}else d.notes_status=d.notes_storage?NOTE_SAVE_FAILED:NOTE_VOLATILE;}
  else if(a==SAVE){uint64_t g;if(disk&&state_save(&storage,&d,&g)==1){value("VORAMNIA: SAVED GENERATION ",g);value("VORAMNIA: SAVED X ",d.preferred[0].x);value("VORAMNIA: SAVED Y ",d.preferred[0].y);}else log("VORAMNIA: SAVE FAILED\r\n");continue;}else desktop_action(&d,a);}
  if(d.update_check_pending){d.update_check_pending=0;
@@ -83,4 +121,4 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
   int ok=disk&&(op==1?offline_request(&storage,(struct update_version){0,0,OWNER_PREVIEW_PATCH},&d.offline):offline_cancel(&storage));
   d.update_request_result=ok?(op==1?1u:2u):3u;
  }
- redraw_desktop(b,&old,&d);value("VORAMNIA: REDRAW PIXELS ",graphics_writes());value("VORAMNIA: ICON X ",d.icons[0].x);value("VORAMNIA: ICON Y ",d.icons[0].y);value("VORAMNIA: SETTINGS OPEN ",d.settings_open);value("VORAMNIA: SETTINGS PAGE ",d.settings_page);value("VORAMNIA: UPDATE DECISION ",d.update_check_result);value("VORAMNIA: OFFLINE STATUS ",d.offline.status);value("VORAMNIA: UPDATE REQUEST ",d.update_request_result);value("VORAMNIA: NOTES OPEN ",d.notes_open);value("VORAMNIA: NOTES LENGTH ",d.note.length);log("VORAMNIA: INPUT APPLIED\r\n");}}
+ redraw_desktop(b,&old,&d);value("VORAMNIA: REDRAW PIXELS ",graphics_writes());value("VORAMNIA: ICON X ",d.icons[0].x);value("VORAMNIA: ICON Y ",d.icons[0].y);value("VORAMNIA: SETTINGS OPEN ",d.settings_open);value("VORAMNIA: SETTINGS PAGE ",d.settings_page);value("VORAMNIA: UPDATE DECISION ",d.update_check_result);value("VORAMNIA: OFFLINE STATUS ",d.offline.status);value("VORAMNIA: UPDATE REQUEST ",d.update_request_result);value("VORAMNIA: NOTES OPEN ",d.notes_open);value("VORAMNIA: NOTES LENGTH ",d.note.length);value("VORAMNIA: MOROS OPEN ",d.moros_open);value("VORAMNIA: MOROS VIEW ",d.moros.view);value("VORAMNIA: MOROS QUERY LENGTH ",d.moros.query_length);value("VORAMNIA: MOROS DENSITY ",d.moros.density);value("VORAMNIA: MOROS PREF STATUS ",d.moros.pref_status);value("VORAMNIA: MOROS PREF GENERATION ",d.moros.pref_generation);value("VORAMNIA: MOROS LIBRARY GENERATION ",d.moros.library_generation);value("VORAMNIA: MOROS LIBRARY COUNT ",d.moros.count);value("VORAMNIA: MOROS LIBRARY STATUS ",d.moros.library_status);value("VORAMNIA: MOROS MODAL ",d.moros.modal);value("VORAMNIA: MOROS PALETTE ",d.moros.palette);value("VORAMNIA: MOROS FINISH ",d.moros.finish);value("VORAMNIA: MOROS PROFILE USED ",d.moros.profiles.slot[0].used);value("VORAMNIA: MOROS PROFILE PALETTE ",d.moros.profiles.slot[0].appearance.palette);value("VORAMNIA: MOROS ACCENT ",d.moros.accent);value("VORAMNIA: MOROS CONTROLS LOW ",(unsigned)d.moros.controls);value("VORAMNIA: MOROS CONTROLS HIGH ",(unsigned)(d.moros.controls>>32));value("VORAMNIA: MOROS PROFILE ACCENT ",d.moros.profiles.slot[0].appearance.accent);value("VORAMNIA: MOROS FIRST FAVORITE ",d.moros.count?d.moros.games[0].favorite:0);log("VORAMNIA: INPUT APPLIED\r\n");}}
