@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "required": [
+    "moros",
+    "appearance-studio",
+    "approved-application-artwork"
+  ],
+  "moros_revision": "25f3e65c8105b3adcef43eb4877b6d9694618f57",
+  "reference_integration": "3f6ef7bac842243edc77592d586e791130891be04de48036049624a8429ad7b9",
+  "hardware_release_status": "not_promoted_current_hardware_source_required",
+  "required_sources": {
+    "src/appearance.c": "c969c678c74f202682f4e776e36b51e7324129b9149cf7d2f214a0b9a08bd442",
+    "src/appearance.h": "3cee7fe232f15bf04971ce098b5265eb158c937147670cfdf2c58d5560f7d377",
+    "src/moros_art.c": "d6fdd11e6a9361f0872983da7c2191715aa7f6b2b2e13e74a41991a354e18bf5",
+    "src/moros_art.h": "0c8c1a7a907c6cfbedf2e1a0bf173d2ae86c1cd2d0e39d12c97e6eaadfbf6fc9",
+    "src/moros_catalog.c": "a992d9c6b4e279e8d07575251f88c3c95a7244f6aa6d95c53fa138c8898aba06",
+    "src/moros_catalog.h": "0de6270762be47a75cc22687f9e730b5567287af0a4911252cdf64e7433a385c",
+    "src/moros_library_store.c": "d451a8ea7a9390ef003048ede46c94e6929fe03dd311344307a5ea6083c4e875",
+    "src/moros_library_store.h": "e29cc33508702ff9b0cd0bbba249c6792a780e98ee4454a0da668b18fdeae6c2",
+    "src/moros_native.c": "554d39520cdcfd4a6e94b2c8f1dd6d1f22edefc256ed64de6483aecc414074ef",
+    "src/moros_native.h": "b233cf6fb3590070bde09fac9e2559c2839dfc9c34f695d3336ed8b29e5647cb",
+    "src/moros_prefs.c": "93281cce3cc3633808ce438e094eaa883a17a7e65bc17163b9e5285c56c27b3b",
+    "src/moros_prefs.h": "6c843319646e88f54c48fffcc62a21343d22b1253dcf4a00f8849b965f06789c",
+    "src/moros_ui.c": "8e28940e04baa9bab2933e7d3d6ffd27c5e56f0ebf4a692e7b2cd1e4d788aeae",
+    "src/moros_ui.h": "d47619219ab6373ebb967fdeee1265b7f1c1ac97534e9c3525a690101554bbdc"
+  },
+  "approved_assets": {
+    "assets/moros-64.png": "24fb52d97979f4e428ee73894e7b70d37d59473b7e712372d34b1a4492ba7c90",
+    "assets/naroth-64.png": "f9000e05858f00c16e606a2013fb17c13ea9df7ad9efad2d170b029dacb84266",
+    "assets/aether-64.png": "e4b9a2e0a1cb157eef254d0811d263563e38910d39d8f21a437cdc1e305881d0"
+  },
+  "default_icon_px": 64,
+  "icon_size_range": [
+    32,
+    128
+  ],
+  "runtime_dependencies": [],
+  "release_requirements": [
+    "Build Moros into the default native Voramnia OS image.",
+    "Launch from desktop with no external installer.",
+    "Preserve current hardware and Wi-Fi code; do not replace with review baseline.",
+    "Validate current hardware source and desktop integration.",
+    "Keep updates manual; physical writes require supported native storage.",
+    "Require real native guest and hardware display evidence before publication."
+  ]
+}
