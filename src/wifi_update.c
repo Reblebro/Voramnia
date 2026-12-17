@@ -133,8 +133,8 @@ static void fail(struct wifi_update*u,uint8_t status){
 }
 
 static void start_tcp(struct wifi_update*);
-static void retry_file(struct wifi_update*u){
- if(u->restarts>=WIFI_UPDATE_RETRIES){fail(u,WU_BAD_RESPONSE);return;}
+static void retry_file(struct wifi_update*u,uint8_t exhausted_status){
+ if(u->restarts>=WIFI_UPDATE_RETRIES){fail(u,exhausted_status);return;}
  u->restarts++;
  start_tcp(u);
 }
@@ -335,7 +335,7 @@ static void finish_file(struct wifi_update*u){
                       u->payload,u->payload_len,&u->report);
  u->su_status=(uint8_t)r;
  if(r==SU_STAGED){u->status=WU_STAGED;u->stage=WU_STAGE_DONE;}
- else if(r==SU_IO_ERROR){u->status=WU_STORE_ERROR;u->stage=WU_STAGE_STORE;}
+ else if(r==SU_IO_ERROR||r==SU_NO_SPACE){u->status=WU_STORE_ERROR;u->stage=WU_STAGE_STORE;}
  else{u->status=WU_VERIFY_REFUSED;u->stage=WU_STAGE_VERIFY;}
  u->error=u->status;
  u->tx_kind=TX_FIN;
@@ -347,7 +347,7 @@ int wifi_update_rx(struct wifi_update*u,const uint8_t*ip,size_t len){
  uint8_t flags=0;const uint8_t*payload=0;size_t plen=0;
  if(!wifi_net_tcp4_parse(ip,len,&src,&dst,&sport,&dport,&seq,&ack,&flags,&window,&payload,&plen))return 0;
  if(src!=u->dst||dst!=u->src||sport!=u->dport||dport!=u->sport)return 0;
- if(flags&WIFI_TCP_RST){retry_file(u);return 1;}
+ if(flags&WIFI_TCP_RST){retry_file(u,WU_TCP_FAILED);return 1;}
  if(seq_lt(u->snd_una,ack)&&seq_le(ack,u->snd_nxt)){
   u->snd_una=ack;u->retries=0;
   if(ack==u->snd_nxt&&u->last_flags==(WIFI_TCP_PSH|WIFI_TCP_ACK))u->last_tx_len=0;
@@ -374,7 +374,7 @@ int wifi_update_rx(struct wifi_update*u,const uint8_t*ip,size_t len){
   if(seq+plen==u->rcv_nxt){
    u->rcv_nxt+=1;
    if(u->http_state==HTTP_DONE){if(u->tx_kind==TX_NONE)u->tx_kind=TX_FIN;}
-   else retry_file(u);
+   else retry_file(u,WU_BAD_RESPONSE);
   }
  }
  return 1;

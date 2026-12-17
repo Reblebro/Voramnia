@@ -240,7 +240,8 @@ static int replace_file(void*context,const char*path,const unsigned char*buf,siz
   if(existed)rename_path(st,backup,path);
   delete_path(st,temp);return 0;
  }
- if(existed&&!delete_path(st,backup))return 0;
+ if(existed&&!delete_path(st,backup))
+  (void)delete_path(st,backup); /* Activation is already verified; cleanup is best effort. */
  return 1;
 }
 

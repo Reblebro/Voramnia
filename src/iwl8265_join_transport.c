@@ -304,7 +304,10 @@ int iwl8265_join_next_tx(struct iwl8265_join_transport*j,struct iwl_join_tx*tx){
  }
  case IWL_JOIN_UPDATE_TCP_TX: {
   uint8_t ip[1500];size_t ilen=0;
-  if(!wifi_update_next_tx(&j->update,ip,sizeof ip,&ilen))goto bad;
+  if(!wifi_update_next_tx(&j->update,ip,sizeof ip,&ilen)){
+   j->update_status=j->update.status;j->update_stage=update_stage_value(&j->update);
+   goto bad;
+  }
   if(!encrypted_wrap(tx,j->bssid,j->sta,0x0800,ip,ilen))goto bad;
   if(wifi_update_has_tx(&j->update))j->step=IWL_JOIN_UPDATE_TCP_TX;
   else if(wifi_update_done(&j->update)){
