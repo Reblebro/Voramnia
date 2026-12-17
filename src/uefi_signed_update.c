@@ -374,18 +374,21 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
   store_close(&store);return 0;
  }
  static _Alignas(16) unsigned char preboot_map[262144];
- int changed=0;
+ int changed=0,have_key=0;
+ struct input_key key={0,0};
  for(;;){
   struct signed_update_report report;
   signed_update_inspect(&store.io,workspace,SIGNED_UPDATE_WORKSPACE_SIZE,&report);
-  say(s,L"\r\n");
-  say_report(s,&report);
-  say(s,L"F: FETCH SIGNED UPDATE OVER WI-FI (STAGE ON THIS USB)\r\n");
-  say(s,L"A: APPLY STAGED PACKAGE (THEN Y)\r\n");
-  say(s,L"R: RESTORE FACTORY TRIAL 10 (THEN Y)\r\n");
-  say(s,L"ESC: BACK TO BOOT MENU\r\n");
-  struct input_key key={0,0};
-  if(!wait_key(s,&key)){say(s,L"INPUT UNAVAILABLE. NOTHING CHANGED.\r\n");break;}
+  if(!have_key){
+   say(s,L"\r\n");
+   say_report(s,&report);
+   say(s,L"F: FETCH SIGNED UPDATE OVER WI-FI (STAGE ON THIS USB)\r\n");
+   say(s,L"A: APPLY STAGED PACKAGE (THEN Y)\r\n");
+   say(s,L"R: RESTORE FACTORY TRIAL 10 (THEN Y)\r\n");
+   say(s,L"ESC: BACK TO BOOT MENU\r\n");
+   if(!wait_key(s,&key)){say(s,L"INPUT UNAVAILABLE. NOTHING CHANGED.\r\n");break;}
+  }
+  have_key=0;
   if(key.scan==0x17)break;
   if(key.scan)continue;
   char ch=(char)key.unicode;
@@ -434,6 +437,9 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
    else
     say(s,L"Nothing changed the active boot file or factory copy.\r\n");
    draw_native_init(b,&init);
+   if(!wait_key(s,&key)){say(s,L"INPUT UNAVAILABLE. NOTHING CHANGED.\r\n");break;}
+   have_key=1;
+   continue;
   }else if(ch=='A'){
    if(report.status!=SU_OK||!report.sha[0]){say(s,L"No verified staged package. Press F first.\r\n");continue;}
    char sha[65];for(unsigned i=0;i<=64;i++)sha[i]=report.sha[i];
