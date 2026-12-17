@@ -7,7 +7,8 @@
  * so it verifies and stages against this snapshot in RAM. */
 struct update_snapshot {
  uint8_t valid,has_owner,has_pin;
- unsigned char key_der[SIGNED_UPDATE_KEY_SIZE];
+ unsigned char trusted_key_der[SIGNED_UPDATE_KEY_SIZE];
+ unsigned char factory_key_der[SIGNED_UPDATE_KEY_SIZE];
  unsigned char pin_der[SIGNED_UPDATE_KEY_SIZE];
  unsigned char factory_marker[80];
  char active_sha[65],factory_sha[65];

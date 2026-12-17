@@ -56,5 +56,7 @@ enum signed_update_status signed_update_stage(const struct signed_update_io*,uns
 enum signed_update_status signed_update_apply(const struct signed_update_io*,const char sha[65],unsigned char*,size_t,struct signed_update_report*);
 enum signed_update_status signed_update_rollback(const struct signed_update_io*,unsigned char*,size_t,struct signed_update_report*);
 int signed_update_validate_efi(const unsigned char*,size_t);
+int signed_update_validate_key(const unsigned char*,size_t);
+int signed_update_parse_factory(const unsigned char*,size_t,char sha[65]);
 const char *signed_update_status_text(enum signed_update_status);
 #endif

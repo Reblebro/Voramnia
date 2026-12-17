@@ -211,5 +211,18 @@ int main(void){
  assert(signed_update_apply(&io,sha,workspace,sizeof workspace,&r)==SU_BAD_HASH);
  assert(unchanged_active(staged_candidate,sizeof staged_candidate));
  assert(!memcmp(find("VORAMNIA/FACTORY.TXT")->data,marker,80));
+ /* A validly signed bundle already in the incoming hash directory with the
+    same version but a different payload must not satisfy stage. */
+ unsigned char conflict[256];make_payload(conflict,18,1);
+ incoming(conflict,sizeof conflict,18,owner_sk);
+ update_sha256(conflict,sizeof conflict,digest);hex(digest,sha);
+ snprintf(staged_path,sizeof staged_path,"VORAMNIA/VERSIONS/%s/BOOTX64.EFI",sha);
+ char wrong_dir[176];snprintf(wrong_dir,sizeof wrong_dir,"VORAMNIA/VERSIONS/%s",sha);
+ unsigned char wrong[256];make_payload(wrong,19,1);
+ put_package(wrong_dir,wrong,sizeof wrong,18,owner_sk);
+ assert(signed_update_stage(&io,workspace,sizeof workspace,&r)==SU_STAGED);
+ assert(find(staged_path)&&find(staged_path)->len==sizeof conflict&&!memcmp(find(staged_path)->data,conflict,sizeof conflict));
+ assert(signed_update_apply(&io,sha,workspace,sizeof workspace,&r)==SU_APPLIED);
+ assert(unchanged_active(conflict,sizeof conflict));
  puts("PASS: signed USB update verifies VORAUSB1/Ed25519, refuses tamper/unsigned/size/hash/version/PE/space/key/recovery cases, stages without touching active or factory, applies on request, and recovers torn writes.");
 }

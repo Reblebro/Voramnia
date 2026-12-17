@@ -1,0 +1,408 @@
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "uefi_signed_update.h"
+#include "signed_update.h"
+#include "update_snapshot.h"
+#include "update_manifest.h"
+#include "native_update_store.h"
+#include "monocypher-ed25519.h"
+
+/* Host mock of the exact EFI_FILE_PROTOCOL/EFI_SIMPLE_FILE_SYSTEM_PROTOCOL
+ * subset used by uefi_signed_update.c. It exercises the real UEFI store code,
+ * including delete, create, SetInfo rename and write failures. */
+struct loaded_image { uint32_t revision; handle parent; struct system_table*s; handle device; };
+struct efi_file {
+ uint64_t revision;
+ status (*open)(struct efi_file*,struct efi_file**,const uint16_t*,uint64_t,uint64_t);
+ status (*close)(struct efi_file*);
+ status (*delete_file)(struct efi_file*);
+ status (*read)(struct efi_file*,size_t*,void*);
+ status (*write)(struct efi_file*,size_t*,const void*);
+ status (*get_position)(struct efi_file*,uint64_t*);
+ status (*set_position)(struct efi_file*,uint64_t);
+ status (*get_info)(struct efi_file*,const struct guid*,size_t*,void*);
+ status (*set_info)(struct efi_file*,const struct guid*,size_t,void*);
+ status (*flush)(struct efi_file*);
+};
+struct efi_fs { uint64_t revision; status (*root)(struct efi_fs*,struct efi_file**); };
+struct file_info {
+ uint64_t size,file_size,physical_size;
+ unsigned char times[48];
+ uint64_t attributes;
+};
+struct fs_info {
+ uint64_t size;
+ unsigned char readonly,pad[7];
+ uint64_t volume_size,free_space;
+ uint32_t block_size;
+};
+static const struct guid loaded_id={0x5b1b31a1,0x9562,0x11d2,{0x8e,0x3f,0,0xa0,0xc9,0x69,0x72,0x3b}};
+static const struct guid fs_id={0x964e5b22,0x6459,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
+static const struct guid file_info_id={0x09576e92,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
+static const struct guid fs_info_id={0x09576e93,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
+#define MODE_READ 1u
+#define MODE_WRITE 2u
+#define MODE_CREATE 0x8000000000000000ULL
+#define ATTR_DIRECTORY 0x10u
+#define ATTR_ARCHIVE 0x20u
+#define EFI_NOT_FOUND 0x800000000000000eULL
+#define ERR_STATUS (1ULL<<63)
+
+enum { MAX_NODES=96, MAX_PATH=128, MAX_DATA=512, MAX_HANDLES=32 };
+struct node {
+ int used,dir;
+ uint16_t path[MAX_PATH];
+ unsigned char data[MAX_DATA];
+ size_t len;
+};
+struct mock_file {
+ struct efi_file file;
+ int node,used;
+ size_t pos;
+};
+static struct node nodes[MAX_NODES];
+static struct mock_file handles[MAX_HANDLES];
+static struct mock_file root_handle;
+static struct efi_fs mock_fs;
+static struct loaded_image image;
+static int fs_token;
+static unsigned fail_writes;
+static int fail_setinfo_at,setinfo_calls;
+static unsigned char key_factory_pk[32],key_owner_pk[32],key_other_pk[32];
+static unsigned char key_factory_sk[64],key_owner_sk[64],key_other_sk[64];
+static unsigned char der_prefix[12]={0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00};
+static unsigned char factory_payload[256],active_payload[256],candidate_payload[256];
+static unsigned char factory_manifest[48],factory_sig[64],active_manifest[48],active_sig[64];
+static unsigned char candidate_manifest[48],candidate_sig[64];
+static char factory_sha[65],active_sha[65],candidate_sha[65];
+static unsigned char factory_der[44],owner_der[44],other_der[44];
+
+static int guid_equal(const struct guid*a,const struct guid*b){
+ const unsigned char*x=(const unsigned char*)a,*y=(const unsigned char*)b;
+ for(unsigned i=0;i<16;i++)if(x[i]!=y[i])return 0;
+ return 1;
+}
+static int wide_equal(const uint16_t*a,const uint16_t*b){
+ for(size_t i=0;;i++){if(a[i]!=b[i])return 0;if(!a[i])return 1;}
+}
+static size_t wide_len(const uint16_t*s){size_t n=0;while(s&&s[n])n++;return n;}
+static void wide_copy(uint16_t*d,const uint16_t*s,size_t n){for(size_t i=0;i<n;i++)d[i]=s[i];}
+static int path_wide(const char*s,uint16_t out[MAX_PATH]){
+ size_t n=0;out[n++]='\\';
+ for(size_t i=0;s[i];i++){
+  if(n+1>=MAX_PATH)return 0;
+  out[n++]=(uint16_t)(s[i]=='/'?'\\':(unsigned char)s[i]);
+ }
+ out[n]=0;return 1;
+}
+static int node_index(const uint16_t path[MAX_PATH]){
+ for(unsigned i=1;i<MAX_NODES;i++)if(nodes[i].used&&wide_equal(nodes[i].path,path))return (int)i;
+ return -1;
+}
+static int node_path_index(const char*path){
+ uint16_t w[MAX_PATH];assert(path_wide(path,w));return node_index(w);
+}
+static int put_file(const char*path,const unsigned char*data,size_t len){
+ assert(len<=MAX_DATA);
+ uint16_t w[MAX_PATH];assert(path_wide(path,w));
+ int i=node_index(w);
+ if(i<0){
+  for(i=1;i<MAX_NODES;i++)if(!nodes[i].used)break;
+  assert(i<MAX_NODES);
+  memset(&nodes[i],0,sizeof nodes[i]);nodes[i].used=1;wide_copy(nodes[i].path,w,wide_len(w)+1);
+ }
+ nodes[i].dir=0;nodes[i].len=len;if(len)memcpy(nodes[i].data,data,len);
+ return i;
+}
+static int node_bytes(const char*path,const unsigned char*data,size_t len){
+ int i=node_path_index(path);
+ if(i<0)return 0;
+ return nodes[i].len==len&&(!len||!memcmp(nodes[i].data,data,len));
+}
+static void scan_no_temps(void){
+ for(unsigned i=1;i<MAX_NODES;i++)if(nodes[i].used){
+  for(size_t j=0;nodes[i].path[j];j++){
+   uint16_t c=nodes[i].path[j];
+   if(c=='.'&&nodes[i].path[j+1]=='T'&&nodes[i].path[j+2]=='M'&&nodes[i].path[j+3]=='P')assert(0);
+   if(c=='.'&&nodes[i].path[j+1]=='O'&&nodes[i].path[j+2]=='L'&&nodes[i].path[j+3]=='D')assert(0);
+  }
+ }
+}
+static status f_open(struct efi_file*,struct efi_file**,const uint16_t*,uint64_t,uint64_t);
+static status f_close(struct efi_file*);
+static status f_delete(struct efi_file*);
+static status f_read(struct efi_file*,size_t*,void*);
+static status f_write(struct efi_file*,size_t*,const void*);
+static status f_getpos(struct efi_file*,uint64_t*);
+static status f_setpos(struct efi_file*,uint64_t);
+static status f_getinfo(struct efi_file*,const struct guid*,size_t*,void*);
+static status f_setinfo(struct efi_file*,const struct guid*,size_t,void*);
+static status f_flush(struct efi_file*);
+static void init_file_ops(struct efi_file*f){
+ memset(f,0,sizeof *f);f->revision=0x00010000;
+ f->open=f_open;f->close=f_close;f->delete_file=f_delete;
+ f->read=f_read;f->write=f_write;f->get_position=f_getpos;
+ f->set_position=f_setpos;f->get_info=f_getinfo;f->set_info=f_setinfo;f->flush=f_flush;
+}
+static struct mock_file*handle_alloc(int node){
+ for(unsigned i=1;i<MAX_HANDLES;i++)if(!handles[i].used){
+  memset(&handles[i],0,sizeof handles[i]);
+  handles[i].used=1;handles[i].node=node;init_file_ops(&handles[i].file);
+  return &handles[i];
+ }
+ assert(0);return 0;
+}
+static status f_open(struct efi_file*f,struct efi_file**out,const uint16_t*name,uint64_t modes,uint64_t attrs){
+ (void)f;if(!out||!name)return ERR_STATUS;
+ int i=node_index(name);
+ if(i<0){
+  if(!(modes&MODE_CREATE))return EFI_NOT_FOUND;
+  for(i=1;i<MAX_NODES;i++)if(!nodes[i].used)break;
+  if(i==MAX_NODES)return ERR_STATUS;
+  memset(&nodes[i],0,sizeof nodes[i]);nodes[i].used=1;nodes[i].dir=!!(attrs&ATTR_DIRECTORY);
+  wide_copy(nodes[i].path,name,wide_len(name)+1);
+ }
+ struct mock_file*mh=handle_alloc(i);*out=&mh->file;return 0;
+}
+static status f_close(struct efi_file*f){
+ if(f==&root_handle.file)return 0;
+ struct mock_file*mh=(struct mock_file*)f;if(!mh->used)return ERR_STATUS;mh->used=0;return 0;
+}
+static status f_delete(struct efi_file*f){
+ if(f==&root_handle.file)return ERR_STATUS;
+ struct mock_file*mh=(struct mock_file*)f;if(!mh->used||mh->node<=0||mh->node>=MAX_NODES||!nodes[mh->node].used)return ERR_STATUS;
+ nodes[mh->node].used=0;mh->used=0;return 0;
+}
+static status f_read(struct efi_file*f,size_t*size,void*buf){
+ struct mock_file*mh=(struct mock_file*)f;if(!size||(!buf&&*size))return ERR_STATUS;
+ struct node*n=&nodes[mh->node];if(!n->used||mh->pos>n->len)return ERR_STATUS;
+ size_t want=*size;if(want>n->len-mh->pos)want=n->len-mh->pos;
+ if(want)memcpy(buf,n->data+mh->pos,want);mh->pos+=want;*size=want;return 0;
+}
+static status f_write(struct efi_file*f,size_t*size,const void*buf){
+ if(fail_writes)return ERR_STATUS;
+ struct mock_file*mh=(struct mock_file*)f;if(!size||(!buf&&*size))return ERR_STATUS;
+ struct node*n=&nodes[mh->node];if(!n->used||n->dir||mh->pos+*size>MAX_DATA)return ERR_STATUS;
+ size_t want=*size;if(want)memcpy(n->data+mh->pos,buf,want);
+ mh->pos+=want;if(mh->pos>n->len)n->len=mh->pos;*size=want;return 0;
+}
+static status f_getpos(struct efi_file*f,uint64_t*p){struct mock_file*mh=(struct mock_file*)f;*p=mh->pos;return 0;}
+static status f_setpos(struct efi_file*f,uint64_t p){struct mock_file*mh=(struct mock_file*)f;mh->pos=(size_t)p;return 0;}
+static void base_name(const uint16_t path[MAX_PATH],uint16_t out[MAX_PATH]){
+ size_t at=0;for(size_t i=0;path[i];i++)if(path[i]=='\\')at=i+1;
+ size_t j=0;for(;path[at+j]&&j+1<MAX_PATH;j++)out[j]=path[at+j];out[j]=0;
+}
+static status f_getinfo(struct efi_file*f,const struct guid*id,size_t*size,void*buf){
+ if(!size||!buf||!id)return ERR_STATUS;
+ if(f==&root_handle.file){
+  if(!guid_equal(id,&fs_info_id))return ERR_STATUS;
+  if(*size<sizeof(struct fs_info)){*size=sizeof(struct fs_info);return (1ULL<<63)|5;}
+  struct fs_info*info=buf;memset(info,0,sizeof *info);
+  info->size=sizeof *info;info->volume_size=64u*1024u*1024u;info->free_space=info->volume_size;info->block_size=512;
+  *size=sizeof *info;return 0;
+ }
+ if(!guid_equal(id,&file_info_id))return ERR_STATUS;
+ struct mock_file*mh=(struct mock_file*)f;struct node*n=&nodes[mh->node];if(!n->used)return ERR_STATUS;
+ uint16_t name[MAX_PATH];base_name(n->path,name);
+ size_t need=sizeof(struct file_info)+(wide_len(name)+1)*2;
+ if(*size<need){*size=need;return (1ULL<<63)|5;}
+ memset(buf,0,need);struct file_info*info=buf;
+ info->size=need;info->file_size=n->len;info->physical_size=n->len;info->attributes=n->dir?ATTR_DIRECTORY:ATTR_ARCHIVE;
+ memcpy((unsigned char*)buf+sizeof *info,name,(wide_len(name)+1)*2);
+ *size=need;return 0;
+}
+static status f_setinfo(struct efi_file*f,const struct guid*id,size_t size,void*buf){
+ if(fail_writes)return ERR_STATUS;
+ if(fail_setinfo_at>=0&&setinfo_calls++==fail_setinfo_at)return ERR_STATUS;
+ if(f==&root_handle.file||!id||!buf||!guid_equal(id,&file_info_id)||size<sizeof(struct file_info))return ERR_STATUS;
+ struct mock_file*mh=(struct mock_file*)f;struct node*n=&nodes[mh->node];if(!n->used)return ERR_STATUS;
+ const uint16_t*name=(const uint16_t*)((const unsigned char*)buf+sizeof(struct file_info));
+ size_t max=(size-sizeof(struct file_info))/2;
+ size_t nl=0;while(nl<max&&name[nl])nl++;
+ if(nl==0||nl==max)return ERR_STATUS;
+ size_t slash=0;for(size_t i=0;n->path[i];i++)if(n->path[i]=='\\')slash=i;
+ uint16_t fresh[MAX_PATH];size_t p=0;
+ for(size_t i=0;i<=slash&&n->path[i];i++)fresh[p++]=n->path[i];
+ for(size_t i=0;i<=nl&&p+1<MAX_PATH;i++)fresh[p++]=name[i];
+ fresh[p]=0;
+ int existing=node_index(fresh);
+ if(existing>=0&&existing!=mh->node)return ERR_STATUS;
+ wide_copy(n->path,fresh,p+1);return 0;
+}
+static status f_flush(struct efi_file*f){(void)f;return 0;}
+static status root_open(struct efi_fs*fs,struct efi_file**out){(void)fs;if(!out)return ERR_STATUS;*out=&root_handle.file;return 0;}
+static status mock_get(handle h,const struct guid*id,void**out){
+ if(!id||!out)return ERR_STATUS;
+ if(h==(handle)&image&&guid_equal(id,&loaded_id)){*out=&image;return 0;}
+ if(h==(handle)&fs_token&&guid_equal(id,&fs_id)){*out=&mock_fs;return 0;}
+ return EFI_NOT_FOUND;
+}
+static status mock_alloc(unsigned type,size_t size,void**out){
+ (void)type;if(!out)return ERR_STATUS;void*p=malloc(size);if(!p)return ERR_STATUS;*out=p;return 0;
+}
+static void mock_free(void*p){free(p);}
+struct input_key { uint16_t scan,unicode; };
+struct text_in { void*reset; status (*read)(struct text_in*,struct input_key*); handle wait_for_key; };
+static struct boot_services mock_boot;
+static struct text_out mock_out;
+static struct input_key keys[16];
+static unsigned key_count,key_index;
+static struct text_in mock_in;
+static status mock_text_output(struct text_out*o,const uint16_t*t){(void)o;(void)t;return 0;}
+static status mock_read_key(struct text_in*i,struct input_key*out){
+ (void)i;if(!out||key_index>=key_count)return ERR_STATUS;*out=keys[key_index++];return 0;
+}
+static void queue_key(uint16_t scan,uint16_t unicode){assert(key_count<16);keys[key_count++]=(struct input_key){scan,unicode};}
+static struct system_table system_table;
+static void setup_mock_efi(void){
+ memset(nodes,0,sizeof nodes);memset(handles,0,sizeof handles);memset(&root_handle,0,sizeof root_handle);
+ root_handle.used=1;root_handle.node=0;init_file_ops(&root_handle.file);
+ mock_fs.revision=0x00010000;mock_fs.root=root_open;
+ image.revision=0x00001000;image.parent=0;image.s=0;image.device=&fs_token;
+ (void)fs_token;
+ memset(&mock_boot,0,sizeof mock_boot);
+ mock_boot.fn[5]=(void*)mock_alloc;mock_boot.fn[6]=(void*)mock_free;mock_boot.fn[16]=(void*)mock_get;
+ mock_out.reset=0;mock_out.output=mock_text_output;
+ mock_in.reset=0;mock_in.read=mock_read_key;mock_in.wait_for_key=0;
+ memset(&system_table,0,sizeof system_table);system_table.conin=&mock_in;system_table.conout=&mock_out;system_table.boot=&mock_boot;
+ key_count=key_index=0;fail_writes=0;fail_setinfo_at=-1;setinfo_calls=0;
+}
+static void hex_sha(const unsigned char digest[32],char out[65]){
+ static const char h[]="0123456789abcdef";
+ for(unsigned i=0;i<32;i++){out[2*i]=h[digest[i]>>4];out[2*i+1]=h[digest[i]&15];}out[64]=0;
+}
+static void make_payload(unsigned char out[256],unsigned tag){
+ memset(out,0,256);out[0]='M';out[1]='Z';out[60]=64;
+ out[64]='P';out[65]='E';out[68]=0x64;out[69]=0x86;out[84]=112;
+ out[88]=0x0b;out[89]=0x02;out[156]=10;out[200]=(unsigned char)tag;
+}
+static void der_key(unsigned char out[44],const unsigned char pk[32]){
+ memcpy(out,der_prefix,12);memcpy(out+12,pk,32);
+}
+static void sign_manifest(unsigned char manifest[48],unsigned char sig[64],const unsigned char payload[256],unsigned version,const unsigned char sk[64]){
+ memset(manifest,0,48);memcpy(manifest,"VORAUSB1",8);
+ manifest[8]=(unsigned char)version;manifest[9]=(unsigned char)(version>>8);
+ manifest[12]=(unsigned char)256;manifest[13]=1;
+ update_sha256(payload,256,manifest+16);
+ crypto_ed25519_sign(sig,sk,manifest,48);
+}
+static void put_bundle(const char*dir,const unsigned char manifest[48],const unsigned char sig[64],const unsigned char payload[256]){
+ char path[160];
+ snprintf(path,sizeof path,"%s/manifest.bin",dir);put_file(path,manifest,48);
+ snprintf(path,sizeof path,"%s/manifest.sig",dir);put_file(path,sig,64);
+ snprintf(path,sizeof path,"%s/BOOTX64.EFI",dir);put_file(path,payload,256);
+}
+static void setup_usb(int with_owner){
+ setup_mock_efi();
+ unsigned char seed[32];memset(seed,1,32);crypto_ed25519_key_pair(key_factory_sk,key_factory_pk,seed);
+ memset(seed,2,32);crypto_ed25519_key_pair(key_owner_sk,key_owner_pk,seed);
+ memset(seed,3,32);crypto_ed25519_key_pair(key_other_sk,key_other_pk,seed);
+ der_key(factory_der,key_factory_pk);der_key(owner_der,key_owner_pk);der_key(other_der,key_other_pk);
+ make_payload(factory_payload,10);make_payload(active_payload,11);make_payload(candidate_payload,12);
+ unsigned char digest[32];update_sha256(factory_payload,256,digest);hex_sha(digest,factory_sha);
+ update_sha256(active_payload,256,digest);hex_sha(digest,active_sha);
+ update_sha256(candidate_payload,256,digest);hex_sha(digest,candidate_sha);
+ sign_manifest(factory_manifest,factory_sig,factory_payload,10,key_factory_sk);
+ sign_manifest(active_manifest,active_sig,active_payload,11,key_owner_sk);
+ sign_manifest(candidate_manifest,candidate_sig,candidate_payload,12,key_owner_sk);
+ put_file("VORAMNIA/KEY.DER",factory_der,44);
+ if(with_owner)put_file("VORAMNIA/OWNER.DER",owner_der,44);
+ unsigned char marker[80];
+ memcpy(marker,"VORAMNIA-USB-1\n",15);memcpy(marker+15,factory_sha,64);marker[79]='\n';
+ put_file("VORAMNIA/FACTORY.TXT",marker,80);
+ put_file("EFI/BOOT/BOOTX64.EFI",active_payload,256);
+ char dir[160];
+ snprintf(dir,sizeof dir,"VORAMNIA/VERSIONS/%s",factory_sha);put_bundle(dir,factory_manifest,factory_sig,factory_payload);
+ snprintf(dir,sizeof dir,"VORAMNIA/VERSIONS/%s",active_sha);put_bundle(dir,active_manifest,active_sig,active_payload);
+ snprintf(dir,sizeof dir,"VORAMNIA/VERSIONS/%s",candidate_sha);put_bundle(dir,candidate_manifest,candidate_sig,candidate_payload);
+ put_file("VORAMNIA/INCOMING/manifest.bin",candidate_manifest,48);
+ put_file("VORAMNIA/INCOMING/manifest.sig",candidate_sig,64);
+ put_file("VORAMNIA/INCOMING/BOOTX64.EFI",candidate_payload,256);
+}
+int main(void){
+ /* Snapshot with both owner and factory keys must serve each key at its own
+  * path, so the native RAM stager can verify the factory copy and active
+  * owner-signed build. */
+ setup_usb(1);
+ struct update_snapshot snap;
+ assert(efi_update_snapshot((handle)&image,&system_table,&snap)==1);
+ assert(snap.valid&&snap.has_owner);
+ assert(!memcmp(snap.trusted_key_der,owner_der,44));
+ assert(!memcmp(snap.factory_key_der,factory_der,44));
+ struct signed_update_report report;
+ int staged=native_update_stage_cb(&snap,candidate_manifest,48,candidate_sig,64,candidate_payload,256,&report);
+ assert(staged==SU_STAGED);
+ assert(report.version==12&&report.active_version==11&&report.factory_version==10);
+
+ /* A present but invalid OWNER.DER must invalidate the snapshot, not fall
+  * back to the factory key like an absent owner key. */
+ int owner=node_path_index("VORAMNIA/OWNER.DER");assert(owner>=0);
+ nodes[owner].len=0;assert(efi_update_snapshot((handle)&image,&system_table,&snap)==0);
+ nodes[owner].len=45;memset(nodes[owner].data,0,45);assert(efi_update_snapshot((handle)&image,&system_table,&snap)==0);
+ memcpy(nodes[owner].data,owner_der,44);nodes[owner].len=44;
+ memset(nodes[owner].data,0x11,44);assert(efi_update_snapshot((handle)&image,&system_table,&snap)==0);
+ memcpy(nodes[owner].data,owner_der,44);
+ assert(efi_update_snapshot((handle)&image,&system_table,&snap)==1);
+
+ /* An invalid PIN key in the active version directory is also refused. */
+ char pin_path[160];snprintf(pin_path,sizeof pin_path,"VORAMNIA/VERSIONS/%s/PIN.DER",active_sha);
+ unsigned char bad_pin[44]={0};put_file(pin_path,bad_pin,44);
+ assert(efi_update_snapshot((handle)&image,&system_table,&snap)==0);
+ nodes[node_path_index(pin_path)].used=0;
+ assert(efi_update_snapshot((handle)&image,&system_table,&snap)==1);
+
+ /* Absent OWNER.DER uses the factory key for both paths. */
+ setup_usb(0);
+ assert(efi_update_snapshot((handle)&image,&system_table,&snap)==1);
+ assert(snap.valid&&!snap.has_owner);
+ assert(!memcmp(snap.trusted_key_der,factory_der,44));
+ assert(!memcmp(snap.factory_key_der,factory_der,44));
+
+ /* Invalid factory key and malformed marker are refused by the snapshot. */
+ setup_usb(1);
+ int fk=node_path_index("VORAMNIA/KEY.DER");assert(fk>=0);
+ unsigned char saved_key[44];memcpy(saved_key,nodes[fk].data,44);
+ nodes[fk].data[0]^=1;assert(efi_update_snapshot((handle)&image,&system_table,&snap)==0);
+ memcpy(nodes[fk].data,saved_key,44);
+ int marker=node_path_index("VORAMNIA/FACTORY.TXT");assert(marker>=0);
+ nodes[marker].data[0]='X';assert(efi_update_snapshot((handle)&image,&system_table,&snap)==0);
+ nodes[marker].data[0]='V';assert(efi_update_snapshot((handle)&image,&system_table,&snap)==1);
+
+ /* A failed write during apply must not delete or corrupt the active boot
+  * file. The UEFI store writes a verified temporary file before replacing. */
+ setup_usb(1);
+ queue_key(0,'a');queue_key(0,'y');queue_key(0x17,0x1b);
+ fail_writes=1;
+ efi_signed_update_screen((handle)&image,&system_table);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+ scan_no_temps();
+
+ /* A normal apply swaps in the candidate and leaves no temporary files. */
+ setup_usb(1);
+ queue_key(0,'a');queue_key(0,'y');queue_key(0x17,0x1b);
+ fail_writes=0;
+ efi_signed_update_screen((handle)&image,&system_table);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",candidate_payload,256));
+ scan_no_temps();
+
+ /* A failed first rename (active -> backup) leaves the active file intact. */
+ setup_usb(1);
+ queue_key(0,'a');queue_key(0,'y');queue_key(0x17,0x1b);
+ fail_setinfo_at=0;
+ efi_signed_update_screen((handle)&image,&system_table);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+ scan_no_temps();
+
+ /* A failed second rename (temp -> active) restores the backup. */
+ setup_usb(1);
+ queue_key(0,'a');queue_key(0,'y');queue_key(0x17,0x1b);
+ fail_setinfo_at=1;
+ efi_signed_update_screen((handle)&image,&system_table);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+ scan_no_temps();
+
+ puts("PASS: UEFI snapshot trust keys, invalid owner refusal, active file preserved on write/rename failure, and clean temp swap");
+ return 0;
+}

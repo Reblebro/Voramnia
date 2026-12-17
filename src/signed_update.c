@@ -50,8 +50,11 @@ static int hex_sha(const char*s,unsigned char out[32]){
  for(unsigned i=0;i<32;i++)out[i]=(unsigned char)((hex_digit(s[2*i])<<4)|hex_digit(s[2*i+1]));
  return 1;
 }
+int signed_update_validate_key(const unsigned char*p,size_t n){
+ return p&&n==SIGNED_UPDATE_KEY_SIZE&&equal(p,der_prefix,sizeof der_prefix);
+}
 static int parse_der_key(const unsigned char*p,size_t n,unsigned char key[32]){
- if(n!=SIGNED_UPDATE_KEY_SIZE||!equal(p,der_prefix,sizeof der_prefix))return 0;
+ if(!signed_update_validate_key(p,n))return 0;
  copy_bytes(key,p+sizeof der_prefix,32);return 1;
 }
 static int read_key(const struct signed_update_io*io,const char*path,unsigned char key[32]){
@@ -135,12 +138,15 @@ static enum signed_update_status verify_bundle(const struct signed_update_io*io,
  return load_payload(io,dir,out,workspace,cap);
 }
 
-static int parse_factory(const unsigned char*raw,size_t n,char sha[65]){
- if(n!=80)return 0;
+int signed_update_parse_factory(const unsigned char*raw,size_t n,char sha[65]){
+ if(!raw||!sha||n!=80)return 0;
  if(!equal(raw,factory_magic,sizeof factory_magic)||raw[14]!='\n'||raw[79]!='\n')return 0;
  for(unsigned i=0;i<64;i++){if(hex_digit((char)raw[15+i])<0)return 0;sha[i]=(char)raw[15+i];}
  sha[64]=0;
  return 1;
+}
+static int parse_factory(const unsigned char*raw,size_t n,char sha[65]){
+ return signed_update_parse_factory(raw,n,sha);
 }
 
 static enum signed_update_status verify_factory(const struct signed_update_io*io,unsigned char*workspace,
@@ -278,7 +284,8 @@ enum signed_update_status signed_update_stage(const struct signed_update_io*io,u
  if(!version_dir(dir,sizeof dir,incoming.sha_hex)){if(out)out->status=SU_IO_ERROR;return SU_IO_ERROR;}
  struct package staged;
  st=verify_bundle(io,dir,key,workspace,cap,&staged);
- if(st==SU_OK&&staged.version==incoming.version){
+ if(st==SU_OK&&staged.version==incoming.version&&staged.size==incoming.size&&
+    equal(staged.sha,incoming.sha,32)){
   if(out)out->status=SU_STAGED;
   return SU_STAGED;
  }
@@ -288,7 +295,8 @@ enum signed_update_status signed_update_stage(const struct signed_update_io*io,u
  if(!enough_space(io,needed,&st)){if(out)out->status=st;return st;}
  if(!write_staged(io,&incoming,workspace)){if(out)out->status=SU_IO_ERROR;return SU_IO_ERROR;}
  st=verify_bundle(io,dir,key,workspace,cap,&staged);
- if(st!=SU_OK){if(out)out->status=SU_IO_ERROR;return SU_IO_ERROR;}
+ if(st!=SU_OK||staged.version!=incoming.version||staged.size!=incoming.size||
+    !equal(staged.sha,incoming.sha,32)){if(out)out->status=SU_IO_ERROR;return SU_IO_ERROR;}
  if(out)out->status=SU_STAGED;
  return SU_STAGED;
 }

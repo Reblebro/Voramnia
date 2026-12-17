@@ -50,6 +50,7 @@ typedef status (*wait_fn)(size_t,handle*,size_t*);
 enum { BS_HANDLE_PROTOCOL=16 };
 enum { MODE_READ=1, MODE_WRITE=2, ATTR_DIRECTORY=0x10, ATTR_ARCHIVE=0x20 };
 #define MODE_CREATE 0x8000000000000000ULL
+#define EFI_NOT_FOUND 0x800000000000000eULL
 static const struct guid loaded_id={0x5b1b31a1,0x9562,0x11d2,{0x8e,0x3f,0,0xa0,0xc9,0x69,0x72,0x3b}};
 static const struct guid fs_id={0x964e5b22,0x6459,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
 static const struct guid file_info_id={0x09576e92,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
@@ -146,10 +147,99 @@ static int write_file(void*context,const char*path,const unsigned char*buf,size_
  return ok;
 }
 
+static int sibling_path(const char*path,const char*suffix,char*out,size_t cap){
+ if(!path||!suffix||!out||!cap)return 0;
+ size_t n=0;
+ while(path[n]){if(n+1>=cap)return 0;out[n]=path[n];n++;}
+ for(size_t i=0;suffix[i];i++){if(n+1>=cap)return 0;out[n++]=suffix[i];}
+ out[n]=0;return 1;
+}
+static int delete_path(struct efi_store*st,const char*path){
+ uint16_t name[128];struct efi_file*file=0;
+ if(!st||!st->root||!path||!ascii_path(path,name))return 0;
+ status r=st->root->open(st->root,&file,name,MODE_READ|MODE_WRITE,0);
+ if(EFI_ERROR(r)||!file)return r==EFI_NOT_FOUND?1:0;
+ status d=file->delete_file(file);
+ if(EFI_ERROR(d)){if(file->close)file->close(file);return 0;}
+ return 1;
+}
+static int path_exists(struct efi_store*st,const char*path,int*exists){
+ uint16_t name[128];struct efi_file*file=0;
+ if(!exists||!st||!st->root||!path||!ascii_path(path,name))return 0;
+ *exists=0;
+ status r=st->root->open(st->root,&file,name,MODE_READ,0);
+ if(EFI_ERROR(r)||!file)return r==EFI_NOT_FOUND?1:0;
+ if(file->close&&EFI_ERROR(file->close(file)))return 0;
+ *exists=1;return 1;
+}
+static int rename_path(struct efi_store*st,const char*src_path,const char*dst_path){
+ uint16_t src[128];struct efi_file*file=0;
+ if(!st||!st->root||!src_path||!dst_path||!ascii_path(src_path,src))return 0;
+ status r=st->root->open(st->root,&file,src,MODE_READ|MODE_WRITE,0);
+ if(EFI_ERROR(r)||!file)return 0;
+ unsigned char info[512];size_t info_size=sizeof info;
+ r=file->get_info(file,&file_info_id,&info_size,info);
+ if(EFI_ERROR(r)||info_size<sizeof(struct efi_file_info_header)||info_size>sizeof info){
+  if(file->close)file->close(file);return 0;
+ }
+ const char*base=dst_path;for(const char*p=dst_path;*p;p++)if(*p=='/')base=p+1;
+ uint16_t name[64];size_t n=0;
+ while(base[n]){
+  unsigned char c=(unsigned char)base[n];
+  if(n+1>=sizeof name/sizeof name[0]||c<32||c>126||c=='\\'||c=='/'||c==':'||c=='*'||c=='?'||c=='"'||c=='<'||c=='>'||c=='|'){
+   if(file->close)file->close(file);return 0;
+  }
+  name[n]=(uint16_t)c;n++;
+ }
+ if(!n){if(file->close)file->close(file);return 0;}
+ name[n]=0;
+ const size_t need=sizeof(struct efi_file_info_header)+(n+1)*sizeof(uint16_t);
+ if(need>sizeof info){if(file->close)file->close(file);return 0;}
+ struct efi_file_info_header*head=(struct efi_file_info_header*)info;
+ head->size=need;
+ unsigned char*dst=info+sizeof(struct efi_file_info_header);
+ for(size_t i=0;i<=n;i++){dst[2*i]=(unsigned char)(name[i]&255);dst[2*i+1]=(unsigned char)(name[i]>>8);}
+ r=file->set_info(file,&file_info_id,need,info);
+ int closed=!file->close||!EFI_ERROR(file->close(file));
+ return !EFI_ERROR(r)&&closed;
+}
+static int file_matches(struct efi_store*st,const char*path,const unsigned char*buf,size_t len){
+ uint16_t name[128];struct efi_file*file=0;unsigned char info[1024];size_t info_size=sizeof info;
+ if(!st||!st->root||!path||(!buf&&len)||!ascii_path(path,name))return 0;
+ if(EFI_ERROR(st->root->open(st->root,&file,name,MODE_READ,0))||!file)return 0;
+ if(EFI_ERROR(file->get_info(file,&file_info_id,&info_size,info))||info_size<sizeof(struct efi_file_info_header)){
+  if(file->close)file->close(file);return 0;
+ }
+ struct efi_file_info_header*head=(struct efi_file_info_header*)info;
+ if(head->file_size!=len){if(file->close)file->close(file);return 0;}
+ unsigned char chunk[512];size_t offset=0;int ok=1;
+ while(offset<len){
+  size_t want=len-offset<sizeof chunk?len-offset:sizeof chunk,got=want;
+  if(EFI_ERROR(file->read(file,&got,chunk))||got!=want){ok=0;break;}
+  for(size_t i=0;i<got;i++)if(chunk[i]!=buf[offset+i]){ok=0;break;}
+  if(!ok)break;
+  offset+=got;
+ }
+ if(file->close&&EFI_ERROR(file->close(file)))ok=0;
+ return ok;
+}
 static int replace_file(void*context,const char*path,const unsigned char*buf,size_t len){
- /* UEFI Simple File System has no portable atomic rename. The staged and
-  * factory copies stay intact; a torn activation is restored by rollback. */
- return write_file(context,path,buf,len);
+ struct efi_store*st=context;
+ if(!st||!st->root||!path||(!buf&&len))return 0;
+ char temp[180],backup[180];
+ if(!sibling_path(path,".TMP",temp,sizeof temp)||!sibling_path(path,".OLD",backup,sizeof backup))return 0;
+ if(!write_file(context,temp,buf,len)){delete_path(st,temp);return 0;}
+ if(!file_matches(st,temp,buf,len)){delete_path(st,temp);return 0;}
+ int existed=0;
+ if(!path_exists(st,path,&existed)){delete_path(st,temp);return 0;}
+ if(!delete_path(st,backup)){delete_path(st,temp);return 0;}
+ if(existed&&!rename_path(st,path,backup)){delete_path(st,temp);return 0;}
+ if(!rename_path(st,temp,path)){
+  if(existed)rename_path(st,backup,path);
+  delete_path(st,temp);return 0;
+ }
+ if(existed&&!delete_path(st,backup))return 0;
+ return 1;
 }
 
 static int free_bytes(void*context,uint64_t*out){
@@ -417,9 +507,10 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
    req.stage=pending_stage_cb;req.stage_ctx=&pending_update;
    struct native_init_report init;
    native_preboot_update_run(&local,&creds,&req,&init);
+   const int quarantine=native_init_quarantined(&init);
    wifi_credentials_destroy(&creds);
    struct signed_update_report su;
-   if(init.update_status==WU_STAGED){
+   if(init.update_status==WU_STAGED&&!quarantine&&init.result==IWL_BOOT_JOIN_ACTIVE_DONE){
     if(!pending_update.ready){
      init.update_status=WU_STORE_ERROR;init.update_stage=SU_NOT_STAGED;
     }else{
@@ -428,15 +519,25 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
      else if(pst==SU_IO_ERROR||pst==SU_NO_SPACE){init.update_status=WU_STORE_ERROR;init.update_stage=(uint8_t)pst;}
      else{init.update_status=WU_VERIFY_REFUSED;init.update_stage=(uint8_t)pst;}
     }
+   }else if(init.update_status==WU_STAGED){
+    init.update_status=WU_STORE_ERROR;init.update_stage=SU_NOT_STAGED;
    }
+   pending_update.ready=0;
+   if(quarantine){init.update_status=WU_NO_ACTION;init.update_stage=0;}
+   const int staged=init.update_status==WU_STAGED&&!native_init_quarantined(&init);
    char line[INIT_REPORT_LEN];native_init_text(&init,line);
    say_ascii(s,line);
    say_ascii(s,native_init_update_detail(&init));
-   if(init.update_status==WU_STAGED)
+   if(staged)
     say(s,L"Signed package staged on this USB. Press A, then Y, to apply. Factory Trial 10 is unchanged.\r\n");
    else
     say(s,L"Nothing changed the active boot file or factory copy.\r\n");
    draw_native_init(b,&init);
+   if(native_init_quarantined(&init)){
+    say(s,L"DMA STOP UNCERTAIN. POWER OFF REQUIRED. NO USB WRITE.\r\n");
+    __asm__ volatile("cli":::"memory");
+    for(;;)__asm__ volatile("hlt":::"memory");
+   }
    if(!wait_key(s,&key)){say(s,L"INPUT UNAVAILABLE. NOTHING CHANGED.\r\n");break;}
    have_key=1;
    continue;
@@ -486,13 +587,6 @@ static int path_join(char*out,size_t cap,const char*a,const char*b,const char*c)
 static int bytes_equal(const char*a,const char*b,size_t n){
  for(size_t i=0;i<n;i++)if(a[i]!=b[i])return 0;return 1;
 }
-static int hex_ok(const unsigned char*p,size_t n){
- for(size_t i=0;i<n;i++){
-  const unsigned char c=p[i];
-  if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return 0;
- }
- return 1;
-}
 static void hex_encode(const unsigned char in[32],char out[65]){
  static const char digits[]="0123456789abcdef";
  for(unsigned i=0;i<32;i++){out[2*i]=digits[in[i]>>4];out[2*i+1]=digits[in[i]&15];}
@@ -516,13 +610,18 @@ int efi_update_snapshot(handle image,struct system_table*s,struct update_snapsho
  int ok=0;
  char path[176];
  unsigned char digest[32];
- if(!read_exact(&store,"VORAMNIA/OWNER.DER",out->key_der,SIGNED_UPDATE_KEY_SIZE)){
-  if(!read_exact(&store,"VORAMNIA/KEY.DER",out->key_der,SIGNED_UPDATE_KEY_SIZE))goto done;
- }else out->has_owner=1;
+ size_t got=0;
+ int r=read_file(&store,"VORAMNIA/OWNER.DER",out->trusted_key_der,SIGNED_UPDATE_KEY_SIZE,&got);
+ if(r==1){
+  if(got!=SIGNED_UPDATE_KEY_SIZE||!signed_update_validate_key(out->trusted_key_der,got))goto done;
+  out->has_owner=1;
+ }else if(r!=0)goto done;
+ got=0;
+ r=read_file(&store,"VORAMNIA/KEY.DER",out->factory_key_der,SIGNED_UPDATE_KEY_SIZE,&got);
+ if(r!=1||got!=SIGNED_UPDATE_KEY_SIZE||!signed_update_validate_key(out->factory_key_der,got))goto done;
+ if(!out->has_owner)for(size_t i=0;i<SIGNED_UPDATE_KEY_SIZE;i++)out->trusted_key_der[i]=out->factory_key_der[i];
  if(!read_exact(&store,"VORAMNIA/FACTORY.TXT",out->factory_marker,sizeof out->factory_marker))goto done;
- if(out->factory_marker[14]!='\n'||out->factory_marker[79]!='\n')goto done;
- if(!hex_ok(out->factory_marker+15,64))goto done;
- text_copy(out->factory_sha,(const char*)out->factory_marker+15,64);out->factory_sha[64]=0;
+ if(!signed_update_parse_factory(out->factory_marker,sizeof out->factory_marker,out->factory_sha))goto done;
  if(!read_payload(&store,"EFI/BOOT/BOOTX64.EFI",out->active_payload,sizeof out->active_payload,&out->active_len))goto done;
  update_sha256(out->active_payload,out->active_len,digest);hex_encode(digest,out->active_sha);
  if(!path_join(path,sizeof path,"VORAMNIA/VERSIONS",out->active_sha,"BOOTX64.EFI"))goto done;
@@ -537,8 +636,10 @@ int efi_update_snapshot(handle image,struct system_table*s,struct update_snapsho
  if(!path_join(path,sizeof path,"VORAMNIA/VERSIONS",out->active_sha,"PIN.DER"))goto done;
  size_t pin_len=0;
  const int pin=read_file(&store,path,out->pin_der,sizeof out->pin_der,&pin_len);
- if(pin==1&&pin_len==SIGNED_UPDATE_KEY_SIZE)out->has_pin=1;
- else if(pin!=0)goto done;
+ if(pin==1){
+  if(pin_len!=SIGNED_UPDATE_KEY_SIZE||!signed_update_validate_key(out->pin_der,pin_len))goto done;
+  out->has_pin=1;
+ }else if(pin!=0)goto done;
  if(!path_join(path,sizeof path,"VORAMNIA/VERSIONS",out->factory_sha,"BOOTX64.EFI"))goto done;
  if(!read_payload(&store,path,out->factory_payload,sizeof out->factory_payload,&out->factory_len))goto done;
  update_sha256(out->factory_payload,out->factory_len,digest);hex_encode(digest,check);

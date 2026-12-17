@@ -52,11 +52,11 @@ static int read_file(void*ctx,const char*path,unsigned char*buf,size_t cap,size_
  const struct update_snapshot*snap=s->snap;
  if(text_equal(path,"VORAMNIA/OWNER.DER",18)){
   if(!snap||!snap->valid||!snap->has_owner)return 0;
-  return serve(snap->key_der,SIGNED_UPDATE_KEY_SIZE,buf,cap,got);
+  return serve(snap->trusted_key_der,SIGNED_UPDATE_KEY_SIZE,buf,cap,got);
  }
  if(text_equal(path,"VORAMNIA/KEY.DER",16)){
   if(!snap||!snap->valid)return 0;
-  return serve(snap->key_der,SIGNED_UPDATE_KEY_SIZE,buf,cap,got);
+  return serve(snap->factory_key_der,SIGNED_UPDATE_KEY_SIZE,buf,cap,got);
  }
  if(text_equal(path,"VORAMNIA/FACTORY.TXT",20)){
   if(!snap||!snap->valid)return 0;

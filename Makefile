@@ -295,6 +295,9 @@ build/test_iwl8265_active_join_screen: tests/test_iwl8265_join_screen.c src/grap
 build/test_iwl8265_net_update_screen: tests/test_iwl8265_join_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c $(wildcard src/*.h)
 	mkdir -p build
 	cc -O2 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -DVORAMNIA_USB_TRIAL -DVORAMNIA_NATIVE_8265_LAB -DVORAMNIA_NATIVE_8265_TRIAL -DVORAMNIA_8265_DMA_PREFLIGHT -DVORAMNIA_8265_INIT_TRIAL -DVORAMNIA_8265_COMMAND_LAB -DVORAMNIA_8265_CAL_LAB -DVORAMNIA_8265_RUNTIME_LAB -DVORAMNIA_8265_SURVEY_LAB -DVORAMNIA_8265_ROUTE_DETAIL_LAB -DVORAMNIA_8265_FIXED_SLOT_LAB -DVORAMNIA_8265_BRIDGE_IRQ_LAB -DVORAMNIA_8265_CONTINUE_LAB -DVORAMNIA_8265_JOIN_LAB -DVORAMNIA_8265_ACTIVE_JOIN_LAB -DVORAMNIA_8265_NET_UPDATE_LAB -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional -Isrc tests/test_iwl8265_join_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o $@
+build/test_uefi_signed_update: tests/test_uefi_signed_update.c src/uefi_signed_update.c src/signed_update.c src/native_update_store.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c $(wildcard src/*.h)
+	mkdir -p build
+	$(HOSTCC) $(HOST_TEST_CFLAGS) -Wno-misleading-indentation -fshort-wchar -DVORAMNIA_USB_TRIAL -DVORAMNIA_SIGNED_USB_UPDATE -DVORAMNIA_8265_NET_UPDATE_LAB -Isrc -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional tests/test_uefi_signed_update.c src/uefi_signed_update.c src/signed_update.c src/native_update_store.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o $@
 build/test_wifi_update: tests/test_wifi_update.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c $(wildcard src/*.h)
 	mkdir -p build
 	$(HOSTCC) $(HOST_TEST_CFLAGS) -Isrc tests/test_wifi_update.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c -o $@
@@ -327,7 +330,7 @@ test-8265-init-session: build/test_iwl8265_cmd_hw
 	test -n "$(IWL8265_FIRMWARE)"
 	./build/test_iwl8265_cmd_hw "$(IWL8265_FIRMWARE)"
 
-test: all build/test_iwl8265_cmd_hw build/test_iwl8265_active_join_screen build/test_iwl8265_active_join $(NET_UPDATE_TEST_DEPS) $(PERSIST_UPDATE_TEST_DEPS)
+test: all build/test_iwl8265_cmd_hw build/test_iwl8265_active_join_screen build/test_iwl8265_active_join build/test_uefi_signed_update $(NET_UPDATE_TEST_DEPS) $(PERSIST_UPDATE_TEST_DEPS)
 	python3 tests/test_gate.py
 	python3 tests/test_try_voramnia.py
 	python3 tests/test_owner_vm.py
@@ -441,6 +444,7 @@ test: all build/test_iwl8265_cmd_hw build/test_iwl8265_active_join_screen build/
 	python3 tests/test_offline_mailbox.py
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional tests/test_signed_update.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o build/test_signed_update
 	./build/test_signed_update
+	./build/test_uefi_signed_update
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional tests/signed_update_host.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o build/signed_update_host
 	python3 tests/test_signed_update_install.py
 	python3 tests/test_image.py build/voramnia.img build/EFI/BOOT/BOOTX64.EFI
