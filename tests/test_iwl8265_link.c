@@ -88,7 +88,8 @@ static int write(void*c,uint32_t a,uint32_t v){
  }
  if(a==0x1bc4||a==0x1bc0)assert(!(m.cmd&4)&&!m.csr[0x1c00/4]);
  if(a==0x1c00){
-  assert((m.cmd&4)&&m.buf_live&&m.csr[0x197c/4]==WARM_PTR);
+  if(v)assert((m.cmd&4)&&m.buf_live&&m.csr[0x197c/4]==WARM_PTR);
+  else assert(m.held&&m.buf_live); /* Stop before bus mastering. */
   m.csr[0x1c44/4]=v?0:1u<<24;
  }
  if(a==0x1e20&&v){

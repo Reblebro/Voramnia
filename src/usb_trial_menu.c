@@ -1,4 +1,7 @@
 #include "usb_trial_menu.h"
+#ifdef VORAMNIA_SIGNED_USB_UPDATE
+#include "uefi_signed_update.h"
+#endif
 
 struct input_key { uint16_t scan, unicode; };
 struct text_in {
@@ -13,7 +16,7 @@ enum { BS_CREATE_EVENT = 7, BS_SET_TIMER = 8, BS_WAIT_FOR_EVENT = 9,
 #define EVT_TIMER 0x80000000u
 enum { TIMER_RELATIVE = 2, SCAN_ESCAPE = 0x17 };
 enum check_mode { BOOT_MENU, INPUT_TEST, RESULT_PAUSE, LAB_CONFIRM };
-enum choice { CONTINUE, ENTER_DIAGNOSTIC, KEY_RECEIVED, CANCEL, ENTER_FIRMWARE, ENTER_NATIVE };
+enum choice { CONTINUE, ENTER_DIAGNOSTIC, KEY_RECEIVED, CANCEL, ENTER_FIRMWARE, ENTER_NATIVE, ENTER_UPDATE };
 
 typedef status (*event_create)(uint32_t, size_t, void *, void *, handle *);
 typedef status (*event_timer)(handle, uint32_t, uint64_t);
@@ -63,6 +66,11 @@ static enum choice read_choice(struct system_table *s, struct text_in *in,
                 result = ENTER_DIAGNOSTIC;
                 break;
             }
+#ifdef VORAMNIA_SIGNED_USB_UPDATE
+            if(mode==BOOT_MENU&&(key.unicode=='u'||key.unicode=='U')){
+                result=ENTER_UPDATE;break;
+            }
+#endif
         }
     }
     ((event_close)b->fn[BS_CLOSE_EVENT])(deadline);
@@ -80,7 +88,10 @@ static int pointer_present(struct system_table *s) {
     return !EFI_ERROR(locate(&absolute, 0, &protocol)) && protocol;
 }
 
-int usb_trial_menu(struct system_table *s,unsigned *keyboard,unsigned *pointer) {
+int usb_trial_menu(handle image,struct system_table *s,unsigned *keyboard,unsigned *pointer) {
+#ifndef VORAMNIA_SIGNED_USB_UPDATE
+    (void)image;
+#endif
     struct text_in *in = s->conin;
     *keyboard = in&&in->read&&in->wait_for_key ? 1 : 0;
     *pointer = pointer_present(s);
@@ -89,7 +100,14 @@ int usb_trial_menu(struct system_table *s,unsigned *keyboard,unsigned *pointer) 
     struct boot_services *b = s->boot;
     if (!b->fn[BS_CREATE_EVENT] || !b->fn[BS_SET_TIMER] ||
         !b->fn[BS_WAIT_FOR_EVENT] || !b->fn[BS_CLOSE_EVENT]) return 1;
+#ifdef VORAMNIA_SIGNED_USB_UPDATE
+    say(s,L"\r\nVoramnia Signed USB Update 1\r\n");
+    say(s,L"Local owner action only. No automatic download or install.\r\n");
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
+    say(s,L"R: firmware input desktop  N: native desktop\r\n");
+#endif
+    say(s,L"U: signed update (stage, apply, factory restore)\r\n");
+#elif defined(VORAMNIA_FIRMWARE_DESKTOP)
     say(s,L"\r\nVoramnia USB Trial 10 - no disk writes\r\n");
     say(s,L"R: firmware input desktop  N: native desktop\r\n");
 #else
@@ -114,6 +132,13 @@ int usb_trial_menu(struct system_table *s,unsigned *keyboard,unsigned *pointer) 
             choice = read_choice(s, in, 10, RESULT_PAUSE);
         }
     }
+#ifdef VORAMNIA_SIGNED_USB_UPDATE
+    if(choice==ENTER_UPDATE){
+        efi_signed_update_screen(image,s);
+        say(s,L"Update screen closed. Press ENTER to boot the current build, or power off to boot an applied update.\r\n");
+        choice=read_choice(s,in,10,RESULT_PAUSE);
+    }
+#endif
     if (choice == CANCEL) {
         say(s, L"Voramnia trial canceled; returning to firmware.\r\n");
         return 0;

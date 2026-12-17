@@ -1,5 +1,11 @@
 #include "iwl8265_runtime_session.h"
 #include "iwl8265_boot_stream.h"
+#ifdef VORAMNIA_8265_JOIN_LAB
+#include "wifi_crypto.h"
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+#include "iwl8265_join_transport.h"
+#endif
 
 static int apart(uint64_t a,size_t n,uint64_t b,size_t m){
  return n<=UINT64_MAX-a&&m<=UINT64_MAX-b&&(a+n<=b||b+m<=a);
@@ -66,6 +72,107 @@ static enum iwl_runtime_result scan(struct iwl8265_runtime_session*rt,
   if(!advanced)return IWL_RT_SURVEY_TIMEOUT;
  }
  return IWL_RT_SURVEY_FAILED;
+}
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+static enum iwl_runtime_result join_failure(const struct iwl8265_join_transport*j){
+ if(j->error==IWL_JOIN_ERR_TIMEOUT)return IWL_RT_JOIN_ACTIVE_TIMEOUT;
+ if(j->error==IWL_JOIN_ERR_REJECTED||j->error==IWL_JOIN_ERR_BAD_MIC||
+    j->error==IWL_JOIN_ERR_WRONG_SECURITY||j->error==IWL_JOIN_ERR_REPLAY||
+    j->error==IWL_JOIN_ERR_BAD_FRAME)return IWL_RT_JOIN_ACTIVE_REJECTED;
+ return IWL_RT_JOIN_ACTIVE_FAILED;
+}
+static enum iwl_runtime_result join_run(struct iwl8265_runtime_session*rt,
+ const struct iwl8265_init_session*init,const struct iwl8265_init_ops*o,
+ struct iwl8265_cmd_hw*hw,const struct iwl_boot_window*stage,unsigned*budget){
+ const struct wifi_credentials*c=o->join_credentials;
+ if(!c||!o->join_nonce)return IWL_RT_JOIN_ACTIVE_FAILED;
+ struct iwl8265_scan_target target;
+ enum iwl8265_scan_match match=IWL_SCAN_MATCH_NONE;
+ if(!iwl8265_scan_select(&rt->transport.survey,c->ssid,c->ssid_len,&target,&match)||
+    match==IWL_SCAN_MATCH_NONE)return IWL_RT_JOIN_NO_NETWORK;
+ if(match==IWL_SCAN_MATCH_NOT_WPA2)return IWL_RT_JOIN_NOT_WPA2;
+ uint8_t snonce[32];
+ if(o->join_nonce(o->join_nonce_ctx,snonce)!=1)return IWL_RT_JOIN_ACTIVE_FAILED;
+ uint8_t sta[6]={0x02,snonce[0],snonce[1],snonce[2],snonce[3],snonce[4]};
+ if(!iwl8265_join_begin(&rt->join,c,target.bssid,target.channel,sta,snonce,
+      (uint8_t)init->scan_board.tx_ant,(uint8_t)init->scan_board.rx_ant,o->epoch)){
+  wifi_secure_wipe(snonce,sizeof snonce);return IWL_RT_JOIN_ACTIVE_FAILED;
+ }
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+ if(o->update_request&&!iwl8265_join_set_update(&rt->join,o->update_request)){
+  wifi_secure_wipe(snonce,sizeof snonce);return IWL_RT_JOIN_ACTIVE_FAILED;
+ }
+#endif
+ wifi_secure_wipe(snonce,sizeof snonce);
+ for(unsigned i=0;i<6;i++)rt->join_bssid[i]=target.bssid[i];
+ rt->join_channel=target.channel;rt->join_matched=1;
+ if(!iwl8265_command_join(hw->cmd,&rt->join)||
+    !iwl8265_cmd_hw_join_bind(hw,&rt->join,stage->host,stage->bytes,stage->bus))
+  return IWL_RT_JOIN_ACTIVE_FAILED;
+ const struct iwl8265_boot_ops*b=o->boot;
+ unsigned limit=IWL_CMD_LIMIT*4;
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+ if(o->update_request){limit+=4096u;*budget+=30000u;}
+#endif
+ for(unsigned iter=0;iter<limit&&*budget;iter++){
+  if(rt->join.step==IWL_JOIN_DONE)return IWL_RT_JOIN_ACTIVE_DONE;
+  if(rt->join.step==IWL_JOIN_FAILED)return join_failure(&rt->join);
+  if(iwl8265_join_command_ready(&rt->join)){
+   if(hw->cmd->state==IWL_CMD_CAL_WAIT)hw->cmd->state=IWL_CMD_IDLE;
+   if(hw->cmd->state!=IWL_CMD_IDLE)return IWL_RT_JOIN_ACTIVE_FAILED;
+   if(!*budget)return IWL_RT_JOIN_ACTIVE_TIMEOUT;
+   if(b->wait.begin(b->ctx,IWL_INIT_REPLY_US)!=1||b->wait.poll(b->ctx,1)!=IWL_WAIT_READY||
+      !iwl8265_cmd_hw_issue(hw))return IWL_RT_JOIN_ACTIVE_FAILED;
+   enum iwl_nvm_result r=IWL_NVM_IGNORE;
+   for(unsigned t=0;t<IWL_INIT_REPLY_US/IWL_FW_ALIVE_STEP&&*budget;t++){
+    --*budget;
+    if(b->sync_rx(b->ctx,IWL_FW_ALIVE_STEP)!=1)return IWL_RT_JOIN_ACTIVE_FAILED;
+    const enum iwl_wait_state wait=b->wait.poll(b->ctx,1);
+    if(wait==IWL_WAIT_TIMEOUT)return IWL_RT_JOIN_ACTIVE_TIMEOUT;
+    if(wait!=IWL_WAIT_READY)return IWL_RT_JOIN_ACTIVE_FAILED;
+    r=iwl8265_cmd_hw_poll(hw);
+    if(r==IWL_NVM_ERROR)return IWL_RT_JOIN_ACTIVE_FAILED;
+    if(r!=IWL_NVM_IGNORE){
+     const enum iwl_wait_state done=b->wait.poll(b->ctx,1);
+     if(done==IWL_WAIT_TIMEOUT)return IWL_RT_JOIN_ACTIVE_TIMEOUT;
+     if(done!=IWL_WAIT_READY)return IWL_RT_JOIN_ACTIVE_FAILED;
+     break;
+    }
+   }
+   if(r==IWL_NVM_IGNORE)return IWL_RT_JOIN_ACTIVE_TIMEOUT;
+   if(rt->join.step==IWL_JOIN_FAILED)return join_failure(&rt->join);
+   continue;
+  }
+  if(iwl8265_join_tx_ready(&rt->join)){
+   if(hw->cmd->state==IWL_CMD_CAL_WAIT)hw->cmd->state=IWL_CMD_IDLE;
+   if(hw->cmd->state!=IWL_CMD_IDLE)return IWL_RT_JOIN_ACTIVE_FAILED;
+   if(!*budget)return IWL_RT_JOIN_ACTIVE_TIMEOUT;
+   if(!iwl8265_cmd_hw_join_tx(hw))return IWL_RT_JOIN_ACTIVE_FAILED;
+   continue;
+  }
+  if(iwl8265_join_waiting(&rt->join)){
+   if(hw->cmd->state!=IWL_CMD_CAL_WAIT)hw->cmd->state=IWL_CMD_CAL_WAIT;
+   if(!*budget)return IWL_RT_JOIN_ACTIVE_TIMEOUT;
+   if(b->wait.begin(b->ctx,IWL_INIT_REPLY_US)!=1||b->wait.poll(b->ctx,1)!=IWL_WAIT_READY)
+    return IWL_RT_JOIN_ACTIVE_FAILED;
+   const enum iwl_join_step before=rt->join.step;
+   int changed=0;
+   for(unsigned t=0;t<IWL_INIT_REPLY_US/IWL_FW_ALIVE_STEP&&*budget;t++){
+    --*budget;
+    if(b->sync_rx(b->ctx,IWL_FW_ALIVE_STEP)!=1)return IWL_RT_JOIN_ACTIVE_FAILED;
+    const enum iwl_wait_state wait=b->wait.poll(b->ctx,1);
+    if(wait==IWL_WAIT_TIMEOUT)break;
+    if(wait!=IWL_WAIT_READY)return IWL_RT_JOIN_ACTIVE_FAILED;
+    if(iwl8265_cmd_hw_poll(hw)==IWL_NVM_ERROR)return IWL_RT_JOIN_ACTIVE_FAILED;
+    if(rt->join.step!=before){changed=1;break;}
+   }
+   if(!changed&&!iwl8265_join_timeout(&rt->join))return join_failure(&rt->join);
+   continue;
+  }
+  return IWL_RT_JOIN_ACTIVE_FAILED;
+ }
+ return IWL_RT_JOIN_ACTIVE_TIMEOUT;
 }
 #endif
 enum iwl_runtime_result iwl8265_runtime_run(struct iwl8265_runtime_session*rt,
@@ -156,6 +263,10 @@ enum iwl_runtime_result iwl8265_runtime_run(struct iwl8265_runtime_session*rt,
 #ifdef VORAMNIA_8265_SURVEY_LAB
    if(result==IWL_RT_REPLAYED&&o->scan_policy)result=scan(rt,init,o,&profile,&hw,&budget);
 #endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+   if(result==IWL_RT_SURVEY_READY&&o->join_credentials)
+    result=join_run(rt,init,o,&hw,&w.cmd.stage,&budget);
+#endif
    goto stop;
   }
  }
@@ -170,6 +281,42 @@ stop:
 retire:
 #ifdef VORAMNIA_8265_SURVEY_LAB
  if(result==IWL_RT_SURVEY_READY&&!iwl8265_survey_present(&rt->transport,&rt->view))result=IWL_RT_SURVEY_FAILED;
+#ifdef VORAMNIA_8265_JOIN_LAB
+#ifndef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ /* Match only after the full device stop above. Do not start active station
+    commands: the next firmware path is not qualified by this lab. */
+ if(result==IWL_RT_SURVEY_READY&&o->join_credentials){
+  struct iwl8265_scan_target target;
+  enum iwl8265_scan_match match=IWL_SCAN_MATCH_NONE;
+  if(!iwl8265_scan_select(&rt->transport.survey,o->join_credentials->ssid,
+       o->join_credentials->ssid_len,&target,&match)||match==IWL_SCAN_MATCH_NONE)
+   result=IWL_RT_JOIN_NO_NETWORK;
+  else if(match==IWL_SCAN_MATCH_NOT_WPA2)result=IWL_RT_JOIN_NOT_WPA2;
+  else{
+   uint8_t pmk[32],any=0;
+   wifi_wpa2_pmk(o->join_credentials->pass,o->join_credentials->pass_len,
+    o->join_credentials->ssid,o->join_credentials->ssid_len,pmk);
+   for(unsigned i=0;i<sizeof pmk;i++)any|=pmk[i];
+   wifi_secure_wipe(pmk,sizeof pmk);
+   if(!any)result=IWL_RT_SURVEY_FAILED;
+   else{
+    for(unsigned i=0;i<6;i++)rt->join_bssid[i]=target.bssid[i];
+    rt->join_channel=target.channel;rt->join_matched=1;
+    result=IWL_RT_JOIN_GAP;
+   }
+  }
+ }
+#endif
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ rt->join_stage=(uint8_t)rt->join.step;
+ rt->join_error=rt->join.error;
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+ rt->update_status=rt->join.update_status;
+ rt->update_stage=rt->join.update_stage;
+#endif
+ iwl8265_join_wipe(&rt->join);
+#endif
  iwl8265_survey_wipe(&rt->transport);
 #endif
  /* The runtime ACKs do not authorize use after the queue stops. */

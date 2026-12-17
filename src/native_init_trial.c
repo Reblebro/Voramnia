@@ -7,6 +7,9 @@
 #ifdef VORAMNIA_8265_COMMAND_LAB
 #include "iwl8265_native_cmd_policy.h"
 #endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+#include "update_manifest.h"
+#endif
 
 #include "uefi_8265_firmware.h"
 enum { P_MEM=2, P_BME=4, P_INTX_OFF=0x400 };
@@ -190,6 +193,20 @@ static int preflight(void*ctx){
  const struct trial*t=ctx;
  return t->timer.kind&&t->seed&&t->dma.dmar;
 }
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+static int join_nonce(void*ctx,uint8_t out[32]){
+ struct trial*t=ctx;
+ uint32_t lo=0,hi=0;
+ __asm__ volatile("lfence; rdtsc; lfence":"=a"(lo),"=d"(hi)::"memory");
+ uint8_t seed[24]={0};
+ seed[0]=(uint8_t)lo;seed[1]=(uint8_t)(lo>>8);seed[2]=(uint8_t)(lo>>16);seed[3]=(uint8_t)(lo>>24);
+ seed[4]=(uint8_t)hi;seed[5]=(uint8_t)(hi>>8);seed[6]=(uint8_t)(hi>>16);seed[7]=(uint8_t)(hi>>24);
+ seed[8]=t->seed->bus;seed[9]=t->seed->slot;seed[10]=t->seed->function;
+ seed[11]=(uint8_t)t->command_epoch;seed[12]=(uint8_t)(t->command_epoch>>8);
+ update_sha256(seed,sizeof seed,out);
+ return 1;
+}
+#endif
 static int capture_aer(struct trial*t,unsigned p,struct pcie_aer_status*out){
  const struct pcie_ecam_view *w=t->port+p;
  const struct pcie_target *d=&w->device;
@@ -541,14 +558,68 @@ static enum iwl8265_boot_result runtime_result(enum iwl_runtime_result r){
  case IWL_RT_SURVEY_READY:return IWL_BOOT_SURVEY_READY;
  case IWL_RT_SURVEY_FAILED:return IWL_BOOT_SURVEY_FAILED;
  case IWL_RT_SURVEY_TIMEOUT:return IWL_BOOT_SURVEY_TIMEOUT;
+#ifdef VORAMNIA_8265_JOIN_LAB
+ case IWL_RT_JOIN_NO_NETWORK:return IWL_BOOT_JOIN_NO_NETWORK;
+ case IWL_RT_JOIN_NOT_WPA2:return IWL_BOOT_JOIN_NOT_WPA2;
+ case IWL_RT_JOIN_GAP:return IWL_BOOT_JOIN_GAP;
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ case IWL_RT_JOIN_ACTIVE_DONE:return IWL_BOOT_JOIN_ACTIVE_DONE;
+ case IWL_RT_JOIN_ACTIVE_FAILED:return IWL_BOOT_JOIN_ACTIVE_FAILED;
+ case IWL_RT_JOIN_ACTIVE_TIMEOUT:return IWL_BOOT_JOIN_ACTIVE_TIMEOUT;
+ case IWL_RT_JOIN_ACTIVE_REJECTED:return IWL_BOOT_JOIN_ACTIVE_REJECTED;
+#endif
+#endif
  case IWL_RT_ALIVE:return IWL_BOOT_RT_NO_ALIVE;
  case IWL_RT_SETUP:case IWL_RT_COMMAND:return IWL_BOOT_RT_FAILED;
  default:return IWL_BOOT_REJECTED;
  }
 }
 #endif
+#ifdef VORAMNIA_8265_CONTINUE_LAB
+/* Keep transport state in link.stage. Only the public report gets the finer
+ * post-ALIVE stage, so no existing callback or DMA guard changes meaning. */
+enum iwl8265_link_stage native_init_stage_for_result(enum iwl8265_boot_result r,
+                                                     enum iwl8265_link_stage fallback){
+ switch(r){
+ case IWL_BOOT_BOARD_READY:
+ case IWL_BOOT_COMMAND_FAILED:
+ case IWL_BOOT_COMMAND_TIMEOUT:
+ case IWL_BOOT_BAD_BOARD:return IWL_LINK_COMMAND;
+ case IWL_BOOT_CALIBRATED:
+ case IWL_BOOT_CAL_FAILED:
+ case IWL_BOOT_CAL_TIMEOUT:return IWL_LINK_CALIBRATION;
+ case IWL_BOOT_RT_REPLAYED:
+ case IWL_BOOT_RT_TIMEOUT:
+ case IWL_BOOT_RT_FAILED:return IWL_LINK_RUNTIME;
+ case IWL_BOOT_SURVEY_READY:
+ case IWL_BOOT_SURVEY_FAILED:
+ case IWL_BOOT_SURVEY_TIMEOUT:return IWL_LINK_SURVEY;
+#ifdef VORAMNIA_8265_JOIN_LAB
+ case IWL_BOOT_CREDENTIALS_CANCELED:
+ case IWL_BOOT_CREDENTIALS_UNAVAILABLE:return IWL_LINK_CREDENTIALS;
+ case IWL_BOOT_JOIN_NO_NETWORK:
+ case IWL_BOOT_JOIN_NOT_WPA2:return IWL_LINK_JOIN_MATCH;
+ case IWL_BOOT_JOIN_GAP:return IWL_LINK_JOIN_GAP;
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ case IWL_BOOT_JOIN_ACTIVE_DONE:
+ case IWL_BOOT_JOIN_ACTIVE_FAILED:
+ case IWL_BOOT_JOIN_ACTIVE_TIMEOUT:
+ case IWL_BOOT_JOIN_ACTIVE_REJECTED:return IWL_LINK_JOIN_ACTIVE;
+#endif
+#endif
+ default:return fallback; /* Keep WAIT_REPLY for a missing regular ALIVE. */
+ }
+}
+#endif
 static void native_firmware_run(const struct boot_info*b,struct pci_inventory*list,struct vm*v,struct physmem*m,
-                     int config_ok,int own_paging,unsigned runtime,struct native_init_report*out){
+                     int config_ok,int own_paging,unsigned runtime,
+#ifdef VORAMNIA_8265_JOIN_LAB
+                     const struct wifi_credentials *join_creds,
+#endif
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+                     const struct wifi_update_request *update_request,
+#endif
+                     struct native_init_report*out){
  (void)runtime;
  *out=(struct native_init_report){0};
  out->pci=config_ok?iwl_native_validate(&b->wlan,list,cfg_read,0):IWL_NATIVE_CONFIG_UNAVAILABLE;
@@ -611,6 +682,15 @@ static void native_firmware_run(const struct boot_info*b,struct pci_inventory*li
 #ifdef VORAMNIA_8265_SURVEY_LAB
   ,.scan_policy=runtime?IWL_SURVEY_BOOT_POLICY:0
 #endif
+#ifdef VORAMNIA_8265_JOIN_LAB
+  ,.join_credentials=runtime?join_creds:0
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+  ,.join_nonce=join_nonce,.join_nonce_ctx=&t
+#endif
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+  ,.update_request=runtime?update_request:0
+#endif
  };
 
  struct iwl8265_scan_board board;
@@ -620,6 +700,26 @@ static void native_firmware_run(const struct boot_info*b,struct pci_inventory*li
                     b->wlan_firmware,IWL8265_FIRMWARE_BYTES));
 #ifdef VORAMNIA_8265_SURVEY_LAB
   if(out->result==IWL_BOOT_SURVEY_READY)out->networks=runtime_session.view;
+#ifdef VORAMNIA_8265_JOIN_LAB
+  if(out->result==IWL_BOOT_JOIN_GAP
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+     ||out->result==IWL_BOOT_JOIN_ACTIVE_DONE||out->result==IWL_BOOT_JOIN_ACTIVE_FAILED||
+     out->result==IWL_BOOT_JOIN_ACTIVE_TIMEOUT||out->result==IWL_BOOT_JOIN_ACTIVE_REJECTED
+#endif
+    ){
+   out->join_matched=runtime_session.join_matched;
+   out->join_channel=runtime_session.join_channel;
+   for(unsigned i=0;i<6;i++)out->join_bssid[i]=runtime_session.join_bssid[i];
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+   out->join_stage=runtime_session.join_stage;
+   out->join_error=runtime_session.join_error;
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+   out->update_status=runtime_session.update_status;
+   out->update_stage=runtime_session.update_stage;
+#endif
+#endif
+  }
+#endif
 #endif
  }else
 #endif
@@ -628,7 +728,11 @@ static void native_firmware_run(const struct boot_info*b,struct pci_inventory*li
 #else
  out->result=iwl8265_native_boot_once(&t.dma,&ops,b->wlan_firmware,IWL8265_FIRMWARE_BYTES);
 #endif
+#ifdef VORAMNIA_8265_CONTINUE_LAB
+ out->stage=native_init_stage_for_result(out->result,t.link.stage);
+#else
  out->stage=t.link.stage;
+#endif
  out->chunks=t.fh.ticket;out->transfer=t.fh.phase;out->observations=t.fh.observations;
  out->faults=t.fh.faults;out->pci_faults=t.pci_faults;out->emergency=t.emergency;out->route=t.route.result;
 #ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
@@ -640,17 +744,83 @@ static void native_firmware_run(const struct boot_info*b,struct pci_inventory*li
 
 void native_init_run(const struct boot_info*b,struct pci_inventory*list,struct vm*v,struct physmem*m,
                     int config_ok,int own_paging,struct native_init_report*out){
- native_firmware_run(b,list,v,m,config_ok,own_paging,0,out);
+ native_firmware_run(b,list,v,m,config_ok,own_paging,0,
+#ifdef VORAMNIA_8265_JOIN_LAB
+  0,
+#endif
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+  0,
+#endif
+  out);
 #ifdef VORAMNIA_8265_RUNTIME_LAB
  /* A fresh one-boot owner must not touch any device or page if INIT
     could not stop its command engine, DMA, or attributable PCIe route. */
  if(out->result==IWL_BOOT_CALIBRATED&&init_session.runtime_ready)
-  native_firmware_run(b,list,v,m,config_ok,own_paging,1,out);
+  native_firmware_run(b,list,v,m,config_ok,own_paging,1,
+#ifdef VORAMNIA_8265_JOIN_LAB
+   0,
+#endif
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+   0,
+#endif
+   out);
 #endif
 }
+#ifdef VORAMNIA_8265_JOIN_LAB
+void native_init_join_credentials_failed(struct native_init_report*out,int unavailable){
+ if(!out)return;
+ *out=(struct native_init_report){0};
+ out->stage=IWL_LINK_CREDENTIALS;
+ out->result=unavailable?IWL_BOOT_CREDENTIALS_UNAVAILABLE:IWL_BOOT_CREDENTIALS_CANCELED;
+}
+void native_init_join_run(const struct boot_info*b,struct pci_inventory*list,struct vm*v,struct physmem*m,
+                     int config_ok,int own_paging,const struct wifi_credentials*creds,
+                     struct native_init_report*out){
+ if(!out)return;
+ if(!creds||!wifi_credentials_valid(creds)){
+  native_init_join_credentials_failed(out,0);return;
+ }
+ native_firmware_run(b,list,v,m,config_ok,own_paging,0,creds,
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+  0,
+#endif
+  out);
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ if(out->result==IWL_BOOT_CALIBRATED&&init_session.runtime_ready)
+  native_firmware_run(b,list,v,m,config_ok,own_paging,1,creds,
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+   0,
+#endif
+   out);
+#endif
+}
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+void native_init_join_update_run(const struct boot_info*b,struct pci_inventory*list,struct vm*v,struct physmem*m,
+                     int config_ok,int own_paging,const struct wifi_credentials*creds,
+                     const struct wifi_update_request*update_request,struct native_init_report*out){
+ if(!out)return;
+ if(!creds||!wifi_credentials_valid(creds)){
+  native_init_join_credentials_failed(out,0);return;
+ }
+ native_firmware_run(b,list,v,m,config_ok,own_paging,0,creds,update_request,out);
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+ if(out->result==IWL_BOOT_CALIBRATED&&init_session.runtime_ready)
+  native_firmware_run(b,list,v,m,config_ok,own_paging,1,creds,update_request,out);
+#endif
+}
+#endif
+#endif
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
-#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
- #define TRIAL_REVISION "37"
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+ #define TRIAL_REVISION "42"
+#elif defined(VORAMNIA_8265_ACTIVE_JOIN_LAB)
+ #define TRIAL_REVISION "41"
+#elif defined(VORAMNIA_8265_JOIN_LAB)
+ #define TRIAL_REVISION "40"
+#elif defined(VORAMNIA_8265_CONTINUE_LAB)
+ #define TRIAL_REVISION "39"
+#elif defined(VORAMNIA_8265_BRIDGE_IRQ_LAB)
+ #define TRIAL_REVISION "38"
 #elif defined(VORAMNIA_8265_FIXED_SLOT_LAB)
  #define TRIAL_REVISION "36"
 #elif defined(VORAMNIA_8265_ROUTE_DETAIL_LAB)
@@ -674,7 +844,11 @@ void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN
  /* X is a route reason only at that stage, where no transfer has started. */
  if(s->stage==IWL_LINK_ROUTE&&s->route==IWL_ROUTE_REFUSED)detail=s->route_detail;
 #endif
- const unsigned values[]={s->pci,s->dma,s->stage,s->ran?1+s->result:0,s->timer,s->chunks,detail,s->observations};
+ unsigned activity=s->ran?1+s->result:0;
+#ifdef VORAMNIA_8265_JOIN_LAB
+ if(!s->ran&&s->stage==IWL_LINK_CREDENTIALS)activity=1+s->result;
+#endif
+ const unsigned values[]={s->pci,s->dma,s->stage,activity,s->timer,s->chunks,detail,s->observations};
  for(unsigned i=0;i<sizeof values/sizeof values[0];i++){
   out[18+i*5]=(char)('0'+values[i]/10);out[19+i*5]=(char)('0'+values[i]%10);
  }
@@ -685,4 +859,22 @@ void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN
   out[68+2*i]=hex[(s->phase_aer[i]>>4)&15];out[69+2*i]=hex[s->phase_aer[i]&15];
  }
  out[76]=hex[s->emergency&15];out[77]=hex[s->route&15];
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ out[68]=hex[(s->join_stage>>4)&15];out[69]=hex[s->join_stage&15];
+ out[70]=hex[(s->join_error>>4)&15];out[71]=hex[s->join_error&15];
+#endif
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+ out[72]=hex[(s->update_status>>4)&15];out[73]=hex[s->update_status&15];
+ out[74]=hex[(s->update_stage>>4)&15];out[75]=hex[s->update_stage&15];
+#endif
 }
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+const char*native_init_update_detail(const struct native_init_report*s){
+ if(!s)return "NO UPDATE ACTION";
+ if(s->update_status==WU_STAGED)return "SIGNED PACKAGE STAGED IN RAM";
+ if(s->update_status==WU_VERIFY_REFUSED)
+  return signed_update_status_text((enum signed_update_status)s->update_stage);
+ if(s->update_status==WU_STORE_ERROR)return "UPDATE STORE FAILED";
+ return wifi_update_status_text(s->update_status);
+}
+#endif

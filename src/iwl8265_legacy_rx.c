@@ -27,11 +27,19 @@ static int pointers(const struct iwl8265_rx_io*io,const struct iwl8265_rx_layout
         io->read(io->ctx,RX_STATUS_WR,&status)&&status==r->status_reg&&
         io->read(io->ctx,RX_POST,&post)&&!post;
 }
+static int stop_rx(const struct iwl8265_rx_io*io){
+ uint32_t cfg=0;
+ /* Both reference drivers clear the channel enable and wait for idle
+    before replacing pointer registers. Do not require firmware to have
+    left the receiver disabled on its own. */
+ return io->write(io->ctx,RX_CONFIG,0)&&
+        io->read(io->ctx,RX_CONFIG,&cfg)&&cfg!=UINT32_MAX&&
+        !(cfg&RX_ENABLE_MASK)&&idle(io);
+}
 int iwl8265_legacy_rx_prime(const struct iwl8265_rx_io*io,const struct iwl8265_rx_layout*r){
  if(!available(io)||!layout(r))return 0;
- uint32_t cfg=0;
- if(!io->read(io->ctx,RX_CONFIG,&cfg)||cfg==UINT32_MAX||(cfg&RX_ENABLE_MASK)||!idle(io))
-  return 0; /* Do not overwrite a previously active queue's pointers. */
+ /* Stop and verify the old RX context before changing any pointers. */
+ if(!stop_rx(io))return 0;
  return io->write(io->ctx,RX_PRIVATE_POST,0)&&io->write(io->ctx,RX_FLUSH,0)&&
         io->write(io->ctx,RX_READ,0)&&io->write(io->ctx,RX_POST,0)&&
         io->write(io->ctx,RX_DESC,r->descriptor_reg)&&io->write(io->ctx,RX_STATUS_WR,r->status_reg)&&
@@ -55,8 +63,5 @@ int iwl8265_legacy_rx_start(const struct iwl8265_rx_io*io,const struct iwl8265_r
  return iwl8265_legacy_rx_prime(io,r)&&iwl8265_legacy_rx_activate(io,r,0);
 }
 int iwl8265_legacy_rx_stop(const struct iwl8265_rx_io*io){
- uint32_t config=0;
- return available(io)&&io->write(io->ctx,RX_CONFIG,0)&&
-        io->read(io->ctx,RX_CONFIG,&config)&&config!=UINT32_MAX&&
-        !(config&RX_ENABLE_MASK)&&idle(io);
+ return available(io)&&stop_rx(io);
 }

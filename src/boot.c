@@ -13,6 +13,11 @@
 #include "iwl8265_upload.h"
 static _Alignas(4096) unsigned char wlan_firmware[IWL8265_FIRMWARE_BYTES];
 #endif
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+#include "uefi_signed_update.h"
+#include "update_snapshot.h"
+static struct update_snapshot update_snapshot;
+#endif
 static struct boot_info info;
 static _Alignas(16) unsigned char memory_map[262144];
 static struct guid gop_id={0x9042a9de,0x23dc,0x4a38,{0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
@@ -24,7 +29,7 @@ static const unsigned char* resolve(void*ctx,uint64_t a,size_t n){const struct b
 static int mask_ok(uint32_t m){if(!m)return 0;while(!(m&1))m>>=1;while(m&1)m>>=1;return m==0;}
 status efi_main(handle image,struct system_table*s){
 #if defined(VORAMNIA_USB_TRIAL) && !defined(VORAMNIA_NATIVE_8265_TRIAL)
- int choice=usb_trial_menu(s,&info.firmware_keyboard,&info.firmware_pointer);
+ int choice=usb_trial_menu(image,s,&info.firmware_keyboard,&info.firmware_pointer);
  if (!choice) return 0x8000000000000015ULL; /* EFI_ABORTED */
 #endif
 #ifdef VORAMNIA_NATIVE_8265_TRIAL
@@ -48,6 +53,11 @@ status efi_main(handle image,struct system_table*s){
   info.wlan_firmware=wlan_firmware;
  message(s,info.wlan_firmware?L"8265 firmware verified from this USB.\r\n":
                             L"8265 firmware missing or hash failed on this USB.\r\n");
+#endif
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+ if(efi_update_snapshot(image,s,&update_snapshot))info.update_snapshot=&update_snapshot;
+ message(s,info.update_snapshot?L"Signed update state snapshotted for native fetch.\r\n":
+                            L"Signed update state unavailable; native fetch can verify only.\r\n");
 #endif
 #ifdef VORAMNIA_RELAY_LAB
  int lab_done=0;

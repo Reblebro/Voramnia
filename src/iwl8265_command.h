@@ -7,6 +7,9 @@
 #ifdef VORAMNIA_8265_SURVEY_LAB
 #include "iwl8265_survey_transport.h"
 #endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+#include "iwl8265_join_transport.h"
+#endif
 
 enum {
  IWL_CMD_SLOTS=256, IWL_CMD_TFD_BYTES=128, IWL_CMD_RING_BYTES=IWL_CMD_SLOTS*IWL_CMD_TFD_BYTES,
@@ -36,6 +39,9 @@ struct iwl8265_command {
  uint8_t runtime,op,group,runtime_hash[32];
 #ifdef VORAMNIA_8265_SURVEY_LAB
  struct iwl8265_survey_transport *survey;
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ struct iwl8265_join_transport *join;
+#endif
 #endif
 #endif
 };
@@ -59,6 +65,9 @@ int iwl8265_command_runtime(struct iwl8265_command*,struct iwl8265_pager*,
 #endif
 #ifdef VORAMNIA_8265_SURVEY_LAB
 int iwl8265_command_survey(struct iwl8265_command*,struct iwl8265_survey_transport*);
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+int iwl8265_command_join(struct iwl8265_command*,struct iwl8265_join_transport*);
 #endif
 /* Stage one whitelisted request; never accept caller-supplied wire bytes. */
 int iwl8265_command_stage(struct iwl8265_command*);

@@ -47,6 +47,8 @@ INIT_SURVEY_PATTERN = re.compile(INIT_RUNTIME_PATTERN.pattern.replace("T=33", "T
 INIT_ROUTE_DETAIL_PATTERN = re.compile(INIT_SURVEY_PATTERN.pattern.replace("T=34", "T=35"))
 INIT_FIXED_SLOT_PATTERN = re.compile(INIT_ROUTE_DETAIL_PATTERN.pattern.replace("T=35", "T=36"))
 INIT_BRIDGE_IRQ_PATTERN = re.compile(INIT_FIXED_SLOT_PATTERN.pattern.replace("T=36", "T=37"))
+INIT_RX_POINTER_PATTERN = re.compile(INIT_BRIDGE_IRQ_PATTERN.pattern.replace("T=37", "T=38"))
+INIT_CONTINUE_PATTERN = re.compile(INIT_RX_POINTER_PATTERN.pattern.replace("T=38", "T=39"))
 ROUTE_DETAILS = ("NOT REPORTED", "UPSTREAM TOPOLOGY UNKNOWN", "UNSUPPORTED ROOT PORT", "PCI CONFIG READ FAILED",
                  "BRIDGE MEMORY DECODE OFF", "CARD BUS MASTER ALREADY ON", "PCI IDENTITY CHANGED",
                  "ROOT CAPABILITY INVALID", "ROOT PORT NOT IN D0", "ROOT MSI ENABLED", "ROOT MSI-X ENABLED",
@@ -73,7 +75,8 @@ TRANSFER = ("NONE", "PLAN", "MAC LEASE", "UNEXPECTED TX QUEUE", "STALE COMPLETIO
             "ACK LEASE RELEASE", "CHUNK ACKNOWLEDGED", "CPU SECTION MARKER")
 INIT_STAGES = ("NONE", "PCI", "CSR", "OWNERSHIP", "RESET", "CLOCK", "MAC ACCESS",
                "RF SWITCH", "QUIET QUEUES", "LIVE DMA POLICY", "BME", "RX SETUP",
-               "FIRMWARE TRANSFER", "WAIT ALIVE", "SKU SETUP", "FIRMWARE MAILBOX", "KEEP WARM DMA PAGE", "FIRMWARE CPU RELEASE", "RX POINTERS / BME OFF", "UPSTREAM PCIE ROUTE", "FIRMWARE PROFILE", "TX SCHEDULER GATE")
+               "FIRMWARE TRANSFER", "WAIT ALIVE", "SKU SETUP", "FIRMWARE MAILBOX", "KEEP WARM DMA PAGE", "FIRMWARE CPU RELEASE", "RX POINTERS / BME OFF", "UPSTREAM PCIE ROUTE", "FIRMWARE PROFILE", "TX SCHEDULER GATE",
+               "INIT BOARD COMMANDS", "INIT RADIO CALIBRATION", "REGULAR FIRMWARE", "PASSIVE WI-FI SURVEY")
 INIT_RESULTS = ("NOT RUN", "FIRMWARE REJECTED", "NOT OWNED", "NO DMA", "START FAILED",
                 "TRANSFER FAILED", "ALIVE TIMEOUT", "BAD RX", "FIRMWARE ERROR",
                 "ALIVE RF BLOCKED", "ALIVE CONFIRMED", "SHUTDOWN UNCERTAIN")
@@ -93,7 +96,9 @@ def decode(path):
 
 def decode_text(payload):
     deadline_trace = INIT_DEADLINE_PATTERN.fullmatch(payload)
-    bridge_irq_trace = INIT_BRIDGE_IRQ_PATTERN.fullmatch(payload)
+    continue_trace = INIT_CONTINUE_PATTERN.fullmatch(payload)
+    rx_pointer_trace = continue_trace or INIT_RX_POINTER_PATTERN.fullmatch(payload)
+    bridge_irq_trace = continue_trace or rx_pointer_trace or INIT_BRIDGE_IRQ_PATTERN.fullmatch(payload)
     fixed_slot_trace = bridge_irq_trace or INIT_FIXED_SLOT_PATTERN.fullmatch(payload)
     detail_trace = fixed_slot_trace or INIT_ROUTE_DETAIL_PATTERN.fullmatch(payload)
     survey_trace = detail_trace or INIT_SURVEY_PATTERN.fullmatch(payload)
@@ -121,16 +126,29 @@ def decode_text(payload):
         group = group[:-1] if host_trace else group
         fault = int(group[-1], 16) if fault_trace else 0
         pci, dma, stage, result, timer, chunks, *more = map(int, group[:-1] if fault_trace else group)
-        if (not 0 < pci < len(NATIVE) or stage >= len(INIT_STAGES) - (0 if startup_trace else 1 if profile_trace else 2 if route_trace else 3 if rx20_trace else 4 if contain_trace else 5 if host_trace else 6 if fault_trace else 8)
+        if continue_trace:
+            stage_result_bad = (
+                (result in (6, 7, 8, 9, 10) and (stage, chunks) != (13, 11))
+                or (result in (12, 13, 14, 15) and (stage, chunks) != (22, 11))
+                or (result in (16, 17, 18) and (stage, chunks) != (23, 11))
+                or (result in (19, 20, 22) and (stage, chunks) != (24, 10))
+                or (result == 21 and (stage, chunks) != (13, 10))
+                or (result in (23, 24, 25) and (stage, chunks) != (25, 10)))
+            chunked_stages = (12, 13, 22, 23, 24, 25)
+        else:
+            stage_result_bad = (
+                (result in (6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18) and (stage, chunks) != (13, 11))
+                or (result in (19, 20, 21, 22, 23, 24, 25) and (stage, chunks) != (13, 10)))
+            chunked_stages = (12, 13)
+        if (not 0 < pci < len(NATIVE) or stage >= len(INIT_STAGES) - (0 if continue_trace else 4) - (0 if startup_trace else 1 if profile_trace else 2 if route_trace else 3 if rx20_trace else 4 if contain_trace else 5 if host_trace else 6 if fault_trace else 8)
                 or result >= len(INIT_RESULTS) + (len(COMMAND_RESULTS) if command_trace else 0) + (len(CAL_RESULTS) if cal_trace else 0)
                              + (len(RUNTIME_RESULTS) if runtime_trace else 0) + (len(SURVEY_RESULTS) if survey_trace else 0) or chunks > 11
                 or (result and (pci != 10 or dma != 1 or not timer))
                 or (not result and (stage or timer or chunks))
-                or (chunks and stage not in (12, 13))
-                or (result in (6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18) and (stage, chunks) != (13, 11))
-                or (result in (19, 20, 21, 22, 23, 24, 25) and (stage, chunks) != (13, 10))):
+                or (chunks and stage not in chunked_stages)
+                or stage_result_bad):
             raise ValueError("Inconsistent Trial 14 INIT report")
-        info = {"trial": 37 if bridge_irq_trace else 36 if fixed_slot_trace else 35 if detail_trace else 34 if survey_trace else 33 if runtime_trace else 32 if cal_trace else 31 if command_trace else 25 if deadline_trace else 24 if startup_trace else 22 if profile_trace else 21 if route_trace else 20 if rx20_trace else 19 if contain_trace else 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
+        info = {"trial": 39 if continue_trace else 38 if rx_pointer_trace else 37 if bridge_irq_trace else 36 if fixed_slot_trace else 35 if detail_trace else 34 if survey_trace else 33 if runtime_trace else 32 if cal_trace else 31 if command_trace else 25 if deadline_trace else 24 if startup_trace else 22 if profile_trace else 21 if route_trace else 20 if rx20_trace else 19 if contain_trace else 18 if phase_trace else 17 if host_trace else 16 if fault_trace else 15 if trace else 14, "pci": NATIVE[pci], "dma": DMA_MODE[dma],
                 "stage": INIT_STAGES[stage], "result": (INIT_RESULTS + COMMAND_RESULTS + CAL_RESULTS + RUNTIME_RESULTS + SURVEY_RESULTS)[result],
                 "timer": TIMER[timer], "chunks": chunks, "raw_report": payload}
         if trace:
@@ -141,7 +159,8 @@ def decode_text(payload):
                     raise ValueError("Inconsistent route rejection report")
                 info["upstream_rejection"] = ROUTE_DETAILS[sub]
                 sub = 0
-            if (sub >= len(TRANSFER) or flags > 15 or ((sub or flags) and stage not in (12, 13))
+            sub_stages = (12, 13, 22, 23, 24, 25) if continue_trace else (12, 13)
+            if (sub >= len(TRANSFER) or flags > 15 or ((sub or flags) and stage not in sub_stages)
                     or (flags & 14 and not flags & 1)
                     or (result in (6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25) and (sub != 17 or flags & 3 != 3))):
                 raise ValueError("Inconsistent Trial 15 transfer trace")

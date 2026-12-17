@@ -36,11 +36,13 @@ static int bus_contain(void*ctx,uint64_t epoch){
  return b->bar->contain(b->bar->ctx,epoch)==1;
 }
 static int read_mmio(uint32_t a){
- return a==0x19d0||a==0x1bc8||a==0x1eb0||(a>=0x1d00&&a<=0x1de0&&!(a&31u));
+ return a==0x19d0||a==0x19e0||a==0x19e4||a==0x1bc8||a==0x1eb0||
+        (a>=0x1d00&&a<=0x1de0&&!(a&31u));
 }
 static int read_prph(uint32_t a){
  switch(a){
  case 0xa02c00:case 0xa02c08:case 0xa02c10:case 0xa02c14:case 0xa02c18:case 0xa02c68:
+ case 0xa02c28:case 0xa02c2c:case 0xa02c78:case 0xa02c7c:
  case 0xa02ce8:case 0xa02d0c:case 0xa02da8:case 0xa02e44:case 0xa02e48:case 0xa02e54:return 1;
  default:return 0;
  }
@@ -84,10 +86,11 @@ static int can_write_prph(struct iwl8265_cmd_bus*b,uint32_t a,uint32_t v){
 }
 static int write_mmio(uint32_t a,uint32_t v){
  switch(a){
- case 0x460:return v<=IWL_CMD_LIMIT; /* queue id zero in bits above the cursor */
- case 0x19d0:return v&&v<=0x0fffffffu&&!(v&15u);
+ case 0x460:return v<=IWL_CMD_LIMIT||
+  (((v>>8)==4u||(v>>8)==5u)&&(v&0xffu)<256u);
+ case 0x19d0:case 0x19e0:case 0x19e4:return v&&v<=0x0fffffffu&&!(v&15u);
  case 0x1bc8:return v&&v<=IWL_INIT_RX_PAGES&&!(v%IWL_RX_POST);
- case 0x1de0:return !v||v==0x80000008u;
+ case 0x1d20:case 0x1d60:case 0x1de0:return !v||v==0x80000008u;
  default:return 0;
  }
 }

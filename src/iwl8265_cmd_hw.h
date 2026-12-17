@@ -1,6 +1,9 @@
 #ifndef VORAMNIA_IWL8265_CMD_HW_H
 #define VORAMNIA_IWL8265_CMD_HW_H
 #include "iwl8265_init_rx.h"
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+#include "iwl8265_join_transport.h"
+#endif
 
 enum { IWL_CMD_BC_BYTES=5*4096 };
 enum iwl_cmd_space { IWL_CMD_MMIO,IWL_CMD_PRPH,IWL_CMD_SRAM };
@@ -28,6 +31,12 @@ struct iwl8265_cmd_hw {
  uint64_t epoch,bc_bus;
  enum iwl_cmd_hw_phase phase;
  unsigned held,contained;
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ struct iwl8265_join_transport *join;
+ uint8_t *join_ring[2],*join_frames;
+ uint64_t join_ring_bus[2],join_frames_bus;
+ unsigned join_wr[2],join_rd[2],join_tx_count,join_ready;
+#endif
 };
 /* Post-INIT-ALIVE register transport, tested with a model only. A
  * synchronized, pre-published RX queue and its command codec must
@@ -39,6 +48,13 @@ int iwl8265_cmd_hw_issue(struct iwl8265_cmd_hw*);
 #ifdef VORAMNIA_8265_CAL_LAB
 /* Keep RX ahead of asynchronous calibration without issuing another TX. */
 int iwl8265_cmd_hw_refill_cal(struct iwl8265_cmd_hw*);
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+/* Bind the free 128 KiB stage window as queues 4/5 rings and frame memory. */
+int iwl8265_cmd_hw_join_bind(struct iwl8265_cmd_hw*,struct iwl8265_join_transport*,
+ void*,size_t,uint64_t);
+/* Publish one bounded management/data frame on queue 4 or 5. */
+int iwl8265_cmd_hw_join_tx(struct iwl8265_cmd_hw*);
 #endif
 enum iwl_nvm_result iwl8265_cmd_hw_poll(struct iwl8265_cmd_hw*);
 /* Close or abort after bounded timeout. QUIET means only our command

@@ -77,3 +77,11 @@ A separate explicit signed-image update path now uses OpenSSL Ed25519, not a cus
 ### Owner update trust enforcement
 
 After enrollment, normal VM image selection must use the signed update entry point. Regression tests assert that digest-only updates are rejected both before and after an explicit rollback in an enrolled workspace. This is not in-guest authentication, and no changes to physical disks or automatic update behavior are introduced.
+
+### Signed USB update installer
+
+A new `SIGNED_USB_UPDATE=1` build id, **VORAMNIA USB UPDATE 1**, adds a local owner-action installer at the Voramnia USB boot menu (**U**). It verifies the existing `VORAUSB1` Ed25519 package and x64 UEFI payload using vendored Monocypher 4.0.2, stages into the existing `VORAMNIA/VERSIONS/<sha>/` layout without changing the active boot file or factory Trial 10 copy, applies only after **A** then **Y**, and restores the factory copy with **R** then **Y**. It refuses bad or missing signatures, wrong size/hash/version/manifest, non-UEFI payloads, missing space, invalid recovery data and tampered staged copies. Inspection is read-only; there is no automatic download or install. The network downloader and post-Wi-Fi desktop action remain for the finish line. Lab 38 and Lab 39 candidate images are unchanged. Offline fixtures and tests cover valid install, refusals, torn writes and recovery; the physical ThinkPad USB write and boot remain to be checked.
+
+### Lab 42: manual network update fetch
+
+`NATIVE_8265_NET_UPDATE_LAB=1` adds a manual-only fetch after the Lab 41 Wi-Fi join. After local credential entry, **F** fetches and verifies a signed update from the compiled `UPDATE_URL`; **ENTER** or **ESC** joins only. The fetch uses the native 8265 data path, DHCP lease and DNS resolver, performs bounded HTTP/1.1 GETs for `manifest.bin`, `manifest.sig` and `BOOTX64.EFI`, refuses `https://` (no TLS stack), refuses all redirects, bounds size and time, and hands the package to the existing `VORAUSB1` verifier and stager. After `ExitBootServices` the native path stages into a RAM snapshot; persistent USB staging is not available in this lab. Off-device loopback HTTP tests cover valid staging, bad signature/hash/size/version, unsigned, redirect, timeout, HTTPS refusal and interrupted-transfer recovery. Physical ThinkPad join, TCP/HTTP and update behavior remain unverified.

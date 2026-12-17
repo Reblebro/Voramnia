@@ -12,6 +12,13 @@ int graphics_wifi_report(const char*,size_t);
 void draw_firmware_status(const struct boot_info*,const struct desktop*,unsigned);
 #endif
 void draw_desktop(const struct boot_info*,const struct desktop*);
+#ifdef VORAMNIA_8265_JOIN_LAB
+#include "wifi_credentials.h"
+void draw_wifi_credentials_prompt(const struct boot_info*,const struct wifi_credentials*);
+#endif
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+void draw_update_action_prompt(const struct boot_info*);
+#endif
 void redraw_desktop(const struct boot_info*,const struct desktop*,const struct desktop*);
 uint64_t graphics_writes(void);
 #ifdef VORAMNIA_USB_TRIAL

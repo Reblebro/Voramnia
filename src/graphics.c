@@ -3,6 +3,9 @@
 #ifdef VORAMNIA_8265_INIT_TRIAL
 #include "native_init_trial.h"
 #endif
+#ifdef VORAMNIA_8265_JOIN_LAB
+#include "wifi_credentials.h"
+#endif
 #ifdef VORAMNIA_NATIVE_8265_TRIAL
 #include "native_wifi_trial.h"
 #endif
@@ -147,6 +150,31 @@ void draw_native_wifi(const struct boot_info*b,const struct native_wifi_status*s
 static void note_glyph(int,int,unsigned char);
 #endif
 static const char*init_detail(const struct native_init_report*s){
+#ifdef VORAMNIA_8265_CONTINUE_LAB
+ if(s->result==IWL_BOOT_QUARANTINED)return "SAFE SHUTDOWN NOT VERIFIED";
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ if(s->result==IWL_BOOT_JOIN_ACTIVE_DONE||s->result==IWL_BOOT_JOIN_ACTIVE_FAILED||
+    s->result==IWL_BOOT_JOIN_ACTIVE_TIMEOUT||s->result==IWL_BOOT_JOIN_ACTIVE_REJECTED){
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+  static const char*const join[]={"JOIN FAILED","JOIN MAC CONTEXT","JOIN PHY CONTEXT",
+   "JOIN ADD STATION","JOIN MGMT QUEUE","JOIN AUTH TX","JOIN AUTH WAIT",
+   "JOIN ASSOC TX","JOIN ASSOC WAIT","JOIN MAC ASSOC","JOIN EAPOL1 WAIT",
+   "JOIN EAPOL2 TX","JOIN EAPOL3 WAIT","JOIN PTK INSTALL","JOIN GTK INSTALL",
+   "JOIN EAPOL4 TX","JOIN DATA QUEUE","JOIN DHCP TX","JOIN DHCP WAIT",
+   "JOIN DNS TX","JOIN DNS WAIT","JOIN ICMP TX","JOIN ICMP WAIT",
+   "UPDATE DNS TX","UPDATE DNS WAIT","UPDATE TCP TX","UPDATE TCP WAIT","JOIN COMPLETE"};
+#else
+  static const char*const join[]={"JOIN FAILED","JOIN MAC CONTEXT","JOIN PHY CONTEXT",
+   "JOIN ADD STATION","JOIN MGMT QUEUE","JOIN AUTH TX","JOIN AUTH WAIT",
+   "JOIN ASSOC TX","JOIN ASSOC WAIT","JOIN MAC ASSOC","JOIN EAPOL1 WAIT",
+   "JOIN EAPOL2 TX","JOIN EAPOL3 WAIT","JOIN PTK INSTALL","JOIN GTK INSTALL",
+   "JOIN EAPOL4 TX","JOIN DATA QUEUE","JOIN DHCP TX","JOIN DHCP WAIT",
+   "JOIN DNS TX","JOIN DNS WAIT","JOIN ICMP TX","JOIN ICMP WAIT","JOIN COMPLETE"};
+#endif
+  if(s->join_stage<sizeof join/sizeof join[0])return join[s->join_stage];
+ }
+#endif
 #ifdef VORAMNIA_8265_ROUTE_DETAIL_LAB
  static const char*const route[]={"","UPSTREAM TOPOLOGY UNKNOWN","UNSUPPORTED ROOT PORT",
   "PCI CONFIG READ FAILED","BRIDGE MEMORY DECODE OFF","CARD BUS MASTER ALREADY ON",
@@ -170,11 +198,25 @@ static const char*init_detail(const struct native_init_report*s){
   return sub[s->transfer];
  static const char*const stage[]={"NO DEVICE CHANGES","PCI ACCESS","CONTROL REGISTERS",
   "FIRMWARE OWNERSHIP","LOCAL CARD RESET","CLOCK WAKE","MAC ACCESS","RADIO SWITCH BLOCKED",
-  "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE","RADIO AND MAC SETUP","FIRMWARE MAILBOX","KEEP WARM DMA PAGE","FIRMWARE CPU RELEASE","RX POINTERS / BME OFF","UPSTREAM PCIE ROUTE","FIRMWARE PROFILE"};
+  "QUEUE QUIESCENCE","LIVE DMA CHECK","BUS MASTER ARM","RX QUEUE","FIRMWARE TRANSFER","WAITING FOR ALIVE","RADIO AND MAC SETUP","FIRMWARE MAILBOX","KEEP WARM DMA PAGE","FIRMWARE CPU RELEASE","RX POINTERS / BME OFF","UPSTREAM PCIE ROUTE","FIRMWARE PROFILE","TX SCHEDULER GATE","INIT BOARD COMMANDS","INIT RADIO CALIBRATION","REGULAR FIRMWARE","PASSIVE WI-FI SURVEY"
+#ifdef VORAMNIA_8265_JOIN_LAB
+  ,  "LOCAL CREDENTIAL INPUT","SURVEY NETWORK MATCH","WPA2 JOIN HARDWARE GAP"
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+  ,"ACTIVE STATION JOIN"
+#endif
+ };
  return (unsigned)s->stage<sizeof stage/sizeof stage[0]?stage[s->stage]:"UNKNOWN STAGE";
 }
+#ifdef VORAMNIA_8265_CONTINUE_LAB
+const char* native_init_screen_detail(const struct native_init_report*s){return init_detail(s);}
+#endif
 static const char*init_label(const struct native_init_report*s){
  if(!s)return "8265 STARTUP TEST RUNNING";
+#ifdef VORAMNIA_8265_JOIN_LAB
+ if(s->result==IWL_BOOT_CREDENTIALS_CANCELED)return "LOCAL CREDENTIAL ENTRY CANCELED";
+ if(s->result==IWL_BOOT_CREDENTIALS_UNAVAILABLE)return "LOCAL CREDENTIAL ENTRY UNAVAILABLE";
+#endif
  if(s->pci!=IWL_NATIVE_WINDOW_READY)return s->pci==IWL_NATIVE_MISSING?
   "INTEL 8265 NOT DETECTED":"SAFE PCI ACCESS NOT AVAILABLE";
  if(!s->ran)return s->timer?"STARTUP NOT ATTEMPTED":
@@ -199,6 +241,23 @@ static const char*init_label(const struct native_init_report*s){
  case IWL_BOOT_SURVEY_READY:return "PASSIVE SCAN COMPLETE";
  case IWL_BOOT_SURVEY_FAILED:return "WI-FI SCAN NOT ACCEPTED";
  case IWL_BOOT_SURVEY_TIMEOUT:return "WI-FI SCAN TIMED OUT";
+#ifdef VORAMNIA_8265_JOIN_LAB
+ case IWL_BOOT_JOIN_NO_NETWORK:return "REQUESTED NETWORK NOT FOUND";
+ case IWL_BOOT_JOIN_NOT_WPA2:return "NETWORK NOT WPA2-PSK CCMP";
+ case IWL_BOOT_JOIN_GAP:return "WPA2 MATCHED - TX PATH UNVERIFIED";
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ case IWL_BOOT_JOIN_ACTIVE_DONE:
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+  if(s->update_status==WU_STAGED)return "WPA2 JOIN + SIGNED UPDATE STAGED";
+  if(s->update_status==WU_FETCHING)return "WPA2 JOIN + UPDATE FETCHING";
+  if(s->update_status)return "WPA2 JOIN + UPDATE NOT STAGED";
+#endif
+  return "WPA2 JOIN COMPLETE";
+ case IWL_BOOT_JOIN_ACTIVE_FAILED:return "WPA2 JOIN STOPPED";
+ case IWL_BOOT_JOIN_ACTIVE_TIMEOUT:return "WPA2 JOIN TIMED OUT";
+ case IWL_BOOT_JOIN_ACTIVE_REJECTED:return "WPA2 JOIN REJECTED";
+#endif
+#endif
 #endif
 #endif
 #endif
@@ -220,8 +279,16 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  const int x=(cx1-680)/2,y=(cy1-414)/2;
  rect(0,0,cx1,cy1,0x0a1422);rect(x,y,680,414,0x64a4bf);
  rect(x+1,y+1,678,412,0x142239);rect(x+1,y+1,678,44,0x19506a);
-#ifdef VORAMNIA_8265_BRIDGE_IRQ_LAB
- text(x+22,y+15,"VORAMNIA WIFI LAB 37",2,0xffffff);
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+ text(x+22,y+15,"VORAMNIA WIFI LAB 42",2,0xffffff);
+#elif defined(VORAMNIA_8265_ACTIVE_JOIN_LAB)
+ text(x+22,y+15,"VORAMNIA WIFI LAB 41",2,0xffffff);
+#elif defined(VORAMNIA_8265_JOIN_LAB)
+ text(x+22,y+15,"VORAMNIA WIFI LAB 40",2,0xffffff);
+#elif defined(VORAMNIA_8265_CONTINUE_LAB)
+ text(x+22,y+15,"VORAMNIA WIFI LAB 39",2,0xffffff);
+#elif defined(VORAMNIA_8265_BRIDGE_IRQ_LAB)
+ text(x+22,y+15,"VORAMNIA WIFI LAB 38",2,0xffffff);
 #elif defined(VORAMNIA_8265_FIXED_SLOT_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 36",2,0xffffff);
 #elif defined(VORAMNIA_8265_ROUTE_DETAIL_LAB)
@@ -242,6 +309,61 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  rect(x+18,y+124,584,34,0x0a1627);
  text(x+26,y+135,init_label(s),2,s&&s->ran&&s->result==IWL_BOOT_ALIVE?0x89e0bf:0xeef6fa);
  if(!s){text(x+22,y+185,"IF THIS STALLS, POWER OFF. TRIAL 10 STILL STARTS BY DEFAULT.",1,0xeef6fa);return;}
+#ifdef VORAMNIA_8265_JOIN_LAB
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ if(s->result==IWL_BOOT_JOIN_ACTIVE_DONE||s->result==IWL_BOOT_JOIN_ACTIVE_FAILED||
+    s->result==IWL_BOOT_JOIN_ACTIVE_TIMEOUT||s->result==IWL_BOOT_JOIN_ACTIVE_REJECTED){
+  text(x+252,y+182,s->result==IWL_BOOT_JOIN_ACTIVE_DONE?"ACTIVE STATION JOIN COMPLETE":
+       "ACTIVE STATION JOIN STOPPED",1,s->result==IWL_BOOT_JOIN_ACTIVE_DONE?0x89e0bf:0xffcb99);
+  text(x+252,y+203,"EXACT STAGE:",1,0x8ecdc2);
+  text(x+252,y+221,init_detail(s),1,0xeef6fa);
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+  if(s->update_status){
+   text(x+252,y+243,"NETWORK UPDATE:",1,0x8ecdc2);
+   text(x+252,y+263,native_init_update_detail(s),1,
+        s->update_status==WU_STAGED?0x89e0bf:0xffcb99);
+   text(x+252,y+285,"NO CREDENTIALS SHOWN OR LOGGED",1,0xeef6fa);
+   text(x+252,y+307,"RAM STAGE / NO USB WRITE",1,0x8ecdc2);
+   text(x+252,y+329,"TRIAL 10 REMAINS THE DEFAULT",1,0xbdccdb);
+  }else{
+   text(x+252,y+243,"NO CREDENTIALS SHOWN OR LOGGED",1,0xeef6fa);
+   text(x+252,y+263,"NO DISK WRITES / NO AUTO-UPLOAD",1,0x8ecdc2);
+   text(x+252,y+285,"POWER OFF WHEN FINISHED",1,0xeef6fa);
+   text(x+252,y+307,"TRIAL 10 REMAINS THE DEFAULT",1,0xbdccdb);
+  }
+#else
+  text(x+252,y+243,"NO CREDENTIALS SHOWN OR LOGGED",1,0xeef6fa);
+  text(x+252,y+263,"NO DISK WRITES / NO AUTO-UPLOAD",1,0x8ecdc2);
+  text(x+252,y+285,"POWER OFF WHEN FINISHED",1,0xeef6fa);
+  text(x+252,y+307,"TRIAL 10 REMAINS THE DEFAULT",1,0xbdccdb);
+#endif
+ }else
+#endif
+ if(s->result==IWL_BOOT_JOIN_GAP||s->result==IWL_BOOT_JOIN_NO_NETWORK||
+    s->result==IWL_BOOT_JOIN_NOT_WPA2||s->result==IWL_BOOT_CREDENTIALS_CANCELED||
+    s->result==IWL_BOOT_CREDENTIALS_UNAVAILABLE){
+  if(s->result==IWL_BOOT_JOIN_GAP){
+   text(x+252,y+182,"WPA2 PSK NETWORK MATCHED",1,0x8ecdc2);
+   text(x+252,y+203,"CHANNEL:",1,0x8ecdc2);number(x+306,y+198,s->join_channel,0xeef6fa);
+   text(x+252,y+228,"STOPPED BEFORE ASSOCIATION OR TX",1,0xffcb99);
+   text(x+252,y+249,"FIRMWARE ACTIVE STATION UNVERIFIED",1,0xffcb99);
+   text(x+252,y+271,"NO NETWORK CONNECTION CLAIMED",1,0xeef6fa);
+   text(x+252,y+293,"NO CREDENTIALS SHOWN OR LOGGED",1,0xeef6fa);
+  }else if(s->result==IWL_BOOT_JOIN_NO_NETWORK){
+   text(x+252,y+182,"REQUESTED NETWORK NOT IN SURVEY",1,0xeef6fa);
+   text(x+252,y+207,"NO CREDENTIALS SHOWN OR LOGGED",1,0x8ecdc2);
+   text(x+252,y+231,"NOT CONNECTED. TRIAL 10 REMAINS DEFAULT.",1,0xbdccdb);
+  }else if(s->result==IWL_BOOT_JOIN_NOT_WPA2){
+   text(x+252,y+182,"NETWORK IS NOT WPA2-PSK CCMP",1,0xeef6fa);
+   text(x+252,y+207,"NO CREDENTIALS SHOWN OR LOGGED",1,0x8ecdc2);
+   text(x+252,y+231,"NOT CONNECTED. TRIAL 10 REMAINS DEFAULT.",1,0xbdccdb);
+  }else{
+   text(x+252,y+182,"LOCAL ENTRY DID NOT COMPLETE",1,0xeef6fa);
+   text(x+252,y+207,"NO NETWORK CONNECTION CLAIMED",1,0x8ecdc2);
+   text(x+252,y+231,"NO CREDENTIALS SHOWN OR LOGGED",1,0xbdccdb);
+  }
+ }else
+#endif
 #ifdef VORAMNIA_8265_SURVEY_LAB
  if(s->result==IWL_BOOT_SURVEY_READY){
   text(x+252,y+182,"NEARBY WI-FI / LISTEN ONLY",1,0x8ecdc2);
@@ -278,6 +400,64 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
    if(q.cells[r][c]&1)rect(px+(int)(c+4)*M,py+(int)(r+4)*M,M,M,0);
  }
 }
+#ifdef VORAMNIA_8265_JOIN_LAB
+void draw_wifi_credentials_prompt(const struct boot_info*b,const struct wifi_credentials*c){
+ fb=b;cx0=cy0=0;cx1=(int)b->width;cy1=(int)b->height;
+ const int x=(cx1-680)/2,y=(cy1-414)/2;
+ rect(0,0,cx1,cy1,0x0a1422);
+ rect(x,y,680,414,0x64a4bf);
+ rect(x+1,y+1,678,412,0x142239);
+ rect(x+1,y+1,678,44,0x19506a);
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+ text(x+22,y+15,"VORAMNIA WIFI LAB 42",2,0xffffff);
+#elif defined(VORAMNIA_8265_ACTIVE_JOIN_LAB)
+ text(x+22,y+15,"VORAMNIA WIFI LAB 41",2,0xffffff);
+#else
+ text(x+22,y+15,"VORAMNIA WIFI LAB 40",2,0xffffff);
+#endif
+ text(x+22,y+68,"LOCAL WI-FI CREDENTIAL ENTRY",2,0xa9daed);
+ text(x+22,y+99,"PRIVATE RAM ONLY / NOT LOGGED OR SAVED",1,0x8ecdc2);
+ text(x+22,y+139,"NETWORK NAME (MASKED):",2,0xeef6fa);
+ rect(x+22,y+163,636,30,0x0a1627);
+ if(c){
+  const unsigned sn=c->ssid_len<32?c->ssid_len:32;
+  for(unsigned i=0;i<sn;i++)rect(x+28+(int)i*13,y+171,9,14,0xa9daed);
+  if(c->field==WIFI_CRED_FIELD_SSID)rect(x+28+(int)sn*13,y+171,9,14,0x89e0bf);
+  text(x+22,y+223,"WPA2 PASSWORD (MASKED):",2,0xeef6fa);
+  rect(x+22,y+247,636,30,0x0a1627);
+  const unsigned pn=c->pass_len<63?c->pass_len:63;
+  for(unsigned i=0;i<pn;i++)rect(x+28+(int)i*10,y+255,6,14,0xe9c46a);
+  if(c->field==WIFI_CRED_FIELD_PASS||c->field==WIFI_CRED_FIELD_READY)
+   rect(x+28+(int)pn*10,y+255,6,14,0x89e0bf);
+  if(c->error)text(x+22,y+292,"ENTRY NOT READY - CHECK LENGTH",2,0xffcb99);
+  else text(x+22,y+292,c->field==WIFI_CRED_FIELD_SSID?"ENTER NETWORK NAME":"ENTER WPA2 PASSWORD",1,0xbdccdb);
+ }
+ text(x+22,y+332,"TYPE / BACKSPACE / ENTER NEXT OR CONFIRM",1,0xbdccdb);
+ text(x+22,y+350,"ESC CANCELS WITHOUT STARTING THE CARD",1,0xbdccdb);
+ text(x+22,y+374,"NO CREDENTIAL IS SHOWN, LOGGED, QR-CODED OR SAVED",1,0x8ecdc2);
+ text(x+22,y+392,"NOTHING IS SENT UNTIL A LATER QUALIFIED LAB",1,0x8ecdc2);
+}
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+void draw_update_action_prompt(const struct boot_info*b){
+ fb=b;cx0=cy0=0;cx1=(int)b->width;cy1=(int)b->height;
+ const int x=(cx1-680)/2,y=(cy1-414)/2;
+ rect(0,0,cx1,cy1,0x0a1422);
+ rect(x,y,680,414,0x64a4bf);
+ rect(x+1,y+1,678,412,0x142239);
+ rect(x+1,y+1,678,44,0x19506a);
+ text(x+22,y+15,"VORAMNIA WIFI LAB 42",2,0xffffff);
+ text(x+22,y+68,"MANUAL NETWORK UPDATE",2,0xa9daed);
+ text(x+22,y+100,"OWNER ACTION ONLY / NO AUTO-CHECK OR AUTO-INSTALL",1,0x8ecdc2);
+ text(x+22,y+150,"F: FETCH AND VERIFY SIGNED UPDATE AFTER JOIN",2,0xeef6fa);
+ text(x+22,y+190,"ENTER: JOIN WI-FI ONLY",2,0xeef6fa);
+ text(x+22,y+250,"THE FETCH USES THE COMPILED OWNER URL",1,0xbdccdb);
+ text(x+22,y+270,"NO URL, CREDENTIAL OR NETWORK NAME IS LOGGED",1,0xbdccdb);
+ text(x+22,y+310,"SIGNED PACKAGE IS VERIFIED BY THE EXISTING STAGER",1,0x8ecdc2);
+ text(x+22,y+330,"STAGING IS IN RAM AFTER EXIT BOOT SERVICES",1,0x8ecdc2);
+ text(x+22,y+370,"ESC: JOIN ONLY",1,0xbdccdb);
+}
+#endif
+#endif
 #endif
 static const char*names[ICON_COUNT]={"NAROTH","AETHER","NEXIO","PARALLAX","SCALE"};
 static const uint32_t colors[ICON_COUNT]={0xa78bfa,0x57c5e8,0x70e0b1,0xf1ad69,0xded8f5};
@@ -345,11 +525,19 @@ static void settings_draw(const struct desktop*d){
   text(x+20,y+80,"UPDATE POLICY",2,0xbfc4d9);
   text(x+20,y+100,"MANUAL ONLY",2,0x80d9c0);
 #ifdef VORAMNIA_USB_TRIAL
+#ifdef VORAMNIA_SIGNED_USB_UPDATE
+  text(x+20,y+128,"INSTALLED BUILD: SIGNED USB UPDATE 1",1,0xe5e8f6);
+  text(x+20,y+148,"LOCAL OWNER ACTION: BOOT MENU U",1,0xbfc4d9);
+  text(x+20,y+167,"VORAUSB1 SIGNED PACKAGES ONLY",1,0xbfc4d9);
+  text(x+20,y+186,"STAGED COPY KEEPS ACTIVE AND FACTORY",1,0xbfc4d9);
+  text(x+20,y+205,"NO AUTO DOWNLOAD OR AUTO INSTALL",1,0xbfc4d9);
+#else
   text(x+20,y+128,"INSTALLED BUILD: THINKPAD USB TRIAL " TRIAL_TAG,1,0xe5e8f6);
   text(x+20,y+148,"THIS TRIAL DOES NOT WRITE TO DISKS",1,0xbfc4d9);
   text(x+20,y+167,"APPLY SIGNED USB PACKAGES FROM POP OS",1,0xbfc4d9);
   text(x+20,y+186,"NO NETWORK OR IN-OS INSTALLER",1,0xbfc4d9);
   text(x+20,y+205,"FACTORY ROLLBACK IS AVAILABLE IN THE HOST TOOL",1,0xbfc4d9);
+#endif
 #else
 #ifdef VORAMNIA_VM_STORAGE
   text(x+20,y+128,"INSTALLED BUILD: OWNER PREVIEW 15 VM",1,0xe5e8f6);
@@ -416,7 +604,11 @@ static void notes_draw(const struct desktop*d){
  text(x+12,y+272,status,2,0xbfc4d9);
 }
 #ifdef VORAMNIA_USB_TRIAL
+#ifdef VORAMNIA_SIGNED_USB_UPDATE
+#define WORKSPACE_TITLE "VORAMNIA USB UPDATE 1"
+#else
 #define WORKSPACE_TITLE "VORAMNIA USB TRIAL " TRIAL_TAG
+#endif
 static unsigned trial_status;
 static struct report_qr trial_qr;
 static unsigned trial_qr_ready;

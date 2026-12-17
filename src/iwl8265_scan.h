@@ -32,7 +32,11 @@ int iwl8265_scan_build(const struct iwl8265_fw_profile*,const struct iwl8265_sca
  struct iwl8265_scan_request*);
 /* 802.11 beacon payload from a verified good-FCS RX buffer, excluding FCS.
  * Contents are untrusted bytes for a local network picker. Never publish. */
-struct iwl8265_scan_beacon {uint8_t bssid[6],ssid[32],ssid_len,channel,privacy;};
+struct iwl8265_scan_beacon {uint8_t bssid[6],ssid[32],ssid_len,channel,privacy;
+#ifdef VORAMNIA_8265_JOIN_LAB
+ uint8_t wpa2; /* Valid RSN IE: WPA2-PSK, CCMP group and pairwise. */
+#endif
+};
 int iwl8265_scan_read_beacon(const struct iwl8265_scan_request*,unsigned rx_channel,
  const void*,size_t,struct iwl8265_scan_beacon*);
 enum { IWL_SCAN_NETWORK_LIMIT=32 };
@@ -51,4 +55,11 @@ int iwl8265_scan_survey_beacon(struct iwl8265_scan_survey*,unsigned,const void*,
 /* Completion v1 payload: 1 success, 0 stale/other, -1 discarded. */
 int iwl8265_scan_survey_complete(struct iwl8265_scan_survey*,const void*,size_t);
 void iwl8265_scan_survey_discard(struct iwl8265_scan_survey*);
+#ifdef VORAMNIA_8265_JOIN_LAB
+struct iwl8265_scan_target {uint8_t bssid[6],channel;};
+enum iwl8265_scan_match { IWL_SCAN_MATCH_NONE, IWL_SCAN_MATCH_NOT_WPA2, IWL_SCAN_MATCH_WPA2 };
+/* Constant-time local credential match against a completed survey. */
+int iwl8265_scan_select(const struct iwl8265_scan_survey*,const uint8_t*,size_t,
+ struct iwl8265_scan_target*,enum iwl8265_scan_match*);
+#endif
 #endif

@@ -581,3 +581,214 @@ pending interrupts, an unmasked endpoint, active MSI, newly shared
 topology, and refusal to unmask after uncertain shutdown. Lab 36 and
 normal USB remain unaffected. Lab 37 still needs physical validation
 and cannot join a network or provide an internet connection.
+
+## Lab 38: stop and verify the receiver before writing its pointers
+
+The owner reports the newest physical run stopped at `RX_POINTERS`
+before any ring writes or bus mastering. No file, branch, tag, release,
+issue or commit named Synapse and no full report text for that run is
+present in the public repository or its history. The newest committed
+physical reports remain Labs 35 and 36; both stopped at the route
+preflight before any device write. The exact commit and build behind the
+`RX_POINTERS` report therefore cannot be matched to this tree.
+
+The RX prime path did not match either reference driver. Linux
+`iwl_pcie_rx_hw_init` and OpenBSD `iwm_nic_rx_legacy_init` clear the
+channel enable in RX_CONFIG and poll RX_STATUS for channel idle **before**
+they replace the descriptor and status pointers. Voramnia instead
+required RX_CONFIG to be disabled and the channel to be idle already,
+and refused otherwise without writing RX_CONFIG. That condition can fail
+on the new pre-BME prime path even though stopping the receiver would
+succeed; it stops before any pointer register write, with no bus
+mastering and no hardware fault.
+
+The prime now writes RX_CONFIG=0 inside the held NIC access, requires a
+readback with both enable bits clear, and polls for idle before writing
+any pointer register. A stuck enable or a receiver that never becomes
+idle still fails before any pointer write. The descriptor/status readback,
+bus-mastering gate, DMA guards, route checks and Trial 10 recovery are
+unchanged. Offline regressions cover an initially enabled receiver, a
+stuck enable, a non-idle engine, and pointer write ordering; the link
+model also checks the stop while bus mastering is off. The report is
+`VORA-INIT6 T=38 ...`. Lab 38 still needs a physical ThinkPad test and
+cannot join a network or provide an internet connection.
+
+## Lab 39: continue past RX_POINTERS and name the first failing stage
+
+Lab 39 is the next guarded candidate. It keeps the Lab 38 RX receiver-stop
+fix and runs the existing ordered path: upstream route open, bus-mastering
+and link arm, RX activation, firmware upload, ALIVE, INIT board commands and
+calibration, regular firmware setup and calibration replay, and one passive
+survey. A failure still returns immediately and runs the existing stop,
+route restore and DMA-containment rules. No check, timeout, route rule or
+bus-mastering gate is weakened. The earlier Lab 38 image and its SHA-256
+remain unchanged for the owner's boot.
+
+After ALIVE the transport state stayed at `WAIT_REPLY`, so command,
+calibration, runtime and survey failures shared one stage value. Lab 39
+adds a report-only stage mapping for these steps:
+22 `INIT BOARD COMMANDS`, 23 `INIT RADIO CALIBRATION`, 24 `REGULAR
+FIRMWARE`, and 25 `PASSIVE WI-FI SURVEY`. A failed regular ALIVE keeps
+stage 13 `WAITING FOR ALIVE`, while a quarantined stop displays `SAFE
+SHUTDOWN NOT VERIFIED`. The on-screen stage line and the decoded QR report
+both name the build (`T=39`) and the exact first failing stage. Transport
+state used by the guards is unchanged.
+
+The new `NATIVE_8265_CONTINUE_LAB=1` build guard requires all earlier lab
+flags. Offline tests cover every new stage mapping, the screen text, exact
+T=39 QR strings, route refusal, upload and ALIVE failures, and the existing
+init-session, link and survey fixtures. Lab 39 still needs a physical
+ThinkPad test. It remains a scan-only lab and cannot join a network.
+
+## Lab 40: local credentials and the guarded network join boundary
+
+Lab 40 is the next isolated diagnostic (`NATIVE_8265_JOIN_LAB=1`, which
+requires all earlier lab flags including `NATIVE_8265_CONTINUE_LAB=1`). It
+adds a local PS/2 credential prompt before any card access: SSID 1..32 and
+WPA2 passphrase 8..63 printable US characters are entered with a masked
+length-only display. Escape cancels without touching the card; every
+accept, cancel, error, timeout and shutdown destroys the stack copy. No
+credential byte is drawn, logged, placed in the report or QR, or saved.
+The screen shows only mask blocks, and a framebuffer test proves two
+different secrets of equal length produce identical pixels.
+
+After the existing INIT/runtime/passive survey and the full verified stop,
+Lab 40 parses beacon RSN IEs for WPA2-PSK with CCMP group and pairwise
+ciphers, matches the locally entered SSID in constant time, records the
+matching BSSID/channel in private RAM, derives the WPA2 PMK with
+PBKDF2-HMAC-SHA1 (4096 rounds), and wipes the temporary key. It then stops
+at stage 27 `SURVEY NETWORK MATCH` or stage 28 `WPA2 JOIN HARDWARE GAP`
+with result `JOIN_GAP`, or reports missing network / non-WPA2-PSK-CCMP.
+The report keeps the existing 79-character format at `T=40`;
+credential-only failures report stage 26 `LOCAL CREDENTIAL INPUT` without
+any card activity. No association, EAPOL transmit, key install or data
+queue write is issued on the ThinkPad by this lab.
+
+Off-device, new host modules implement and test the complete protocol
+path to the first real hardware unknown. `wifi_join.c` builds and checks
+Open System auth, association request/response, EAPOL-Key messages 1-4
+with PRF-384 PTK derivation, HMAC-SHA1 MIC verification, replay checks,
+RFC 3394 AES-128 unwrap of the GTK KDE, and 802.11 data-frame wrappers.
+`wifi_dhcp.c` implements DISCOVER/OFFER/REQUEST/ACK with NAK, server and
+lease checks. `wifi_dns.c` implements a bounded compressed-name A query
+and answer parser. `wifi_net.c` implements IPv4/UDP checksums and an
+ICMP echo reachability exchange. Tests use deterministic real-layout
+frames from `tools/gen_wifi_join_fixture.py` (synthetic SSID/passphrase
+only) and an independent Python crypto generator, plus modeled DHCP, DNS
+and ICMP servers. They cover success paths, wrong passphrase (expected
+msg2 differs and msg3 MIC fails), bad MIC, replay, malformed/truncated KDE,
+timeouts, malformed DHCP/DNS/IP replies, bad checksums, and key/credential
+wipes. The modeled link wraps MSDUs without CCMP data encryption; real
+hardware CCMP and the active-station/data-queue path are not implemented.
+
+Exact first hardware gap: the 8265 firmware interface used so far is a
+receive-only auxiliary station created by the passive survey. Active
+station add/remove, authentication/association TX, key installation,
+CCMP encryption and a data TX queue are not implemented or verified. A
+future lab must add that firmware command and queue path, obtain a real
+hardware transcript, and only then connect the already-tested host
+protocol state machines. Lab 40 cannot connect to a network or provide
+internet access. Lab 40 has not yet run on the ThinkPad; the preserved
+Lab 39, Lab 38 and USB UPDATE 1 candidates remain untouched for the
+owner's pending physical boot checks.
+
+## Lab 41: guarded active-station join and data-queue path
+
+Lab 41 is the next isolated diagnostic (`NATIVE_8265_ACTIVE_JOIN_LAB=1`,
+which requires `NATIVE_8265_JOIN_LAB=1` and all earlier lab flags). It
+reuses the existing runtime command epoch and the free 128 KiB stage
+window after firmware upload. The stage window is bound as TX rings 4 and
+5 plus 16 bounded frame buffers; no new DMA window or parallel command
+system is introduced. The existing DMA guards, register whitelist and
+Trial 10 recovery remain in place.
+
+After the passive survey and local credential match, Lab 41 runs the
+following bounded sequence on the still-live runtime queue:
+
+1. MAC context add for the local station (queues 4/5, BSS station).
+2. PHY context add for the matched channel and both antenna chains.
+3. `ADD_STA` for the AP station with TIDs and queues 4/5 enabled.
+4. SCD queue 5 configuration (management, TID 8, FIFO 3).
+5. Open System authentication TX on queue 5 and auth response wait.
+6. Association request TX on queue 5 and association response wait.
+7. MAC context modify with the association ID.
+8. EAPOL-Key message 1 wait and message 2 TX on queue 4 (unprotected).
+9. EAPOL-Key message 3 wait, PTK install, GTK install, message 4 TX on
+   queue 4 with CCMP/key-from-table selection.
+10. SCD queue 4 configuration (data, TID 0, FIFO 1, aggregate).
+11. DHCP DISCOVER/OFFER/REQUEST/ACK, DNS A query/answer, and ICMP echo
+    request/reply through the same protected data queue.
+
+The join transport is bounded to 16 TX frames and 256 ring slots per
+queue. Every command, TX, wait and timeout step is checked against the
+runtime budget. A failure stops at the exact stage and error; the join
+state, keys and credentials are wiped before the existing verified
+hardware close and memory release. The report keeps the 79-character
+format at `T=41`; the `J` field is 10 hex digits: the first two are the
+join step, the next two are the join error, and the remaining six are
+zero. New link stage 29 is `ACTIVE STATION JOIN`; new results are
+`JOIN_ACTIVE_DONE`, `JOIN_ACTIVE_FAILED`, `JOIN_ACTIVE_TIMEOUT` and
+`JOIN_ACTIVE_REJECTED`. The screen shows the exact join stage and never
+shows credential bytes.
+
+Off-device tests cover command encoding for MAC/PHY/ADD_STA/SCD/key
+commands, queue 5 and queue 4 TFD/TX_CMD ring writes, FIFO 1/3 enable and
+verified close, realistic auth/assoc/EAPOL/DHCP/DNS/ICMP replies, wrong
+passphrase and BAD_MIC rejection, auth and ADD_STA rejection, bounded
+timeouts, and safe wipe/unwind. The active join has not run on a physical
+ThinkPad; the real firmware reply formats, queue scheduling, key-table
+indexing and CCMP behavior remain unverified until the owner boots this
+candidate. The preserved Lab 38, Lab 39, Lab 40 and USB UPDATE 1
+candidates remain untouched for the owner's pending physical boot checks.
+
+## Lab 42: manual network update fetch
+
+Lab 42 adds a manual-only network fetch after the Lab 41 join reaches the
+ICMP reply. The owner enters local credentials, then sees a second local
+prompt: `F` fetches and verifies a signed update after join; `ENTER` or
+`ESC` joins only. Nothing is checked, downloaded or installed at boot.
+
+The fetch reuses the existing `VORAUSB1` manifest, Ed25519 signature and
+SHA-256 payload verifier in `src/signed_update.c`. It does not add a
+parallel updater. The new `src/wifi_update.c` state machine performs three
+bounded HTTP/1.1 GETs from the compiled owner base URL (`manifest.bin`,
+`manifest.sig`, `BOOTX64.EFI`) over the native 8265 data path. It uses the
+existing DHCP lease and DNS resolver, a bounded TCP client, and the
+existing `wifi_net` checksum code. The URL is compiled with
+`UPDATE_URL=...`; only `http://` is accepted. `https://` is refused with
+`WU_HTTPS_UNSUPPORTED` because no TLS stack is linked. All 3xx redirects
+are refused and no redirect host is followed. `Content-Length` is
+mandatory; `Transfer-Encoding` and `Content-Encoding` are refused; the
+payload is bounded to the existing 2 MiB signed-update limit. Timeouts and
+retransmissions are bounded. An interrupted transfer retries the current
+file a bounded number of times.
+
+Before `ExitBootServices`, `boot.c` snapshots the trusted owner/factory
+key material, factory marker, active and factory payloads, and the active
+version directory from the booted USB volume. After `ExitBootServices`
+the native path has no UEFI file system, so `src/native_update_store.c`
+serves that snapshot and the incoming files from RAM and calls the
+existing `signed_update_stage`. A successful package is staged in RAM
+under the incoming SHA; the active boot file and factory copy are not
+changed. Persistent USB staging after `ExitBootServices` is not available
+in this lab and remains a limitation. The screen reports `RAM STAGE / NO
+USB WRITE`.
+
+The report keeps the 79-character `VORA-INIT6` format at `T=42`. The `J`
+field is 10 hex digits: join stage, join error, update status, update
+stage, emergency and route. The screen title is `VORAMNIA WIFI LAB 42`.
+The update status and stage are shown without credentials, network names
+or the URL.
+
+Off-device tests use a real local loopback HTTP server and real
+OpenSSL/VORAUSB1 fixtures built with `tools/thinkpad_usb.py`. The compiled
+fetch state machine talks to the server through a small TCP bridge. The
+tests cover a valid package staging, bad signature, bad hash, wrong
+manifest size, wrong version, unsigned package, oversized payload,
+redirect to an unexpected host, timeout, HTTPS refusal, bad URL, and an
+interrupted payload transfer that retries and recovers. The existing
+signed-update, image, report/QR and Lab 41 tests still pass. The Lab 42
+candidate has not run on a physical ThinkPad; the real 8265 TCP/HTTP
+behavior, DNS for the owner URL, and the post-join update path remain
+unverified until the owner boots it. The preserved Lab 38, Lab 39, Lab 40,
+Lab 41 and USB UPDATE 1 candidates remain untouched.

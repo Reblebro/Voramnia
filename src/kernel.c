@@ -10,6 +10,16 @@
 #ifdef VORAMNIA_8265_INIT_TRIAL
 #include "native_init_trial.h"
 #endif
+#ifdef VORAMNIA_8265_JOIN_LAB
+#include "native_join_input.h"
+#include "wifi_credentials.h"
+#endif
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+#include "native_update_store.h"
+#ifndef VORAMNIA_UPDATE_URL
+#define VORAMNIA_UPDATE_URL "http://192.168.1.10:8080/voramnia/"
+#endif
+#endif
 #ifdef VORAMNIA_NATIVE_8265_TRIAL
 #include "native_wifi_trial.h"
 #endif
@@ -62,6 +72,55 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  if(pci_cfg_ok){pci_scan(&pci,pci_port,0);value("VORAMNIA: PCI DEVICES ",pci.total);for(unsigned i=0;i<pci.count;i++){struct pci_device*p=&pci.devices[i];log("PCI ");hex(((uint64_t)p->bus<<16)|((uint64_t)p->slot<<8)|p->func);log(" ID ");hex(((uint64_t)p->vendor<<16)|p->device);log(" CLASS ");hex(((uint64_t)p->baseclass<<16)|((uint64_t)p->subclass<<8)|p->prog_if);log("\r\n");}}else log("VORAMNIA: PCI LEGACY CONFIG UNAVAILABLE\r\n");outl(0xcf8,original);
 #ifdef VORAMNIA_8265_INIT_TRIAL
  log("VORAMNIA: NATIVE INTEL FIRMWARE INIT AFTER EXIT BOOT SERVICES\r\n");
+#ifdef VORAMNIA_8265_JOIN_LAB
+ /* Credentials exist only in this stack frame until the card stops, then
+    the frame is wiped before the single report line is logged. */
+ struct wifi_credentials creds;
+ const enum wifi_join_input_result entry=native_join_capture(b,&creds);
+ struct native_init_report init;
+ char report[INIT_REPORT_LEN];
+ if(entry==WIFI_INPUT_READY){
+  log("VORAMNIA: LOCAL CREDENTIALS ENTERED - PRIVATE RAM ONLY\r\n");
+  draw_native_init(b,0);
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+  int fetch=0;
+  native_update_action_capture(b,&fetch);
+  struct wifi_update_request update_request;
+  const struct wifi_update_request *request=0;
+  if(fetch){
+   update_request.url=VORAMNIA_UPDATE_URL;
+   update_request.local_ip=0;
+   update_request.payload=native_update_payload();
+   update_request.payload_cap=native_update_payload_cap();
+   update_request.stage=native_update_stage_cb;
+   update_request.stage_ctx=(void*)b->update_snapshot;
+   request=&update_request;
+   log("VORAMNIA: MANUAL NETWORK UPDATE REQUESTED\r\n");
+  }
+  native_init_join_update_run(b,&pci,&vm,&mem,pci_cfg_ok,own_paging,&creds,request,&init);
+#else
+  native_init_join_run(b,&pci,&vm,&mem,pci_cfg_ok,own_paging,&creds,&init);
+#endif
+  wifi_credentials_destroy(&creds);
+  native_init_text(&init,report);
+  draw_native_init(b,&init);
+  log(report);log("\r\nVORAMNIA: NO CREDENTIALS SHOWN, LOGGED OR SAVED\r\n"
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+   "VORAMNIA: RAM STAGE / NO USB WRITE / NO AUTO-UPLOAD\r\n");
+#elif defined(VORAMNIA_8265_ACTIVE_JOIN_LAB)
+   "VORAMNIA: NO DISK WRITES / NO AUTO-UPLOAD\r\n");
+#else
+   "VORAMNIA: NO NETWORK OR DISK WRITES\r\n");
+#endif
+ }else{
+  wifi_credentials_destroy(&creds);
+  native_init_join_credentials_failed(&init,entry==WIFI_INPUT_UNAVAILABLE);
+  native_init_text(&init,report);
+  draw_native_init(b,&init);
+  log(report);log("\r\nVORAMNIA: LOCAL ENTRY NOT COMPLETED - NO CARD ACCESS\r\n");
+ }
+ halt();
+#else
  draw_native_init(b,0);
  struct native_init_report init;
  native_init_run(b,&pci,&vm,&mem,pci_cfg_ok,own_paging,&init);
@@ -69,6 +128,7 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  draw_native_init(b,&init);
  log(report);log("\r\nVORAMNIA: NO NETWORK OR DISK WRITES\r\n");
  halt();
+#endif
 #elif defined(VORAMNIA_8265_DMA_PREFLIGHT)
  log("VORAMNIA: NATIVE DMA PREFLIGHT AFTER EXIT BOOT SERVICES\r\n");
  struct dmar_preflight_report dma;
@@ -113,7 +173,9 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
 #ifndef VORAMNIA_VM_STORAGE
  log("VORAMNIA: HARDWARE PREVIEW STORAGE DISABLED\r\n");
 #ifdef VORAMNIA_USB_TRIAL
-#ifdef VORAMNIA_FIRMWARE_DESKTOP
+#ifdef VORAMNIA_SIGNED_USB_UPDATE
+ log("VORAMNIA: THINKPAD USB UPDATE 1\r\n");
+#elif defined(VORAMNIA_FIRMWARE_DESKTOP)
  log("VORAMNIA: THINKPAD USB TRIAL 6\r\n");
 #else
  log("VORAMNIA: THINKPAD USB TRIAL 5\r\n");

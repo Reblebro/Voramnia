@@ -3,6 +3,12 @@
 #include "iwl8265_boot_core.h"
 #include "iwl8265_cmd_bus.h"
 #include "iwl8265_scan.h"
+#ifdef VORAMNIA_8265_JOIN_LAB
+#include "wifi_credentials.h"
+#endif
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+#include "wifi_update.h"
+#endif
 
 enum { IWL_INIT_REPLY_US=1000000, IWL_INIT_CAL_US=2000000, IWL_INIT_COMMAND_POLLS=6000 };
 enum iwl_init_session_result {
@@ -37,6 +43,17 @@ struct iwl8265_init_ops {
 #endif
 #ifdef VORAMNIA_8265_SURVEY_LAB
  uint64_t scan_policy; /* Nonzero only for an explicit one-boot survey. */
+#endif
+#ifdef VORAMNIA_8265_JOIN_LAB
+ const struct wifi_credentials *join_credentials; /* Local private input only. */
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ int (*join_nonce)(void*,uint8_t[32]);
+ void *join_nonce_ctx;
+#endif
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+ /* Manual owner action only; null means join without any update fetch. */
+ const struct wifi_update_request *update_request;
 #endif
 };
 /* Zero-initialize once per owner epoch; keep outside all DMA windows.

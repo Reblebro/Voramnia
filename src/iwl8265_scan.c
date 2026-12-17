@@ -63,6 +63,45 @@ int iwl8265_scan_build(const struct iwl8265_fw_profile*f,const struct iwl8265_sc
  out->channels=channels;out->uid=uid;out->count=used;
  return 1;
 }
+#ifdef VORAMNIA_8265_JOIN_LAB
+static int rsn_wpa2(const uint8_t*v,size_t n){
+ if(!v||n<12)return 0;
+ if(le16(v)!=1)return 0; /* RSN version 1 only */
+ if(v[2]!=0||v[3]!=0x0f||v[4]!=0xac||v[5]!=4)return 0; /* group CCMP */
+ size_t at=6;
+ if(at+2>n)return 0;
+ const unsigned pc=le16(v+at);at+=2;
+ if(pc<1||pc>4||at+pc*4u>n)return 0;
+ int ccmp=0;
+ for(unsigned i=0;i<pc;i++){
+  const uint8_t*s=v+at+4*i;
+  if(s[0]!=0||s[1]!=0x0f||s[2]!=0xac)return 0;
+  if(s[3]==4)ccmp=1;
+ }
+ if(!ccmp)return 0;
+ at+=pc*4u;
+ if(at+2>n)return 0;
+ const unsigned ac=le16(v+at);at+=2;
+ if(ac<1||ac>4||at+ac*4u>n)return 0;
+ int psk=0;
+ for(unsigned i=0;i<ac;i++){
+  const uint8_t*s=v+at+4*i;
+  if(s[0]!=0||s[1]!=0x0f||s[2]!=0xac)return 0;
+  if(s[3]==2)psk=1;
+ }
+ if(!psk)return 0;
+ at+=ac*4u;
+ if(at+2>n)return 0; /* RSN capabilities */
+ at+=2;
+ if(at<n){
+  if(at+2>n)return 0;
+  const unsigned pmk=le16(v+at);at+=2;
+  if(pmk>4||at+pmk*16u>n)return 0;
+  at+=pmk*16u;
+ }
+ return at==n;
+}
+#endif
 static int read_beacon(uint64_t channels,unsigned channel_num,
  const void*frame,size_t size,struct iwl8265_scan_beacon*out){
  if(!out)return 0;
@@ -78,6 +117,9 @@ static int read_beacon(uint64_t channels,unsigned channel_num,
  if((caps&3u)!=1)return 0; /* infrastructure only */
  struct iwl8265_scan_beacon b={.channel=(uint8_t)channel_num,.privacy=(caps&16u)!=0};
  unsigned any=0,ssid=0,ds=0;
+#ifdef VORAMNIA_8265_JOIN_LAB
+ unsigned rsn=0;
+#endif
  for(unsigned i=0;i<6;i++){b.bssid[i]=p[16+i];any|=b.bssid[i];}
  if(!any)return 0;
  for(size_t at=36;at<size;){
@@ -91,6 +133,12 @@ static int read_beacon(uint64_t channels,unsigned channel_num,
   }else if(id==3){
    if(ds++||n!=1||p[at]!=channel_num)return 0;
   }
+#ifdef VORAMNIA_8265_JOIN_LAB
+  else if(id==48){
+   if(rsn++||!rsn_wpa2(p+at,n))b.wpa2=0;
+   else b.wpa2=1;
+  }
+#endif
   at+=n;
  }
  if(!ssid)return 0;
@@ -134,6 +182,33 @@ int iwl8265_scan_survey_beacon(struct iwl8265_scan_survey*s,unsigned rx_channel,
 void iwl8265_scan_survey_discard(struct iwl8265_scan_survey*s){
  if(s){*s=(struct iwl8265_scan_survey){0};s->phase=IWL_SCAN_DISCARDED;}
 }
+#ifdef VORAMNIA_8265_JOIN_LAB
+int iwl8265_scan_select(const struct iwl8265_scan_survey*s,const uint8_t*ssid,size_t len,
+ struct iwl8265_scan_target*target,enum iwl8265_scan_match*match){
+ if(target)for(size_t i=0;i<sizeof *target;i++)((uint8_t*)target)[i]=0;
+ if(match)*match=IWL_SCAN_MATCH_NONE;
+ if(!s||!ssid||!target||!match||!len||len>32||
+    s->phase!=IWL_SCAN_DONE||s->count>IWL_SCAN_NETWORK_LIMIT)return 0;
+ int insecure=0;
+ for(unsigned i=0;i<s->count;i++){
+  const struct iwl8265_scan_beacon*b=s->entries+i;
+  if(b->ssid_len!=len)continue;
+  uint8_t diff=0;
+  for(size_t j=0;j<len;j++)diff|=(uint8_t)(b->ssid[j]^ssid[j]);
+  if(diff)continue;
+  if(!b->privacy||!b->wpa2){insecure=1;continue;}
+  unsigned nonzero=0;
+  for(unsigned j=0;j<6;j++)nonzero|=b->bssid[j];
+  if(!nonzero||!b->channel)continue;
+  for(unsigned j=0;j<6;j++)target->bssid[j]=b->bssid[j];
+  target->channel=b->channel;
+  *match=IWL_SCAN_MATCH_WPA2;
+  return 1;
+ }
+ *match=insecure?IWL_SCAN_MATCH_NOT_WPA2:IWL_SCAN_MATCH_NONE;
+ return 1;
+}
+#endif
 int iwl8265_scan_survey_complete(struct iwl8265_scan_survey*s,const void*payload,size_t n){
  if(!s||s->phase!=IWL_SCAN_PENDING||!payload||n<4)return 0;
  const uint8_t*p=payload;

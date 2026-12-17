@@ -3,6 +3,9 @@
 #ifdef VORAMNIA_8265_RUNTIME_LAB
 #include "update_manifest.h"
 #endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+#include "iwl8265_join_transport.h"
+#endif
 
 static uint32_t le32(const uint8_t*p){
  return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;
@@ -25,6 +28,9 @@ void iwl8265_command_abort(struct iwl8265_command*q){
   iwl8265_paging_abort(q->pager);
 #ifdef VORAMNIA_8265_SURVEY_LAB
   iwl8265_survey_wipe(q->survey);
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+  iwl8265_join_wipe(q->join);
 #endif
 #endif
  }
@@ -109,6 +115,23 @@ int iwl8265_command_survey(struct iwl8265_command*q,struct iwl8265_survey_transp
     !disjoint(t,sizeof(*t),q->arena,q->arena_bytes))return 0;
  q->survey=t;q->state=IWL_CMD_IDLE;return 1;
 }
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+int iwl8265_command_join(struct iwl8265_command*q,struct iwl8265_join_transport*j){
+ if(!q||!q->runtime||!q->survey||q->join||q->state!=IWL_CMD_DONE||!j||
+    j->step!=IWL_JOIN_MAC_CTX||j->pending||j->epoch!=q->epoch||
+    q->survey->step!=IWL_SURVEY_READY||q->producer>IWL_CMD_LIMIT-10||
+    !q->cal||q->cal->phase!=IWL_CAL_READY||!iwl8265_paging_ready(q->pager,q->adapter,q->epoch)||
+    !disjoint(j,sizeof(*j),q->arena,q->arena_bytes))return 0;
+ q->join=j;q->state=IWL_CMD_IDLE;return 1;
+}
+static unsigned stage_join(struct iwl8265_command*q,uint8_t*wire){
+ unsigned n=0;
+ if(!iwl8265_join_build_command(q->join,wire+4,q->stride-4,wire,wire+1,&n))return 0;
+ return n+4;
+}
+#endif
+#ifdef VORAMNIA_8265_SURVEY_LAB
 static unsigned stage_survey(struct iwl8265_command*q,uint8_t*wire){
  unsigned n=0;
  if(!iwl8265_survey_build(q->survey,wire+8,q->stride-8,wire,wire+1,&n))return 0;
@@ -124,6 +147,12 @@ static unsigned stage_runtime(struct iwl8265_command*q,uint8_t*wire,unsigned slo
  if(!q->pager||!q->cal)return 0;
  unsigned payload=0;
  wire[2]=(uint8_t)slot;wire[3]=0;
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ if(q->join){
+  payload=stage_join(q,wire);
+  if(!payload)return 0;
+ }else
+#endif
 #ifdef VORAMNIA_8265_SURVEY_LAB
  if(q->survey){
   payload=stage_survey(q,wire);
@@ -252,6 +281,14 @@ bad:
 #ifdef VORAMNIA_8265_RUNTIME_LAB
 static enum iwl_nvm_result runtime_reply(struct iwl8265_command*q,const uint8_t*p,size_t n){
  if(!p||n<8||q->state!=IWL_CMD_PENDING||!q->producer||le16(p+6)!=q->producer-1)return IWL_NVM_IGNORE;
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ if(q->join){
+  if((le32(p)&0x3fffu)!=n-4||p[4]!=q->op||p[5]!=q->group||
+     !iwl8265_join_ack(q->join,p[4],p[5],p+8,n-8))goto bad;
+  if(q->join->step==IWL_JOIN_DONE||q->join->step==IWL_JOIN_FAILED){q->state=IWL_CMD_DONE;return IWL_NVM_COMPLETE;}
+  q->state=IWL_CMD_IDLE;return IWL_NVM_ACCEPTED;
+ }
+#endif
 #ifdef VORAMNIA_8265_SURVEY_LAB
  if(q->survey){
   if((le32(p)&0x3fffu)!=n-4||p[4]!=q->op||p[5]!=q->group||
@@ -302,6 +339,12 @@ enum iwl_nvm_result iwl8265_command_rx_page(struct iwl8265_command*q,const void*
  if(q->survey){
   if(!iwl8265_survey_page(q->survey,page,n)){iwl8265_command_abort(q);return IWL_NVM_ERROR;}
   if(q->survey->step==IWL_SURVEY_READY){q->state=IWL_CMD_DONE;return IWL_NVM_COMPLETE;}
+ }
+#endif
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+ if(q->join){
+  if(!iwl8265_join_page(q->join,page,n)){iwl8265_command_abort(q);return IWL_NVM_ERROR;}
+  if(q->join->step==IWL_JOIN_DONE||q->join->step==IWL_JOIN_FAILED){q->state=IWL_CMD_DONE;return IWL_NVM_COMPLETE;}
  }
 #endif
  const uint8_t*p=page;

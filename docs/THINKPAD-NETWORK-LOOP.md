@@ -94,10 +94,11 @@ Reproduce with `python3 tools/run_signed_relay_lab.py`, specifying
 Use the source release [Monocypher 4.0.2](https://monocypher.org/download/monocypher-4.0.2.tar.gz)
 for Ed25519 verification (archive SHA-256
 `38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c`,
-upstream BSD-2-Clause or CC0 license). It is not vendored and is only
-linked in this optional lab. The script deletes its ephemeral signing
-key; never use a real release key for the fixture. Current hardware
-USB Trial 5 builds to the same previously verified EFI hash.
+upstream BSD-2-Clause or CC0 license). The same pinned source is now
+vendored under `third_party/monocypher` for the signed USB update path;
+the optional relay lab still accepts `MONOCYPHER_DIR`. The script deletes
+its ephemeral signing key; never use a real release key for the fixture.
+Current hardware USB Trial 5 builds to the same previously verified EFI hash.
 
 ## Intel 8265 firmware preflight
 

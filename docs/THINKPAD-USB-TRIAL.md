@@ -400,3 +400,61 @@ after verifying its hash. It never changes partitions or the internal
 disk. F12 boots the external Voramnia USB; T then Y opts in. The exact
 Trial 10 desktop remains the default and can be restored with
 `python3 thinkpad_restore10.py` from the kit if the chooser won't load.
+
+## Voramnia Signed USB Update 1
+
+Build id **VORAMNIA USB UPDATE 1** adds the first signed-update installer
+that runs inside Voramnia itself, without Pop!_OS. It uses the existing
+`VORAUSB1` package (`manifest.bin`, `manifest.sig`, `BOOTX64.EFI`), the
+existing `VORAMNIA/KEY.DER`, optional `VORAMNIA/OWNER.DER`, existing
+`VORAMNIA/VERSIONS/<sha>/` layout, and the existing `FACTORY.TXT` Trial 10
+recovery copy. Do not use Lilly's `VORAVM01` format for this USB path.
+
+Build it with `make USB_TRIAL=1 SIGNED_USB_UPDATE=1 clean all`. It is a
+separate build id from the Lab 38 and Lab 39 Wi-Fi candidates and does not
+change them. It requires no VM storage and never runs at boot without an
+owner key. At the Voramnia boot menu, press **U** to open the update screen.
+Place the same signed bundle produced by `thinkpad_usb.py` under
+`\VORAMNIA\INCOMING\` on that USB. The trusted key is `OWNER.DER` when
+present, otherwise `KEY.DER`; the factory package is verified with
+`KEY.DER`. Keep the `INCOMING` bundle in place for **A**; both inspection
+and staging read it before activation.
+
+- **S** verifies the incoming package and writes a verified copy under
+  `\VORAMNIA\VERSIONS\<sha>\`. It does not touch the active boot file,
+  `FACTORY.TXT`, the factory package, or the enrolled keys.
+- **A**, then **Y**, applies a staged package to `\EFI\BOOT\BOOTX64.EFI`.
+  It re-verifies signature, size, hash, x64 UEFI compatibility, newer
+  version, active build identity, factory recovery copy, policy evidence
+  and free space first.
+- **R**, then **Y**, restores the exact factory Trial 10 payload using the
+  same `FACTORY.TXT` and `VERSIONS/<sha>/` recovery contract as
+  `thinkpad_usb.py rollback` and `thinkpad_restore10.py`.
+
+The installer refuses unsigned packages, bad signatures, wrong hashes or
+sizes, older or equal versions, non-x64/non-UEFI payloads, invalid
+manifests, missing keys, invalid factory recovery data, tampered staged
+copies and insufficient free space. Inspection is read-only. There is no
+automatic download, check or install.
+
+Staging writes payload, signature and manifest in that order and verifies
+the readback. A torn staging write leaves the active and factory copies
+untouched; repeating **S** repairs the staged copy. The UEFI simple file
+system has no portable atomic rename, so a power loss during active boot
+file replacement can damage that file. Recovery is owner-triggered: use
+**R** from a still-runnable image, or restore the verified Trial 10 EFI
+from Pop!_OS with `thinkpad_restore10.py` (or `thinkpad_usb.py rollback`).
+This is not automatic boot-failure detection. The network downloader and
+the in-kernel post-Wi-Fi UI action are not implemented by this build; the
+package must be placed locally and the owner action is at the Voramnia
+boot menu.
+
+Offline proof runs with `make test`:
+`tests/test_signed_update.c` drives the real core with Ed25519 fixtures,
+and `tests/test_signed_update_install.py` builds a disposable USB with the
+existing `tools/thinkpad_usb.py` layout and OpenSSL signing, then runs the
+compiled updater for valid install, every refusal, torn staging/activation,
+factory restore and host rollback. The pinned Monocypher 4.0.2 source is
+vendored at `third_party/monocypher` with its license and provenance.
+Physical USB writes, boot of the applied payload and real ThinkPad panel
+input remain to be checked on hardware.
