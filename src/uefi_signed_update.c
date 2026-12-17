@@ -48,7 +48,8 @@ typedef status (*allocate_pool_fn)(unsigned,size_t,void**);
 typedef status (*free_pool_fn)(void*);
 typedef status (*wait_fn)(size_t,handle*,size_t*);
 enum { BS_HANDLE_PROTOCOL=16 };
-enum { MODE_READ=1, MODE_WRITE=2, MODE_CREATE=4, ATTR_DIRECTORY=0x10, ATTR_ARCHIVE=0x20 };
+enum { MODE_READ=1, MODE_WRITE=2, ATTR_DIRECTORY=0x10, ATTR_ARCHIVE=0x20 };
+#define MODE_CREATE 0x8000000000000000ULL
 static const struct guid loaded_id={0x5b1b31a1,0x9562,0x11d2,{0x8e,0x3f,0,0xa0,0xc9,0x69,0x72,0x3b}};
 static const struct guid fs_id={0x964e5b22,0x6459,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
 static const struct guid file_info_id={0x09576e92,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
@@ -428,11 +429,11 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
    char line[INIT_REPORT_LEN];native_init_text(&init,line);
    say_ascii(s,line);
    say_ascii(s,native_init_update_detail(&init));
-   draw_native_init(b,&init);
    if(init.update_status==WU_STAGED)
     say(s,L"Signed package staged on this USB. Press A, then Y, to apply. Factory Trial 10 is unchanged.\r\n");
    else
     say(s,L"Nothing changed the active boot file or factory copy.\r\n");
+   draw_native_init(b,&init);
   }else if(ch=='A'){
    if(report.status!=SU_OK||!report.sha[0]){say(s,L"No verified staged package. Press F first.\r\n");continue;}
    char sha[65];for(unsigned i=0;i<=64;i++)sha[i]=report.sha[i];
