@@ -96,6 +96,31 @@ int main(void){
  assert(!wifi_credentials_valid(&bad));
  bad.pass_len=8;memcpy(bad.pass,"12345678",8);
  assert(wifi_credentials_valid(&bad));
- puts("PASS: local masked PS/2 credentials, validation, cancel, overflow and secure wipe");
+ /* UEFI console input uses Unicode characters, not PS/2 scan codes. */
+ wifi_credentials_init(&c);
+ for(const char*s="VORA-TEST";*s;s++)
+  assert(wifi_credentials_unicode(&c,(uint16_t)(unsigned char)*s)==WIFI_CRED_MORE);
+ assert(c.ssid_len==9&&!memcmp(c.ssid,"VORA-TEST",9));
+ assert(wifi_credentials_unicode(&c,0x263a)==WIFI_CRED_MORE); /* non-ASCII ignored */
+ assert(wifi_credentials_unicode(&c,0x7f)==WIFI_CRED_MORE); /* DEL backspace */
+ assert(c.ssid_len==8);
+ assert(wifi_credentials_unicode(&c,'T')==WIFI_CRED_MORE);
+ assert(wifi_credentials_unicode(&c,'\r')==WIFI_CRED_MORE&&c.field==WIFI_CRED_FIELD_PASS);
+ for(const char*s="short";*s;s++)wifi_credentials_unicode(&c,(uint16_t)(unsigned char)*s);
+ assert(wifi_credentials_unicode(&c,'\r')==WIFI_CRED_INVALID&&c.error);
+ for(int i=0;i<5;i++)assert(wifi_credentials_unicode(&c,0x08)==WIFI_CRED_MORE);
+ assert(c.pass_len==0&&!c.error);
+ for(const char*s="correct-horse-battery";*s;s++)
+  wifi_credentials_unicode(&c,(uint16_t)(unsigned char)*s);
+ assert(wifi_credentials_unicode(&c,'\r')==WIFI_CRED_ACCEPT);
+ assert(c.field==WIFI_CRED_FIELD_READY&&wifi_credentials_valid(&c));
+ assert(wifi_credentials_unicode(&c,'x')==WIFI_CRED_ACCEPT);
+ wifi_credentials_destroy(&c);
+ all_zero(&c,sizeof c);
+ wifi_credentials_init(&c);
+ for(const char*s="AB";*s;s++)wifi_credentials_unicode(&c,(uint16_t)(unsigned char)*s);
+ assert(wifi_credentials_unicode(&c,0x1b)==WIFI_CRED_CANCEL);
+ all_zero(&c,sizeof c);
+ puts("PASS: local masked PS/2 and UEFI Unicode credentials, validation, cancel, overflow and secure wipe");
  return 0;
 }

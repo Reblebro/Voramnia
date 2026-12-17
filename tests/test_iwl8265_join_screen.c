@@ -5,7 +5,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+#define TRIAL_T "43"
+#define JOIN_DONE_HEX "1B"
+#elif defined(VORAMNIA_8265_NET_UPDATE_LAB)
 #define TRIAL_T "42"
 #define JOIN_DONE_HEX "1B"
 #elif defined(VORAMNIA_8265_ACTIVE_JOIN_LAB)
@@ -103,20 +106,27 @@ int main(int argc,char**argv){
  r.result=IWL_BOOT_JOIN_ACTIVE_DONE;r.join_stage=IWL_JOIN_DONE;r.join_error=0;
  r.update_status=WU_STAGED;r.update_stage=SU_STAGED;
  native_init_text(&r,qr);
- assert(strcmp(qr,"VORA-INIT6 T=42 P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B00031000")==0);
+ assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B00031000")==0);
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ assert(strcmp(native_init_update_detail(&r),"SIGNED PACKAGE STAGED ON USB")==0);
+#else
  assert(strcmp(native_init_update_detail(&r),"SIGNED PACKAGE STAGED IN RAM")==0);
+#endif
  draw_native_init(&b,&r);
  r.update_status=WU_VERIFY_REFUSED;r.update_stage=SU_BAD_SIGNATURE;
  native_init_text(&r,qr);
- assert(strcmp(qr,"VORA-INIT6 T=42 P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B000E0500")==0);
+ assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B000E0500")==0);
  assert(native_init_update_detail(&r)!=0&&native_init_update_detail(&r)[0]);
  draw_native_init(&b,&r);
  r.update_status=WU_REDIRECT_REFUSED;r.update_stage=WU_STAGE_HTTP_HEADER;
  native_init_text(&r,qr);
- assert(strcmp(qr,"VORA-INIT6 T=42 P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B000A0600")==0);
+ assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B000A0600")==0);
  assert(strcmp(native_init_update_detail(&r),"UPDATE REDIRECT REFUSED")==0);
  draw_native_init(&b,&r);
  draw_update_action_prompt(&b);
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ draw_persist_update_prompt(&b);
+#endif
 #endif
 #endif
 
@@ -137,7 +147,9 @@ int main(int argc,char**argv){
     other than fixed labels; compare against a new blank-ish screen). */
  fill(&a,"short",5,"12345678",8,WIFI_CRED_FIELD_PASS);
  draw_wifi_credentials_prompt(&b,&a);
-#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ puts("PASS: Lab 43 persistent-update reports, exact stage J field, USB stage detail, QR payload and masked prompt privacy");
+#elif defined(VORAMNIA_8265_NET_UPDATE_LAB)
  puts("PASS: Lab 42 network-update reports, exact stage J field, QR payload and masked prompt privacy");
 #elif defined(VORAMNIA_8265_ACTIVE_JOIN_LAB)
  puts("PASS: Lab 41 active-join reports, exact stage J field, QR payload and masked prompt privacy");

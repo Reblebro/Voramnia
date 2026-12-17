@@ -13,7 +13,7 @@
 #include "wifi_update.h"
 #include "wifi_net.h"
 
-struct host_io { const char *root; };
+struct host_io { const char *root; const char *tear_path; size_t tear_bytes; };
 
 static int safe_path(const struct host_io*h,const char*path,char*out,size_t cap){
  if(!path||!*path||path[0]=='/')return 0;
@@ -59,9 +59,12 @@ static int write_file(void*context,const char*path,const unsigned char*buf,size_
  if(!h||(!buf&&len)||!safe_path(h,path,full,sizeof full)||!mkdir_parents(full))return 0;
  FILE*f=fopen(full,"wb");
  if(!f)return 0;
- if(len&&fwrite(buf,1,len,f)!=len){fclose(f);return 0;}
+ size_t write_count=len;
+ if(h->tear_path&&!strcmp(h->tear_path,path))write_count=h->tear_bytes<len?h->tear_bytes:len;
+ if(write_count&&fwrite(buf,1,write_count,f)!=write_count){fclose(f);return 0;}
  int ok=!fflush(f)&&!fsync(fileno(f));
  if(fclose(f))ok=0;
+ if(h->tear_path&&!strcmp(h->tear_path,path))return 0;
  return ok;
 }
 
@@ -192,15 +195,24 @@ static int feed_tcp(struct wifi_update*u,const struct wifi_update_url*url,uint32
 
 int main(int argc,char**argv){
  const char*url_text=0,*root=0;
+ static char tear_path[512];size_t tear_bytes=0;int tear=0;
  for(int i=1;i<argc;i++){
   if(!strcmp(argv[i],"--url")&&i+1<argc)url_text=argv[++i];
   else if(!strcmp(argv[i],"--root")&&i+1<argc)root=argv[++i];
+  else if(!strcmp(argv[i],"--tear")&&i+1<argc){
+   const char*value=argv[++i];const char*colon=strchr(value,':');
+   if(!colon){fprintf(stderr,"bad --tear\n");return 2;}
+   const size_t n=(size_t)(colon-value);
+   if(n>=sizeof tear_path){fprintf(stderr,"bad --tear path\n");return 2;}
+   memcpy(tear_path,value,n);tear_path[n]=0;
+   tear_bytes=(size_t)strtoull(colon+1,0,10);tear=1;
+  }
   else{fprintf(stderr,"unexpected argument: %s\n",argv[i]);return 2;}
  }
  if(!url_text||!root){
-  fprintf(stderr,"usage: wifi_update_host --url URL --root DIR\n");return 2;
+  fprintf(stderr,"usage: wifi_update_host --url URL --root DIR [--tear PATH:N]\n");return 2;
  }
- struct host_io h={root};
+ struct host_io h={root,tear?tear_path:0,tear_bytes};
  workspace=malloc(SIGNED_UPDATE_WORKSPACE_SIZE);
  unsigned char*payload=malloc(SIGNED_UPDATE_PAYLOAD_LIMIT);
  if(!workspace||!payload){fprintf(stderr,"allocation failed\n");return 3;}

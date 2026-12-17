@@ -23,10 +23,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 import thinkpad_usb as usb
 
 DRIVER = ROOT / "build" / "wifi_update_host"
+SIGNED_DRIVER = ROOT / "build" / "signed_update_host"
 RESULT = re.compile(
     r"STATUS=(\S+) STAGE=(.*?) SU=(\S+) STAGE_CALLED=(\d+) "
     r"VERSION=(\d+) ACTIVE=(\d+) FACTORY=(\d+) SHA=([0-9a-f]*)"
 )
+SIGNED_RESULT = re.compile(r"STATUS=(\S+) VERSION=(\d+) ACTIVE=(\d+) FACTORY=(\d+) SHA=([0-9a-f]*)")
 LIMIT = 2 * 1024 * 1024
 
 
@@ -157,8 +159,10 @@ def serve_package(server, folder, *, manifest=None, sig=None, payload=None,
     server.counts.clear()
 
 
-def run_driver(root, url):
+def run_driver(root, url, tear=None):
     cmd = [str(DRIVER), "--url", url, "--root", str(root)]
+    if tear:
+        cmd += ["--tear", tear]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, (cmd, result.returncode, result.stdout, result.stderr)
     match = RESULT.search(result.stdout)
@@ -169,6 +173,21 @@ def run_driver(root, url):
         "active": int(match.group(6)), "factory": int(match.group(7)),
         "sha": match.group(8), "text": result.stdout.splitlines()[-1],
     }
+
+
+def run_signed(root, *args, tear=None):
+    assert SIGNED_DRIVER.exists(), "build/signed_update_host missing; run make test"
+    cmd = [str(SIGNED_DRIVER), "--root", str(root)]
+    if tear:
+        cmd += ["--tear", tear]
+    cmd += list(args)
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, (cmd, result.returncode, result.stdout, result.stderr)
+    match = SIGNED_RESULT.search(result.stdout)
+    assert match, result.stdout
+    return {"status": match.group(1), "version": int(match.group(2)),
+            "active": int(match.group(3)), "factory": int(match.group(4)),
+            "sha": match.group(5)}
 
 
 def staged(root, sha):
@@ -186,6 +205,7 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     usb.manage(template, "enroll", new_key=keys["owner"][1], fingerprint=keys["owner"][2])
     active_before = (template / usb.BOOT).read_bytes()
     marker_before = (template / "VORAMNIA" / "FACTORY.TXT").read_bytes()
+    factory_sha = marker_before.splitlines()[1].decode("ascii")
 
     valid_payload = make_pe(12)
     valid = package(temp / "valid", 12, keys["owner"][0], valid_payload)
@@ -245,6 +265,38 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     assert (root / "VORAMNIA" / "FACTORY.TXT").read_bytes() == marker_before
     assert server.requests == ["/voramnia/manifest.bin", "/voramnia/manifest.sig", "/voramnia/BOOTX64.EFI"], server.requests
 
+    # Explicit owner apply installs the fetched package; factory stays intact.
+    applied = run_signed(root, "apply", valid_sha)
+    assert applied["status"] == "SU_APPLIED", applied
+    assert (root / usb.BOOT).read_bytes() == valid_payload
+    assert (root / "VORAMNIA" / "FACTORY.TXT").read_bytes() == marker_before
+    assert (root / "VORAMNIA" / "VERSIONS" / factory_sha / "BOOTX64.EFI").exists()
+    assert usb.manage(root, "status") == 12
+    # Explicit owner rollback restores the factory Trial 10 boot file.
+    rolled = run_signed(root, "rollback")
+    assert rolled["status"] == "SU_ROLLED_BACK", rolled
+    assert (root / usb.BOOT).read_bytes() == active_before
+    assert (root / "VORAMNIA" / "FACTORY.TXT").read_bytes() == marker_before
+    assert usb.manage(root, "status") == 10
+
+    # Interrupted persistent stage is recovered by a retry, then applied.
+    root = fresh("torn-stage")
+    serve_package(server, valid)
+    torn = run_driver(root, base, tear=f"VORAMNIA/VERSIONS/{valid_sha}/BOOTX64.EFI:100")
+    assert torn["status"] == "WU_STORE_ERROR", torn
+    assert torn["su"] == "SU_IO_ERROR", torn
+    assert (root / usb.BOOT).read_bytes() == active_before
+    assert (root / "VORAMNIA" / "FACTORY.TXT").read_bytes() == marker_before
+    assert (staged(root, valid_sha) / "BOOTX64.EFI").stat().st_size == 100
+    serve_package(server, valid)
+    retry = run_driver(root, base)
+    assert retry["status"] == "WU_STAGED", retry
+    assert (staged(root, valid_sha) / "BOOTX64.EFI").read_bytes() == valid_payload
+    assert (root / usb.BOOT).read_bytes() == active_before
+    assert (root / "VORAMNIA" / "FACTORY.TXT").read_bytes() == marker_before
+    assert run_signed(root, "apply", valid_sha)["status"] == "SU_APPLIED"
+    assert (root / usb.BOOT).read_bytes() == valid_payload
+
     # Bad signature is refused by the existing verifier.
     root = fresh("bad-sig")
     serve_package(server, bad_sig)
@@ -252,6 +304,8 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     assert result["status"] == "WU_VERIFY_REFUSED", result
     assert result["su"] == "SU_BAD_SIGNATURE" and result["stage_called"] == 1, result
     assert not staged(root, bad_sig_sha).exists()
+    assert (root / usb.BOOT).read_bytes() == active_before
+    assert run_signed(root, "apply", bad_sig_sha)["status"] == "SU_NOT_STAGED"
     assert (root / usb.BOOT).read_bytes() == active_before
 
     # Bad payload hash is refused.
@@ -261,6 +315,8 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     assert result["status"] == "WU_VERIFY_REFUSED", result
     assert result["su"] == "SU_BAD_HASH" and result["stage_called"] == 1, result
     assert not staged(root, bad_hash_sha).exists()
+    assert run_signed(root, "apply", bad_hash_sha)["status"] == "SU_NOT_STAGED"
+    assert (root / usb.BOOT).read_bytes() == active_before
 
     # Wrong version (not newer than active) is refused.
     root = fresh("wrong-version")
@@ -336,4 +392,4 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     server.shutdown()
     server.server_close()
 
-print("PASS: loopback HTTP update fetch stages valid package, refuses bad signature/hash/size/version/unsigned/redirect/timeout/HTTPS, and recovers interrupted fetch")
+print("PASS: loopback HTTP fetch persists valid package, applies on explicit owner action, restores factory Trial 10, refuses bad signature/hash/staged apply, and recovers interrupted fetch and torn stage")
