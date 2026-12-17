@@ -792,3 +792,71 @@ candidate has not run on a physical ThinkPad; the real 8265 TCP/HTTP
 behavior, DNS for the owner URL, and the post-join update path remain
 unverified until the owner boots it. The preserved Lab 38, Lab 39, Lab 40,
 Lab 41 and USB UPDATE 1 candidates remain untouched.
+
+## Lab 43: persistent signed update install
+
+Lab 43 closes the Lab 42 persistent-staging gap without adding a native USB
+mass-storage driver. The boot menu shows **W** for the manual Wi-Fi signed
+update. The menu timeout still boots the current build; no key, no network
+fetch and no install. Selecting **W** returns `TRIAL_BOOT_NET_UPDATE` to
+`boot.c`, which runs `efi_network_update_screen` after GOP, ACPI and the
+memory map are ready and before `ExitBootServices`.
+
+The screen asks for local Wi-Fi credentials and then an explicit **F**
+fetch action. After those local actions, `native_preboot_update_run` in
+`kernel.c` saves CR3, CR4, RFLAGS and the PCI config-address register,
+disables interrupts, initializes `physmem` from a freshly read UEFI memory
+map, builds temporary kernel page tables with the existing `paging()`
+function, scans PCI, and calls the existing
+`native_init_join_update_run`. It does not install the kernel IDT and calls
+no UEFI boot service during the native run. When the run returns, it
+restores CR3, CR4, the PCI config-address register and RFLAGS. The
+firmware IDT and firmware paging are left in place for the later UEFI
+writes. The existing DMA guards, `own_paging` requirement and precise
+stage/error reporting are unchanged. A missing firmware blob is refused
+before any credential prompt.
+
+The fetch state machine's stage callback during the native run is
+memory-only: it copies the manifest and signature and references the
+static payload buffer. It returns `SU_STAGED` to complete the protected
+fetch, but it does not call UEFI. After the card stops and firmware paging
+and interrupts are restored, `efi_network_update_screen` writes
+`VORAMNIA/INCOMING/manifest.bin`, `VORAMNIA/INCOMING/manifest.sig` and
+`VORAMNIA/INCOMING/BOOTX64.EFI` to the UEFI store and calls the existing
+`signed_update_stage`. That call performs the real Ed25519/SHA-256
+verification and persistent `VORAMNIA/VERSIONS/<sha>/` write. If it
+refuses, the report is corrected to `WU_VERIFY_REFUSED` or
+`WU_STORE_ERROR` with the exact signed-update status. This ordering avoids
+UEFI filesystem activity while the native DMA pages and kernel page tables
+are active.
+
+The report keeps the 79-character `VORA-INIT6` format at `T=43`. The `J`
+field keeps the Lab 42 layout. The screen title is `VORAMNIA WIFI LAB 43`.
+For a successful persistent stage the detail is `SIGNED PACKAGE STAGED ON
+USB`; a refused stage shows the signed-update status. **A** then **Y**
+calls the existing `signed_update_apply` to replace `EFI/BOOT/BOOTX64.EFI`;
+**R** then **Y** calls the existing `signed_update_rollback` to restore the
+factory Trial 10 copy; **ESC** returns without changing the active boot
+file. The factory copy and `FACTORY.TXT` are never rewritten by stage or
+apply. When apply or rollback changes the active file, the screen returns
+1, `boot.c` prints `ACTIVE BOOT FILE CHANGED` and aborts this boot so the
+owner powers off and boots the selected file. The post-`ExitBootServices`
+path in Lab 43 is join-only and no longer offers the Lab 42 RAM-stage fetch,
+so a RAM result cannot be mislabeled as USB.
+
+Off-device tests now include `tests/test_usb_trial_menu.c` for the manual
+menu gate (no key never selects **W**, **W** only selects the network
+screen, **U** remains the local signed update, and no automatic update
+screen call), `tests/test_iwl8265_persist_update_screen` for the T=43
+report, exact J field, QR payload, Lab 43 USB-stage detail and masked
+prompt privacy, and the extended loopback HTTP test for persistent stage,
+explicit owner apply, factory rollback, bad signature/hash refusal,
+interrupted fetch recovery and torn-stage recovery. The existing
+`signed_update_install.py` still covers torn stage and torn apply recovery,
+factory integrity and Trial 10 recovery. The Lab 43 build and the full
+`make ... test` suite pass off-device. QEMU/OVMF is not available here and
+no pinned 8265 firmware blob is present, so pre-boot native 8265 hardware
+access, the real UEFI USB writes, apply and boot of the new build remain
+unverified until the owner boots the candidate. The preserved Lab 38,
+Lab 39, Lab 40, Lab 41, Lab 42 and USB UPDATE 1 candidates remain
+untouched.
