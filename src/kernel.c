@@ -10,6 +10,9 @@
 #ifdef VORAMNIA_8265_INIT_TRIAL
 #include "native_init_trial.h"
 #endif
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+#include "native_preboot.h"
+#endif
 #ifdef VORAMNIA_8265_JOIN_LAB
 #include "native_join_input.h"
 #include "wifi_credentials.h"
@@ -61,6 +64,39 @@ static struct physmem mem;
 static struct pci_inventory pci;
 static struct keyboard kb;
 static struct mouse mouse;
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+/* Run one manual native join/fetch while firmware paging is still available.
+ * Interrupts stay off so firmware handlers cannot touch the card or page tables
+ * during the run. The stage callback is memory-only; USB persistence happens
+ * after this returns and firmware paging/interrupts are restored. */
+int native_preboot_update_run(const struct boot_info*b,const struct wifi_credentials*creds,
+                              const struct wifi_update_request*req,struct native_init_report*out){
+ if(!b||!creds||!req||!out)return 0;
+ *out=(struct native_init_report){0};
+ uint64_t old_cr3=0,old_cr4=0,old_flags=0;
+ __asm__ volatile("mov %%cr3,%0":"=r"(old_cr3));
+ __asm__ volatile("mov %%cr4,%0":"=r"(old_cr4));
+ __asm__ volatile("pushfq; pop %0; cli":"=r"(old_flags)::"memory","cc");
+ const uint32_t original=inl(0xcf8);
+ const int valid_memory=phys_init(&mem,b->memory_map,b->map_size,b->descriptor_size,b->framebuffer,b->framebuffer_size);
+ if(valid_memory){
+  uint64_t apic=local_apic_address();
+  const int own_paging=paging(b,apic);
+  outl(0xcf8,0x80000000u);
+  const int pci_cfg_ok=inl(0xcf8)==0x80000000u;
+  if(pci_cfg_ok)pci_scan(&pci,pci_port,0);
+  outl(0xcf8,original);
+  native_init_join_update_run(b,&pci,&vm,&mem,pci_cfg_ok,own_paging,creds,req,out);
+ }else{
+  native_init_join_update_run(b,0,&vm,&mem,0,0,creds,req,out);
+ }
+ outl(0xcf8,original);
+ __asm__ volatile("mov %0,%%cr3"::"r"(old_cr3):"memory");
+ __asm__ volatile("mov %0,%%cr4"::"r"(old_cr4):"memory");
+ __asm__ volatile("push %0; popfq"::"r"(old_flags):"memory","cc");
+ return 1;
+}
+#endif
 /* Explicit struct copy avoids a freestanding compiler-generated memcpy. */
 static void copy_desktop(struct desktop*to,const struct desktop*from){unsigned char*a=(unsigned char*)to;const unsigned char*b=(const unsigned char*)from;for(size_t i=0;i<sizeof(*to);i++)a[i]=b[i];}
 void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORAMNIA: EXIT_BOOT_SERVICES OK\r\nVORAMNIA: IDT READY\r\n");uintptr_t sp;uint16_t cs,ss;__asm__ volatile("mov %%rsp,%0; mov %%cs,%1; mov %%ss,%2":"=r"(sp),"=r"(cs),"=r"(ss));if(sp<(uintptr_t)kernel_stack||sp>=(uintptr_t)kernel_stack_end||cs!=8||ss!=16)halt();log("VORAMNIA: STACK AND SEGMENTS VERIFIED\r\n");
@@ -82,7 +118,7 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
  if(entry==WIFI_INPUT_READY){
   log("VORAMNIA: LOCAL CREDENTIALS ENTERED - PRIVATE RAM ONLY\r\n");
   draw_native_init(b,0);
-#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+#if defined(VORAMNIA_8265_NET_UPDATE_LAB) && !defined(VORAMNIA_8265_PERSIST_UPDATE_LAB)
   int fetch=0;
   native_update_action_capture(b,&fetch);
   struct wifi_update_request update_request;
@@ -105,7 +141,9 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
   native_init_text(&init,report);
   draw_native_init(b,&init);
   log(report);log("\r\nVORAMNIA: NO CREDENTIALS SHOWN, LOGGED OR SAVED\r\n"
-#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+   "VORAMNIA: JOIN ONLY AFTER BOOT / NO USB WRITE / NO AUTO-UPLOAD\r\n");
+#elif defined(VORAMNIA_8265_NET_UPDATE_LAB)
    "VORAMNIA: RAM STAGE / NO USB WRITE / NO AUTO-UPLOAD\r\n");
 #elif defined(VORAMNIA_8265_ACTIVE_JOIN_LAB)
    "VORAMNIA: NO DISK WRITES / NO AUTO-UPLOAD\r\n");

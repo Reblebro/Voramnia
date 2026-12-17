@@ -811,7 +811,9 @@ void native_init_join_update_run(const struct boot_info*b,struct pci_inventory*l
 #endif
 #endif
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
-#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ #define TRIAL_REVISION "43"
+#elif defined(VORAMNIA_8265_NET_UPDATE_LAB)
  #define TRIAL_REVISION "42"
 #elif defined(VORAMNIA_8265_ACTIVE_JOIN_LAB)
  #define TRIAL_REVISION "41"
@@ -871,7 +873,13 @@ void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN
 #ifdef VORAMNIA_8265_NET_UPDATE_LAB
 const char*native_init_update_detail(const struct native_init_report*s){
  if(!s)return "NO UPDATE ACTION";
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ if(s->update_status==WU_STAGED)return "SIGNED PACKAGE STAGED ON USB";
+ if(s->update_status==WU_STORE_ERROR&&s->update_stage)
+  return signed_update_status_text((enum signed_update_status)s->update_stage);
+#else
  if(s->update_status==WU_STAGED)return "SIGNED PACKAGE STAGED IN RAM";
+#endif
  if(s->update_status==WU_VERIFY_REFUSED)
   return signed_update_status_text((enum signed_update_status)s->update_stage);
  if(s->update_status==WU_STORE_ERROR)return "UPDATE STORE FAILED";

@@ -19,6 +19,9 @@ void draw_wifi_credentials_prompt(const struct boot_info*,const struct wifi_cred
 #ifdef VORAMNIA_8265_NET_UPDATE_LAB
 void draw_update_action_prompt(const struct boot_info*);
 #endif
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+void draw_persist_update_prompt(const struct boot_info*);
+#endif
 void redraw_desktop(const struct boot_info*,const struct desktop*,const struct desktop*);
 uint64_t graphics_writes(void);
 #ifdef VORAMNIA_USB_TRIAL

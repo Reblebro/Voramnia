@@ -13,6 +13,8 @@ void wifi_credentials_init(struct wifi_credentials*);
 /* Feed one PS/2 set-1 scan code including make/break and modifier codes.
  * Returns an event; credentials are only accepted after local confirmation. */
 enum wifi_cred_result wifi_credentials_scan(struct wifi_credentials*,unsigned char);
+/* Feed one UEFI console Unicode character. Escape cancels and wipes. */
+enum wifi_cred_result wifi_credentials_unicode(struct wifi_credentials*,uint16_t);
 int wifi_credentials_valid(const struct wifi_credentials*);
 unsigned wifi_credentials_mask_len(const struct wifi_credentials*);
 void wifi_credentials_wipe(struct wifi_credentials*);

@@ -141,6 +141,15 @@ endif
 UPDATE_URL ?= http://192.168.1.10:8080/voramnia/
 CFLAGS += -DVORAMNIA_8265_NET_UPDATE_LAB -DVORAMNIA_UPDATE_URL='"$(UPDATE_URL)"'
 endif
+ifeq ($(NATIVE_8265_PERSIST_UPDATE_LAB),1)
+ifneq ($(NATIVE_8265_NET_UPDATE_LAB),1)
+$(error NATIVE_8265_PERSIST_UPDATE_LAB requires NATIVE_8265_NET_UPDATE_LAB=1)
+endif
+ifneq ($(SIGNED_USB_UPDATE),1)
+$(error NATIVE_8265_PERSIST_UPDATE_LAB requires SIGNED_USB_UPDATE=1)
+endif
+CFLAGS += -DVORAMNIA_8265_PERSIST_UPDATE_LAB
+endif
 ifeq ($(SIGNED_USB_UPDATE),1)
 ifneq ($(USB_TRIAL),1)
 $(error SIGNED_USB_UPDATE requires USB_TRIAL=1)
@@ -154,7 +163,9 @@ ifeq ($(RELAY_LAB),1)
 $(error SIGNED_USB_UPDATE must not be combined with RELAY_LAB)
 endif
 ifeq ($(NATIVE_8265_TRIAL),1)
+ifneq ($(NATIVE_8265_PERSIST_UPDATE_LAB),1)
 $(error SIGNED_USB_UPDATE must include the USB boot menu, not the native trial)
+endif
 endif
 CFLAGS += -DVORAMNIA_SIGNED_USB_UPDATE
 endif
@@ -162,7 +173,7 @@ endif
 .PHONY: FORCE
 build/.mode: FORCE
 	mkdir -p build
-	@printf "%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" "$(RELAY_LAB)" "$(SIGNED_RELAY_LAB)" "$(LAB_CANDIDATE)" "$(LAB_KEY_H)" "$(FIRMWARE_DESKTOP)" "$(NATIVE_8265_LAB)" "$(NATIVE_8265_TRIAL)" "$(DMA_8265_PREFLIGHT)" "$(INIT_8265_TRIAL)" "$(NATIVE_8265_COMMAND_LAB)" "$(NATIVE_8265_CAL_LAB)" "$(NATIVE_8265_RUNTIME_LAB)" "$(NATIVE_8265_SURVEY_LAB)" "$(NATIVE_8265_ROUTE_DETAIL_LAB)" "$(NATIVE_8265_FIXED_SLOT_LAB)" "$(NATIVE_8265_BRIDGE_IRQ_LAB)" "$(NATIVE_8265_CONTINUE_LAB)" "$(SIGNED_USB_UPDATE)" "$(NATIVE_8265_JOIN_LAB)" "$(NATIVE_8265_ACTIVE_JOIN_LAB)" "$(NATIVE_8265_NET_UPDATE_LAB)" > build/.mode.new
+	@printf "%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s\n" "$(VM_STORAGE)" "$(USB_TRIAL)" "$(RELAY_LAB)" "$(SIGNED_RELAY_LAB)" "$(LAB_CANDIDATE)" "$(LAB_KEY_H)" "$(FIRMWARE_DESKTOP)" "$(NATIVE_8265_LAB)" "$(NATIVE_8265_TRIAL)" "$(DMA_8265_PREFLIGHT)" "$(INIT_8265_TRIAL)" "$(NATIVE_8265_COMMAND_LAB)" "$(NATIVE_8265_CAL_LAB)" "$(NATIVE_8265_RUNTIME_LAB)" "$(NATIVE_8265_SURVEY_LAB)" "$(NATIVE_8265_ROUTE_DETAIL_LAB)" "$(NATIVE_8265_FIXED_SLOT_LAB)" "$(NATIVE_8265_BRIDGE_IRQ_LAB)" "$(NATIVE_8265_CONTINUE_LAB)" "$(SIGNED_USB_UPDATE)" "$(NATIVE_8265_JOIN_LAB)" "$(NATIVE_8265_ACTIVE_JOIN_LAB)" "$(NATIVE_8265_NET_UPDATE_LAB)" "$(NATIVE_8265_PERSIST_UPDATE_LAB)" > build/.mode.new
 	@cmp -s build/.mode.new $@ || cp build/.mode.new $@
 	@rm -f build/.mode.new
 SOURCES := boot desktop graphics kernel memory pci input ps2 acpi interrupts vm timer state virtio_state app_format app_plan update_manifest offline_update
@@ -225,7 +236,10 @@ ifeq ($(NATIVE_8265_ACTIVE_JOIN_LAB),1)
 SOURCES += iwl8265_join_transport
 endif
 ifeq ($(NATIVE_8265_NET_UPDATE_LAB),1)
-SOURCES += wifi_update native_update_store uefi_signed_update signed_update
+SOURCES += wifi_update native_update_store
+ifneq ($(SIGNED_USB_UPDATE),1)
+SOURCES += uefi_signed_update signed_update
+endif
 endif
 OBJECTS := $(LAB_OBJECTS) $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
 .PHONY: all test clean boot-test
@@ -287,6 +301,12 @@ build/test_wifi_update: tests/test_wifi_update.c src/wifi_update.c src/wifi_net.
 build/wifi_update_host: tests/wifi_update_host.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c $(wildcard src/*.h)
 	mkdir -p build
 	$(HOSTCC) $(HOST_TEST_CFLAGS) -Isrc -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional tests/wifi_update_host.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o $@
+build/test_usb_trial_menu: tests/test_usb_trial_menu.c src/usb_trial_menu.c $(wildcard src/*.h)
+	mkdir -p build
+	$(HOSTCC) $(HOST_TEST_CFLAGS) -fshort-wchar -DVORAMNIA_USB_TRIAL -DVORAMNIA_SIGNED_USB_UPDATE -DVORAMNIA_8265_NET_UPDATE_LAB -DVORAMNIA_8265_PERSIST_UPDATE_LAB -Isrc tests/test_usb_trial_menu.c src/usb_trial_menu.c -o $@
+build/test_iwl8265_persist_update_screen: tests/test_iwl8265_join_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c $(wildcard src/*.h)
+	mkdir -p build
+	cc -O2 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -DVORAMNIA_USB_TRIAL -DVORAMNIA_NATIVE_8265_LAB -DVORAMNIA_NATIVE_8265_TRIAL -DVORAMNIA_8265_DMA_PREFLIGHT -DVORAMNIA_8265_INIT_TRIAL -DVORAMNIA_8265_COMMAND_LAB -DVORAMNIA_8265_CAL_LAB -DVORAMNIA_8265_RUNTIME_LAB -DVORAMNIA_8265_SURVEY_LAB -DVORAMNIA_8265_ROUTE_DETAIL_LAB -DVORAMNIA_8265_FIXED_SLOT_LAB -DVORAMNIA_8265_BRIDGE_IRQ_LAB -DVORAMNIA_8265_CONTINUE_LAB -DVORAMNIA_8265_JOIN_LAB -DVORAMNIA_8265_ACTIVE_JOIN_LAB -DVORAMNIA_8265_NET_UPDATE_LAB -DVORAMNIA_8265_PERSIST_UPDATE_LAB -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional -Isrc tests/test_iwl8265_join_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o $@
 ifeq ($(NATIVE_8265_NET_UPDATE_LAB),1)
 NET_UPDATE_TEST_DEPS := build/test_iwl8265_net_update_screen build/test_wifi_update build/wifi_update_host
 NET_UPDATE_TEST_RUN := ./build/test_iwl8265_net_update_screen && ./build/test_wifi_update && python3 tests/test_wifi_update_http.py
@@ -294,13 +314,20 @@ else
 NET_UPDATE_TEST_DEPS :=
 NET_UPDATE_TEST_RUN :=
 endif
+ifeq ($(NATIVE_8265_PERSIST_UPDATE_LAB),1)
+PERSIST_UPDATE_TEST_DEPS := build/test_usb_trial_menu build/test_iwl8265_persist_update_screen
+PERSIST_UPDATE_TEST_RUN := ./build/test_usb_trial_menu && ./build/test_iwl8265_persist_update_screen
+else
+PERSIST_UPDATE_TEST_DEPS :=
+PERSIST_UPDATE_TEST_RUN :=
+endif
 HOSTCC ?= cc
 .PHONY: test-8265-init-session
 test-8265-init-session: build/test_iwl8265_cmd_hw
 	test -n "$(IWL8265_FIRMWARE)"
 	./build/test_iwl8265_cmd_hw "$(IWL8265_FIRMWARE)"
 
-test: all build/test_iwl8265_cmd_hw build/test_iwl8265_active_join_screen build/test_iwl8265_active_join $(NET_UPDATE_TEST_DEPS)
+test: all build/test_iwl8265_cmd_hw build/test_iwl8265_active_join_screen build/test_iwl8265_active_join $(NET_UPDATE_TEST_DEPS) $(PERSIST_UPDATE_TEST_DEPS)
 	python3 tests/test_gate.py
 	python3 tests/test_try_voramnia.py
 	python3 tests/test_owner_vm.py
@@ -418,6 +445,7 @@ test: all build/test_iwl8265_cmd_hw build/test_iwl8265_active_join_screen build/
 	python3 tests/test_signed_update_install.py
 	python3 tests/test_image.py build/voramnia.img build/EFI/BOOT/BOOTX64.EFI
 	$(if $(NET_UPDATE_TEST_RUN),$(NET_UPDATE_TEST_RUN))
+	$(if $(PERSIST_UPDATE_TEST_RUN),$(PERSIST_UPDATE_TEST_RUN))
 clean:
 	rm -rf build
 boot-test: all

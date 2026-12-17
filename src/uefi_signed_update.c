@@ -4,6 +4,16 @@
 #include "update_snapshot.h"
 #include "update_manifest.h"
 #endif
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+#include "wifi_update.h"
+#include "wifi_credentials.h"
+#include "graphics.h"
+#include "native_preboot.h"
+#include "native_update_store.h"
+#ifndef VORAMNIA_UPDATE_URL
+#define VORAMNIA_UPDATE_URL "http://192.168.1.10:8080/voramnia/"
+#endif
+#endif
 
 #if defined(VORAMNIA_SIGNED_USB_UPDATE) || defined(VORAMNIA_8265_NET_UPDATE_LAB)
 struct loaded_image { uint32_t revision; handle parent; struct system_table*s; handle device; };
@@ -270,6 +280,184 @@ void efi_signed_update_screen(handle image,struct system_table*s){
  }
  release(workspace);
  store_close(&store);
+}
+#endif
+
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+struct pending_update {
+ unsigned char manifest[SIGNED_UPDATE_MANIFEST_SIZE];
+ unsigned char sig[SIGNED_UPDATE_SIGNATURE_SIZE];
+ const unsigned char *payload;
+ size_t manifest_len,sig_len,payload_len;
+ int ready;
+};
+static struct pending_update pending_update;
+static int pending_stage_cb(void *ctx,const unsigned char *manifest,size_t manifest_len,
+ const unsigned char *sig,size_t sig_len,const unsigned char *payload,size_t payload_len,
+ struct signed_update_report *report){
+ struct pending_update *p=ctx;
+ if(!p||!manifest||!sig||!payload||!report)return SU_IO_ERROR;
+ p->ready=0;
+ if(manifest_len!=SIGNED_UPDATE_MANIFEST_SIZE||sig_len!=SIGNED_UPDATE_SIGNATURE_SIZE){
+  report->status=SU_INVALID_MANIFEST;return SU_INVALID_MANIFEST;
+ }
+ if(!payload_len||payload_len>SIGNED_UPDATE_PAYLOAD_LIMIT){
+  report->status=SU_BAD_SIZE;return SU_BAD_SIZE;
+ }
+ for(size_t i=0;i<manifest_len;i++)p->manifest[i]=manifest[i];
+ for(size_t i=0;i<sig_len;i++)p->sig[i]=sig[i];
+ p->payload=payload;p->manifest_len=manifest_len;p->sig_len=sig_len;p->payload_len=payload_len;
+ p->ready=1;
+ report->status=SU_STAGED;
+ return SU_STAGED;
+}
+static enum signed_update_status efi_persist_pending(struct efi_store *store,unsigned char *workspace,
+ struct pending_update *p,struct signed_update_report *report){
+ if(!store||!workspace||!p||!report||!p->ready||!p->payload)return SU_NOT_STAGED;
+ if(!write_file(store,"VORAMNIA/INCOMING/manifest.bin",p->manifest,p->manifest_len))return SU_IO_ERROR;
+ if(!write_file(store,"VORAMNIA/INCOMING/manifest.sig",p->sig,p->sig_len))return SU_IO_ERROR;
+ if(!write_file(store,"VORAMNIA/INCOMING/BOOTX64.EFI",p->payload,p->payload_len))return SU_IO_ERROR;
+ return signed_update_stage(&store->io,workspace,SIGNED_UPDATE_WORKSPACE_SIZE,report);
+}
+static int efi_fetch_credentials(struct system_table *s,struct boot_info *b,struct wifi_credentials *creds){
+ if(!s||!b||!creds)return 0;
+ wifi_credentials_init(creds);
+ draw_wifi_credentials_prompt(b,creds);
+ for(;;){
+  struct input_key key={0,0};
+  if(!wait_key(s,&key)){wifi_credentials_destroy(creds);return 0;}
+  if(key.scan==0x17){wifi_credentials_destroy(creds);return 0;}
+  if(key.scan)continue;
+  enum wifi_cred_result r=wifi_credentials_unicode(creds,key.unicode);
+  draw_wifi_credentials_prompt(b,creds);
+  if(r==WIFI_CRED_ACCEPT&&creds->field==WIFI_CRED_FIELD_READY)return 1;
+  if(r==WIFI_CRED_CANCEL){wifi_credentials_destroy(creds);return 0;}
+ }
+}
+static int efi_fetch_action(struct system_table *s,struct boot_info *b){
+ if(!s||!b)return 0;
+ draw_persist_update_prompt(b);
+ for(;;){
+  struct input_key key={0,0};
+  if(!wait_key(s,&key))return 0;
+  if(key.scan==0x17)return 0;
+  if(key.scan)continue;
+  if(key.unicode=='\r'||key.unicode=='\n')return 0;
+  if(key.unicode=='f'||key.unicode=='F')return 1;
+ }
+}
+static int efi_refresh_map(struct system_table *s,struct boot_info *b,void *buf,size_t cap,struct boot_info *out){
+ if(!s||!s->boot||!b||!buf||!out||!cap||cap>262144)return 0;
+ *out=*b;
+ map_fn get=(map_fn)s->boot->fn[4];
+ if(!get)return 0;
+ size_t len=cap,key=0,ds=0;uint32_t ver=0;
+ if(EFI_ERROR(get(&len,buf,&key,&ds,&ver)))return 0;
+ if(len>cap||ds<40||!len||len%ds||ver!=1)return 0;
+ out->memory_map=buf;out->map_size=len;out->descriptor_size=ds;out->descriptor_version=ver;
+ return 1;
+}
+int efi_network_update_screen(handle image,struct system_table *s,struct boot_info *b){
+ if(!s||!s->boot||!b)return 0;
+ say(s,L"\r\nVORAMNIA WIFI LAB 43\r\n");
+ say(s,L"Manual Wi-Fi signed update. No automatic download or install.\r\n");
+ struct efi_store store;
+ if(!store_open(&store,image,s)){
+  say(s,L"UPDATE STORAGE UNAVAILABLE. NOTHING WRITTEN.\r\n");return 0;
+ }
+ allocate_pool_fn alloc=(allocate_pool_fn)s->boot->fn[5];
+ free_pool_fn release=(free_pool_fn)s->boot->fn[6];
+ unsigned char *workspace=0;
+ if(!alloc||!release||EFI_ERROR(alloc(4,SIGNED_UPDATE_WORKSPACE_SIZE,(void**)&workspace))||!workspace){
+  say(s,L"UPDATE WORKSPACE UNAVAILABLE. NOTHING WRITTEN.\r\n");
+  store_close(&store);return 0;
+ }
+ static _Alignas(16) unsigned char preboot_map[262144];
+ int changed=0;
+ for(;;){
+  struct signed_update_report report;
+  signed_update_inspect(&store.io,workspace,SIGNED_UPDATE_WORKSPACE_SIZE,&report);
+  say(s,L"\r\n");
+  say_report(s,&report);
+  say(s,L"F: FETCH SIGNED UPDATE OVER WI-FI (STAGE ON THIS USB)\r\n");
+  say(s,L"A: APPLY STAGED PACKAGE (THEN Y)\r\n");
+  say(s,L"R: RESTORE FACTORY TRIAL 10 (THEN Y)\r\n");
+  say(s,L"ESC: BACK TO BOOT MENU\r\n");
+  struct input_key key={0,0};
+  if(!wait_key(s,&key)){say(s,L"INPUT UNAVAILABLE. NOTHING CHANGED.\r\n");break;}
+  if(key.scan==0x17)break;
+  if(key.scan)continue;
+  char ch=(char)key.unicode;
+  if(ch>='a'&&ch<='z')ch=(char)(ch-'a'+'A');
+  if(ch=='F'){
+   if(!b->wlan_firmware){
+    say(s,L"8265 FIRMWARE MISSING OR HASH FAILED ON THIS USB. NOTHING FETCHED.\r\n");continue;
+   }
+   struct wifi_credentials creds;
+   if(!efi_fetch_credentials(s,b,&creds)){
+    say(s,L"Wi-Fi update canceled. Nothing fetched.\r\n");continue;
+   }
+   if(!efi_fetch_action(s,b)){
+    wifi_credentials_destroy(&creds);
+    say(s,L"Wi-Fi update canceled. Nothing fetched.\r\n");continue;
+   }
+   struct boot_info local;
+   if(!efi_refresh_map(s,b,preboot_map,sizeof preboot_map,&local)){
+    wifi_credentials_destroy(&creds);
+    say(s,L"MEMORY MAP UNAVAILABLE. NOTHING FETCHED.\r\n");continue;
+   }
+   pending_update.ready=0;
+   struct wifi_update_request req;
+   req.url=VORAMNIA_UPDATE_URL;req.local_ip=0;
+   req.payload=native_update_payload();req.payload_cap=native_update_payload_cap();
+   req.stage=pending_stage_cb;req.stage_ctx=&pending_update;
+   struct native_init_report init;
+   native_preboot_update_run(&local,&creds,&req,&init);
+   wifi_credentials_destroy(&creds);
+   struct signed_update_report su;
+   if(init.update_status==WU_STAGED){
+    if(!pending_update.ready){
+     init.update_status=WU_STORE_ERROR;init.update_stage=SU_NOT_STAGED;
+    }else{
+     const enum signed_update_status pst=efi_persist_pending(&store,workspace,&pending_update,&su);
+     if(pst==SU_STAGED){init.update_status=WU_STAGED;init.update_stage=SU_STAGED;}
+     else if(pst==SU_IO_ERROR||pst==SU_NO_SPACE){init.update_status=WU_STORE_ERROR;init.update_stage=(uint8_t)pst;}
+     else{init.update_status=WU_VERIFY_REFUSED;init.update_stage=(uint8_t)pst;}
+    }
+   }
+   char line[INIT_REPORT_LEN];native_init_text(&init,line);
+   say_ascii(s,line);
+   say_ascii(s,native_init_update_detail(&init));
+   draw_native_init(b,&init);
+   if(init.update_status==WU_STAGED)
+    say(s,L"Signed package staged on this USB. Press A, then Y, to apply. Factory Trial 10 is unchanged.\r\n");
+   else
+    say(s,L"Nothing changed the active boot file or factory copy.\r\n");
+  }else if(ch=='A'){
+   if(report.status!=SU_OK||!report.sha[0]){say(s,L"No verified staged package. Press F first.\r\n");continue;}
+   char sha[65];for(unsigned i=0;i<=64;i++)sha[i]=report.sha[i];
+   say(s,L"Confirm apply. Press Y; any other key cancels.\r\n");
+   struct input_key confirm={0,0};
+   if(!wait_key(s,&confirm)||confirm.scan||(confirm.unicode!='y'&&confirm.unicode!='Y')){
+    say(s,L"Apply canceled. Nothing changed.\r\n");continue;
+   }
+   const enum signed_update_status st=signed_update_apply(&store.io,sha,workspace,SIGNED_UPDATE_WORKSPACE_SIZE,&report);
+   say_ascii(s,signed_update_status_text(st));
+   if(st==SU_APPLIED){say(s,L"SIGNED UPDATE APPLIED. POWER OFF TO BOOT IT.\r\n");changed=1;break;}
+  }else if(ch=='R'){
+   say(s,L"Confirm factory Trial 10 restore. Press Y; any other key cancels.\r\n");
+   struct input_key confirm={0,0};
+   if(!wait_key(s,&confirm)||confirm.scan||(confirm.unicode!='y'&&confirm.unicode!='Y')){
+    say(s,L"Restore canceled. Nothing changed.\r\n");continue;
+   }
+   const enum signed_update_status st=signed_update_rollback(&store.io,workspace,SIGNED_UPDATE_WORKSPACE_SIZE,&report);
+   say_ascii(s,signed_update_status_text(st));
+   if(st==SU_ROLLED_BACK){say(s,L"FACTORY TRIAL 10 RESTORED. POWER OFF TO BOOT IT.\r\n");changed=1;break;}
+  }else say(s,L"Unknown key. Nothing changed.\r\n");
+ }
+ release(workspace);
+ store_close(&store);
+ return changed;
 }
 #endif
 

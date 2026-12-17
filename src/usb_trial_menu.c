@@ -16,7 +16,7 @@ enum { BS_CREATE_EVENT = 7, BS_SET_TIMER = 8, BS_WAIT_FOR_EVENT = 9,
 #define EVT_TIMER 0x80000000u
 enum { TIMER_RELATIVE = 2, SCAN_ESCAPE = 0x17 };
 enum check_mode { BOOT_MENU, INPUT_TEST, RESULT_PAUSE, LAB_CONFIRM };
-enum choice { CONTINUE, ENTER_DIAGNOSTIC, KEY_RECEIVED, CANCEL, ENTER_FIRMWARE, ENTER_NATIVE, ENTER_UPDATE };
+enum choice { CONTINUE, ENTER_DIAGNOSTIC, KEY_RECEIVED, CANCEL, ENTER_FIRMWARE, ENTER_NATIVE, ENTER_UPDATE, ENTER_NET_UPDATE };
 
 typedef status (*event_create)(uint32_t, size_t, void *, void *, handle *);
 typedef status (*event_timer)(handle, uint32_t, uint64_t);
@@ -71,6 +71,11 @@ static enum choice read_choice(struct system_table *s, struct text_in *in,
                 result=ENTER_UPDATE;break;
             }
 #endif
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+            if(mode==BOOT_MENU&&(key.unicode=='w'||key.unicode=='W')){
+                result=ENTER_NET_UPDATE;break;
+            }
+#endif
         }
     }
     ((event_close)b->fn[BS_CLOSE_EVENT])(deadline);
@@ -101,10 +106,17 @@ int usb_trial_menu(handle image,struct system_table *s,unsigned *keyboard,unsign
     if (!b->fn[BS_CREATE_EVENT] || !b->fn[BS_SET_TIMER] ||
         !b->fn[BS_WAIT_FOR_EVENT] || !b->fn[BS_CLOSE_EVENT]) return 1;
 #ifdef VORAMNIA_SIGNED_USB_UPDATE
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+    say(s,L"\r\nVoramnia WIFI LAB 43 - manual signed update\r\n");
+#else
     say(s,L"\r\nVoramnia Signed USB Update 1\r\n");
+#endif
     say(s,L"Local owner action only. No automatic download or install.\r\n");
 #ifdef VORAMNIA_FIRMWARE_DESKTOP
     say(s,L"R: firmware input desktop  N: native desktop\r\n");
+#endif
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+    say(s,L"W: Wi-Fi fetch signed update (stage on USB, then apply)\r\n");
 #endif
     say(s,L"U: signed update (stage, apply, factory restore)\r\n");
 #elif defined(VORAMNIA_FIRMWARE_DESKTOP)
@@ -138,6 +150,9 @@ int usb_trial_menu(handle image,struct system_table *s,unsigned *keyboard,unsign
         say(s,L"Update screen closed. Press ENTER to boot the current build, or power off to boot an applied update.\r\n");
         choice=read_choice(s,in,10,RESULT_PAUSE);
     }
+#endif
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+    if(choice==ENTER_NET_UPDATE)return TRIAL_BOOT_NET_UPDATE;
 #endif
     if (choice == CANCEL) {
         say(s, L"Voramnia trial canceled; returning to firmware.\r\n");

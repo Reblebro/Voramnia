@@ -279,7 +279,9 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
  const int x=(cx1-680)/2,y=(cy1-414)/2;
  rect(0,0,cx1,cy1,0x0a1422);rect(x,y,680,414,0x64a4bf);
  rect(x+1,y+1,678,412,0x142239);rect(x+1,y+1,678,44,0x19506a);
-#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ text(x+22,y+15,"VORAMNIA WIFI LAB 43",2,0xffffff);
+#elif defined(VORAMNIA_8265_NET_UPDATE_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 42",2,0xffffff);
 #elif defined(VORAMNIA_8265_ACTIVE_JOIN_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 41",2,0xffffff);
@@ -323,7 +325,11 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
    text(x+252,y+263,native_init_update_detail(s),1,
         s->update_status==WU_STAGED?0x89e0bf:0xffcb99);
    text(x+252,y+285,"NO CREDENTIALS SHOWN OR LOGGED",1,0xeef6fa);
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+   text(x+252,y+307,"USB STAGE / ACTIVE UNCHANGED",1,0x8ecdc2);
+#else
    text(x+252,y+307,"RAM STAGE / NO USB WRITE",1,0x8ecdc2);
+#endif
    text(x+252,y+329,"TRIAL 10 REMAINS THE DEFAULT",1,0xbdccdb);
   }else{
    text(x+252,y+243,"NO CREDENTIALS SHOWN OR LOGGED",1,0xeef6fa);
@@ -408,7 +414,9 @@ void draw_wifi_credentials_prompt(const struct boot_info*b,const struct wifi_cre
  rect(x,y,680,414,0x64a4bf);
  rect(x+1,y+1,678,412,0x142239);
  rect(x+1,y+1,678,44,0x19506a);
-#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ text(x+22,y+15,"VORAMNIA WIFI LAB 43",2,0xffffff);
+#elif defined(VORAMNIA_8265_NET_UPDATE_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 42",2,0xffffff);
 #elif defined(VORAMNIA_8265_ACTIVE_JOIN_LAB)
  text(x+22,y+15,"VORAMNIA WIFI LAB 41",2,0xffffff);
@@ -445,7 +453,11 @@ void draw_update_action_prompt(const struct boot_info*b){
  rect(x,y,680,414,0x64a4bf);
  rect(x+1,y+1,678,412,0x142239);
  rect(x+1,y+1,678,44,0x19506a);
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ text(x+22,y+15,"VORAMNIA WIFI LAB 43",2,0xffffff);
+#else
  text(x+22,y+15,"VORAMNIA WIFI LAB 42",2,0xffffff);
+#endif
  text(x+22,y+68,"MANUAL NETWORK UPDATE",2,0xa9daed);
  text(x+22,y+100,"OWNER ACTION ONLY / NO AUTO-CHECK OR AUTO-INSTALL",1,0x8ecdc2);
  text(x+22,y+150,"F: FETCH AND VERIFY SIGNED UPDATE AFTER JOIN",2,0xeef6fa);
@@ -456,6 +468,26 @@ void draw_update_action_prompt(const struct boot_info*b){
  text(x+22,y+330,"STAGING IS IN RAM AFTER EXIT BOOT SERVICES",1,0x8ecdc2);
  text(x+22,y+370,"ESC: JOIN ONLY",1,0xbdccdb);
 }
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+void draw_persist_update_prompt(const struct boot_info*b){
+ fb=b;cx0=cy0=0;cx1=(int)b->width;cy1=(int)b->height;
+ const int x=(cx1-680)/2,y=(cy1-414)/2;
+ rect(0,0,cx1,cy1,0x0a1422);
+ rect(x,y,680,414,0x64a4bf);
+ rect(x+1,y+1,678,412,0x142239);
+ rect(x+1,y+1,678,44,0x19506a);
+ text(x+22,y+15,"VORAMNIA WIFI LAB 43",2,0xffffff);
+ text(x+22,y+68,"MANUAL NETWORK UPDATE",2,0xa9daed);
+ text(x+22,y+100,"OWNER ACTION ONLY / NO AUTO-CHECK OR AUTO-INSTALL",1,0x8ecdc2);
+ text(x+22,y+150,"F: FETCH AND VERIFY SIGNED UPDATE OVER WI-FI",2,0xeef6fa);
+ text(x+22,y+190,"ESC OR ENTER: CANCEL WITHOUT NETWORK",2,0xeef6fa);
+ text(x+22,y+250,"THE FETCH USES THE COMPILED OWNER URL",1,0xbdccdb);
+ text(x+22,y+270,"NO URL, CREDENTIAL OR NETWORK NAME IS LOGGED",1,0xbdccdb);
+ text(x+22,y+310,"SIGNED PACKAGE IS VERIFIED AND STAGED ON THIS USB",1,0x8ecdc2);
+ text(x+22,y+330,"ACTIVE BOOT FILE AND FACTORY TRIAL 10 STAY INTACT",1,0x8ecdc2);
+ text(x+22,y+370,"YOU MUST PRESS A, THEN Y, TO APPLY",1,0xbdccdb);
+}
+#endif
 #endif
 #endif
 #endif

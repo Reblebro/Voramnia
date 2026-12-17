@@ -80,3 +80,20 @@ enum wifi_cred_result wifi_credentials_scan(struct wifi_credentials*c,unsigned c
  if(!append(c,(unsigned char)v)){c->error=1;return WIFI_CRED_INVALID;}
  return WIFI_CRED_MORE;
 }
+enum wifi_cred_result wifi_credentials_unicode(struct wifi_credentials*c,uint16_t ch){
+ if(!c)return WIFI_CRED_INVALID;
+ if(c->field==WIFI_CRED_FIELD_READY)return WIFI_CRED_ACCEPT;
+ if(ch==0x1b){wifi_credentials_wipe(c);return WIFI_CRED_CANCEL;}
+ if(ch==0x08||ch==0x7f){backspace(c);return WIFI_CRED_MORE;}
+ if(ch=='\r'||ch=='\n'){
+  if(c->field==WIFI_CRED_FIELD_SSID){
+   if(!c->ssid_len){c->error=1;return WIFI_CRED_INVALID;}
+   c->field=WIFI_CRED_FIELD_PASS;c->error=0;return WIFI_CRED_MORE;
+  }
+  if(!wifi_credentials_valid(c)){c->error=1;return WIFI_CRED_INVALID;}
+  c->field=WIFI_CRED_FIELD_READY;return WIFI_CRED_ACCEPT;
+ }
+ if(ch<32||ch>126)return WIFI_CRED_MORE;
+ if(!append(c,(unsigned char)ch)){c->error=1;return WIFI_CRED_INVALID;}
+ return WIFI_CRED_MORE;
+}
