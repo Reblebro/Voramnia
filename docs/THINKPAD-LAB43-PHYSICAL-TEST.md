@@ -1,9 +1,9 @@
 # Lab 43 physical test checklist (configurable UPDATE.URL build)
 
-Candidate: `/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-url-candidate`
+Candidate: `/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-url-audit-candidate`
 
-- `voramnia.img` SHA-256: `f2e279dbf47911f14a968fc533ad8ad2113f004088cd8ec82a911f8ceaf2c266` (69206016 bytes)
-- `EFI/BOOT/BOOTX64.EFI` SHA-256: `d34f191910f803dc845fbf3201effacf8c46c8ec699058deb665d210a6e9c1b1` (354816 bytes)
+- `voramnia.img` SHA-256: `c7ccf4b373974e7a662f70530838bb9ec4bd2077c98be1fd5b12a3b5dbf160d9` (69206016 bytes)
+- `EFI/BOOT/BOOTX64.EFI` SHA-256: `fb93eeec801a3c2b57e9069969d40084c01e24108feaa1952531f02bd60ea590` (354816 bytes)
 - `VORAMNIA/FW8265.BIN` SHA-256: `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56` (2432528 bytes)
 
 **Use one dedicated spare USB drive. This erases that spare drive. Never write to the internal disk or the managed Trial 10 recovery USB. Keep the managed Trial 10 recovery USB untouched as the fallback.**
@@ -12,10 +12,11 @@ This build reads an optional `VORAMNIA/UPDATE.URL` text file at boot. If the fil
 
 `UPDATE.URL` rules:
 
-- One line only. An optional final LF or CRLF is accepted. The URL must be 1 to 255 characters.
-- Only `http://` is accepted. `https://` is refused as `HTTPS NOT AVAILABLE - REFUSED`.
-- A malformed, multi-line, query, fragment, user-info, empty, or oversized value is refused as `UPDATE URL INVALID - REFUSED`.
-- If `UPDATE.URL` is present and bad, the build refuses it and does not silently use the compiled fallback.
+- One line only. An optional final LF or CRLF is accepted. The URL must be 1 to 255 characters. A trailing slash on the base path is optional; the fetch code adds `/` if it is missing.
+- Only lowercase `http://` is accepted. Lowercase `https://` is refused as `HTTPS NOT AVAILABLE - REFUSED`; any other scheme or uppercase text is refused as `UPDATE URL INVALID - REFUSED`.
+- A malformed, multi-line, CR-only, BOM, non-ASCII, embedded-NUL, query, fragment, user-info, empty, oversized, directory, or unreadable value is refused as `UPDATE URL INVALID - REFUSED`.
+- If `VORAMNIA/UPDATE.URL` is present and bad, or the update store cannot be opened or read, the build refuses it and does not silently use the compiled fallback.
+- The URL is read only. It never starts a fetch or writes to the USB.
 
 The candidate `USB-LAYOUT` is a base test layout with throwaway keys and no `UPDATE.URL`. For the local server fetch test, use the fresh test layout from `tools/omnivareth_update_server.py generate`. That layout has throwaway keys that match the package served by the local test server. Private test keys are deleted and real owner keys are never used.
 
@@ -32,7 +33,7 @@ Pick only the spare USB whole disk, for example `/dev/sdb` (`TRAN=usb`, correct 
 Set `SERVER_IP` to the chosen LAN IPv4 address of the server device. The server device must be another computer on the same LAN and must stay on while the ThinkPad reboots. A second laptop qualifies. Do not run the server on the same ThinkPad that will boot the test USB, because the server stops when that ThinkPad reboots.
 
 ```sh
-CAND=/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-url-candidate
+CAND=/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-url-audit-candidate
 TOOLS=/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/Voramnia/tools
 SERVER_IP=192.168.1.50
 rm -rf /tmp/vora-fetch-kit
@@ -66,7 +67,7 @@ python3 /tmp/omnivareth_update_server.py serve \
   --site /tmp/site --host 192.168.1.50 --port 8080
 ```
 
-Expect the same line `UPDATE.URL=http://192.168.1.50:8080/voramnia/`. Keep this server running until the ThinkPad fetch finishes. If a firewall is enabled on the server device, allow TCP port 8080. The server uses plain HTTP only. It serves only `manifest.bin`, `manifest.sig`, and `BOOTX64.EFI` under `/voramnia/`.
+Expect the same line `UPDATE.URL=http://192.168.1.50:8080/voramnia/`. Keep this server running until the ThinkPad fetch finishes. If a firewall is enabled on the server device, allow TCP port 8080. The server uses plain HTTP only. It serves only `manifest.bin`, `manifest.sig`, and `BOOTX64.EFI` under `/voramnia/`. It refuses symlinked or non-regular site files, missing/oversized files, and malformed or tampered packages before it starts.
 
 If the laptop itself stays on and is a separate machine from the ThinkPad under test, you can run the same `serve` command on that laptop with its LAN IP and skip `scp`. Check reachability from the laptop before booting the ThinkPad:
 
@@ -81,7 +82,7 @@ Expect `48`. Replace the URL with the printed URL if you changed the host or por
 ## 4. Write the candidate image to the spare USB
 
 ```sh
-CAND=/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-url-candidate
+CAND=/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-url-audit-candidate
 sha256sum "$CAND/voramnia.img"
 sudo dd if="$CAND/voramnia.img" of=/dev/sdX bs=4M conv=fsync status=progress
 sync
@@ -122,7 +123,7 @@ sync
 sudo umount /mnt/vora
 ```
 
-Expect EFI `d34f191910f803dc845fbf3201effacf8c46c8ec699058deb665d210a6e9c1b1`, firmware `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`, and the exact `http://.../voramnia/` URL. Do not run `$CAND/USB-LAYOUT.sha256` against the generated server layout: that layout has fresh test keys and signatures. The candidate `USB-LAYOUT.sha256` is for the base candidate layout only.
+Expect EFI `fb93eeec801a3c2b57e9069969d40084c01e24108feaa1952531f02bd60ea590`, firmware `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`, and the exact `http://.../voramnia/` URL. Do not run `$CAND/USB-LAYOUT.sha256` against the generated server layout: that layout has fresh test keys and signatures. The candidate `USB-LAYOUT.sha256` is for the base candidate layout only.
 
 ## 7. Boot and run the manual fetch test
 
@@ -142,8 +143,8 @@ Expect EFI `d34f191910f803dc845fbf3201effacf8c46c8ec699058deb665d210a6e9c1b1`, f
    - `J` is 10 hex digits: join stage (2), join error (2), update status (2), update stage (2), emergency (1), route (1). Normal success/stage shows `J=1B00031000`: join stage `1B` done, join error `00`, update status `03` (`WU_STAGED`), update stage `10` (`SU_STAGED`), emergency/route `00`.
    - On a successful join and stage, expect `P=10` (PCI ready), `D=01` (DMA identity verified), `J=1B00031000`, detail `SIGNED PACKAGE STAGED ON USB`, note `USB STAGE / ACTIVE UNCHANGED`, and `Signed package staged on this USB. Press A, then Y, to apply. Factory Trial 10 is unchanged.` Other `L`, `A`, `R`, `C`, `X`, `F`, `E`, `H` fields show the actual run counters and stages and can vary.
    - OVMF no-card result for reference is `VORA-INIT6 T=43 P=01 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000`, detail `NO UPDATE ACTION`. The real ThinkPad shows a different `P` value when PCI is ready.
-   - If the URL override is `https://...`, manual **F** refuses before card access. Expect `VORA-INIT6 T=43 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000050100`, detail `HTTPS NOT AVAILABLE - REFUSED`, and `Nothing changed the active boot file or factory copy.`
-   - If the URL override is malformed or oversized, manual **F** refuses before card access. Expect `J=0000040100`, detail `UPDATE URL INVALID - REFUSED`, and `Nothing changed the active boot file or factory copy.`
+   - If the URL override is lowercase `https://...`, manual **F** refuses before card access. Expect `VORA-INIT6 T=43 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000050100`, detail `HTTPS NOT AVAILABLE - REFUSED`, and `Nothing changed the active boot file or factory copy.`
+   - If the URL override is malformed, uppercase, a directory, unreadable, or oversized, manual **F** refuses before card access. Expect `J=0000040100`, detail `UPDATE URL INVALID - REFUSED`, and `Nothing changed the active boot file or factory copy.`
    - If the URL is valid but the server is down, the join/fetch fails with a detail such as `UPDATE HOST DNS FAILED`, `UPDATE TCP FAILED`, `UPDATE FETCH TIMED OUT`, or `UPDATE HTTP STATUS REFUSED`. Nothing is written to the USB.
    - If `UPDATE.URL` is absent, the compiled fallback `http://192.168.1.10:8080/voramnia/` is used. With no server at that address, the fetch fails and writes nothing.
    - If `DMA QUARANTINE - POWER OFF` or `DMA STOP UNCERTAIN. POWER OFF REQUIRED. NO USB WRITE.` shows, power off immediately.

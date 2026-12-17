@@ -758,10 +758,14 @@ existing `wifi_net` checksum code. At boot, `efi_update_url_load` reads an
 optional one-line `VORAMNIA/UPDATE.URL` file into `boot_info.update_url`
 (one optional final LF or CRLF, bounded to 255 URL characters). If the file
 is absent, the compiled `UPDATE_URL=...` value is used. If the file is
-present, it must be a valid `http://` base URL; malformed, oversized, or
-`https://` values set `WU_BAD_URL` or `WU_HTTPS_UNSUPPORTED` and are refused
-honestly without a silent fallback. Only `http://` is accepted; `https://`
-is refused with `WU_HTTPS_UNSUPPORTED` because no TLS stack is linked. All
+present, it must be a valid lowercase `http://` base URL; malformed,
+multi-line, CR-only, BOM, non-ASCII, embedded-NUL, query, fragment,
+user-info, empty, oversized, directory, or unreadable values set
+`WU_BAD_URL`, and lowercase `https://` sets `WU_HTTPS_UNSUPPORTED`; both are
+refused honestly without a silent fallback. Store-open failures also refuse
+instead of silently using the compiled fallback. Only lowercase `http://` is
+accepted; lowercase `https://` is refused with `WU_HTTPS_UNSUPPORTED` because
+no TLS stack is linked. All
 3xx redirects are refused and no redirect host is followed. The URL is
 read only. It never starts a fetch; the owner still presses **W**, enters
 local credentials, and presses **F** to fetch. `Content-Length` is
@@ -842,17 +846,22 @@ field keeps the Lab 42 layout. The screen title is `VORAMNIA WIFI LAB 43`.
 For a successful persistent stage the detail is `SIGNED PACKAGE STAGED ON
 USB`; a refused stage shows the signed-update status. At boot the build
 reads optional `VORAMNIA/UPDATE.URL` as the manual fetch base URL and uses
-compiled `UPDATE_URL` only when the file is absent. A present `https://`
-override is refused on manual **F** as `HTTPS NOT AVAILABLE - REFUSED`
-(`J=0000050100`); a malformed or oversized override is refused as
-`UPDATE URL INVALID - REFUSED` (`J=0000040100`). Both refusals occur before
-credential entry or card access, change no USB file, and never auto-fetch.
-`tools/omnivareth_update_server.py` is the Omnivareth-owned local test
-update server and signed-package generator. It uses Python standard library
-and repo signing code (`tools/thinkpad_usb.py`), creates throwaway test keys,
-serves `manifest.bin`, `manifest.sig`, and `BOOTX64.EFI` over plain HTTP on
-a chosen LAN address and port, prints the exact `UPDATE.URL`, and never uses
-real owner keys. **A** then **Y**
+compiled `UPDATE_URL` only when the file is absent. A present lowercase
+`https://` override is refused on manual **F** as `HTTPS NOT AVAILABLE -
+REFUSED` (`J=0000050100`); a malformed, uppercase, directory, unreadable, or
+oversized override is refused as `UPDATE URL INVALID - REFUSED`
+(`J=0000040100`). Both refusals occur before credential entry or card access,
+change no USB file, and never auto-fetch. Store-open failure also refuses
+without fallback. `tools/omnivareth_update_server.py` is the Omnivareth-owned
+local test update server and signed-package generator. It uses Python
+standard library and repo signing code (`tools/thinkpad_usb.py`), creates
+throwaway test keys, serves `manifest.bin`, `manifest.sig`, and `BOOTX64.EFI`
+over plain HTTP on a chosen LAN address and port, prints the exact
+`UPDATE.URL`, and never uses real owner keys. It validates the host and
+255-character URL limit, rejects existing/symlinked `--out` paths, deletes
+partial output and temporary keys on failure, rejects symlinked or
+non-regular site files, and validates the manifest, payload hash/size and PE
+header before serving. **A** then **Y**
 calls the existing `signed_update_apply` to replace `EFI/BOOT/BOOTX64.EFI`;
 **R** then **Y** calls the existing `signed_update_rollback` to restore the
 factory Trial 10 copy; **ESC** returns without changing the active boot
@@ -863,24 +872,39 @@ owner powers off and boots the selected file. The post-`ExitBootServices`
 path in Lab 43 is join-only and no longer offers the Lab 42 RAM-stage fetch,
 so a RAM result cannot be mislabeled as USB.
 
+The adversarial audit hardened the boot loader and server: non-NOT_FOUND
+open errors and directory or unsupported `UPDATE.URL` entries set
+`WU_BAD_URL` instead of silently falling back, and a store-open failure also
+refuses. The local server rejects symlinked or non-regular site files and
+parents, validates host/URL length and the full manifest/hash/size/PE
+package before serving, never deletes an existing output path, and removes
+partial output and temporary keys on failure. Tests cover CR-only, BOM,
+non-ASCII, embedded-NUL, uppercase scheme, port and length boundaries,
+directory/open-error entries, traversal and escaping, symlinks, oversized,
+missing and tampered sites, concurrent requests, existing owner paths and
+key cleanup.
+
 Off-device tests now include `tests/test_usb_trial_menu.c` for the manual
 menu gate (no key never selects **W**, **W** only selects the network
 screen, **U** remains the local signed update, and no automatic update
 screen call), `tests/test_uefi_signed_update.c` for valid `UPDATE.URL`
-override, compiled fallback, malformed/oversized/`https://` refusal, and the
-manual-only screen gate, `tests/test_iwl8265_persist_update_screen` for the
-T=43 report, exact J field, QR payload, Lab 43 USB-stage detail and masked
-prompt privacy, and the extended loopback HTTP test for persistent stage,
-explicit owner apply, factory rollback, bad signature/hash refusal,
-interrupted fetch recovery and torn-stage recovery. `tests/test_omnivareth_update_server.py`
-runs the real Omnivareth generator and server subprocesses, then fetches,
-stages, applies, and restores the package through the real compiled client
-path. The existing `signed_update_install.py` still covers torn stage and
-torn apply recovery, factory integrity and Trial 10 recovery. The Lab 43
-build and full `make ... test` suite pass off-device. The OVMF gate passes
-all 12 scenarios, including valid `UPDATE.URL` boot, `https://` refusal,
-malformed refusal, and oversized refusal. Pre-boot native 8265 hardware
-access on the real ThinkPad, the real UEFI USB writes, apply and boot of the
-new build remain unverified until the owner boots the candidate. The
-preserved Lab 38, Lab 39, Lab 40, Lab 41, Lab 42, old Lab 43 candidate
-folder and USB UPDATE 1 candidates remain untouched.
+override, compiled fallback, malformed/oversized/`https://`/uppercase/
+directory/open-error refusal with no fallback, and the manual-only screen
+gate, `tests/test_iwl8265_persist_update_screen` for the T=43 report, exact
+J field, QR payload, Lab 43 USB-stage detail and masked prompt privacy
+(plus T=42 shared URL refusal report/detail text), and the extended
+loopback HTTP test for persistent stage, explicit owner apply, factory
+rollback, bad signature/hash refusal, interrupted fetch recovery and
+torn-stage recovery. `tests/test_omnivareth_update_server.py` runs the real
+Omnivareth generator and server subprocesses, then fetches, stages, applies,
+and restores the package through the real compiled client path, and checks
+the adversarial server/generator cases above. The existing
+`signed_update_install.py` still covers torn stage and torn apply recovery,
+factory integrity and Trial 10 recovery. The Lab 43 build and full
+`make ... test` suite pass off-device. The OVMF gate passes all 13
+scenarios, including valid `UPDATE.URL` boot, compiled fallback without
+`UPDATE.URL`, `https://` refusal, malformed refusal, and oversized refusal.
+Pre-boot native 8265 hardware access on the real ThinkPad, the real UEFI USB
+writes, apply and boot of the new build remain unverified until the owner
+boots the candidate. The preserved Lab 38, Lab 39, Lab 40, Lab 41, Lab 42,
+old Lab 43 candidate folders and USB UPDATE 1 candidates remain untouched.
