@@ -13,7 +13,7 @@
 #include "wifi_update.h"
 #include "wifi_net.h"
 
-struct host_io { const char *root; const char *tear_path; size_t tear_bytes; };
+struct host_io { const char *root; const char *tear_path; size_t tear_bytes; int free_override; uint64_t free_value; };
 
 static int safe_path(const struct host_io*h,const char*path,char*out,size_t cap){
  if(!path||!*path||path[0]=='/')return 0;
@@ -70,6 +70,7 @@ static int write_file(void*context,const char*path,const unsigned char*buf,size_
 
 static int free_bytes(void*context,uint64_t*out){
  struct host_io*h=context;if(!h||!out)return 0;
+ if(h->free_override){*out=h->free_value;return 1;}
  struct statvfs s;
  if(statvfs(h->root,&s))return 0;
  *out=(uint64_t)s.f_bavail*(uint64_t)s.f_frsize;return 1;
@@ -196,6 +197,7 @@ static int feed_tcp(struct wifi_update*u,const struct wifi_update_url*url,uint32
 int main(int argc,char**argv){
  const char*url_text=0,*root=0;
  static char tear_path[512];size_t tear_bytes=0;int tear=0;
+ int free_override=0;uint64_t free_value=0;
  for(int i=1;i<argc;i++){
   if(!strcmp(argv[i],"--url")&&i+1<argc)url_text=argv[++i];
   else if(!strcmp(argv[i],"--root")&&i+1<argc)root=argv[++i];
@@ -206,13 +208,15 @@ int main(int argc,char**argv){
    if(n>=sizeof tear_path){fprintf(stderr,"bad --tear path\n");return 2;}
    memcpy(tear_path,value,n);tear_path[n]=0;
    tear_bytes=(size_t)strtoull(colon+1,0,10);tear=1;
+  }else if(!strcmp(argv[i],"--free-bytes")&&i+1<argc){
+   free_override=1;free_value=strtoull(argv[++i],0,10);
   }
   else{fprintf(stderr,"unexpected argument: %s\n",argv[i]);return 2;}
  }
  if(!url_text||!root){
-  fprintf(stderr,"usage: wifi_update_host --url URL --root DIR [--tear PATH:N]\n");return 2;
+  fprintf(stderr,"usage: wifi_update_host --url URL --root DIR [--tear PATH:N] [--free-bytes N]\n");return 2;
  }
- struct host_io h={root,tear?tear_path:0,tear_bytes};
+ struct host_io h={root,tear?tear_path:0,tear_bytes,free_override,free_value};
  workspace=malloc(SIGNED_UPDATE_WORKSPACE_SIZE);
  unsigned char*payload=malloc(SIGNED_UPDATE_PAYLOAD_LIMIT);
  if(!workspace||!payload){fprintf(stderr,"allocation failed\n");return 3;}

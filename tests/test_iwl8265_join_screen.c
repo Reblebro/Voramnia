@@ -141,6 +141,35 @@ int main(int argc,char**argv){
  assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B00040100")==0);
  assert(strcmp(native_init_update_detail(&r),"UPDATE URL INVALID - REFUSED")==0);
  draw_native_init(&b,&r);
+ r.update_status=WU_TCP_FAILED;r.update_stage=WU_STAGE_TCP_SYN;
+ native_init_text(&r,qr);
+ assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B00070300")==0);
+ assert(strcmp(native_init_update_detail(&r),"UPDATE TCP FAILED")==0);
+ draw_native_init(&b,&r);
+ r.update_status=WU_TIMEOUT;r.update_stage=WU_STAGE_HTTP_BODY;
+ native_init_text(&r,qr);
+ assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B00080700")==0);
+ assert(strcmp(native_init_update_detail(&r),"UPDATE FETCH TIMED OUT")==0);
+ draw_native_init(&b,&r);
+ r.update_status=WU_BAD_RESPONSE;r.update_stage=WU_STAGE_HTTP_BODY;
+ native_init_text(&r,qr);
+ assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B000C0700")==0);
+ assert(strcmp(native_init_update_detail(&r),"UPDATE HTTP RESPONSE INVALID")==0);
+ draw_native_init(&b,&r);
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ r.update_status=WU_STORE_ERROR;r.update_stage=SU_NO_SPACE;
+ native_init_text(&r,qr);
+ assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B000D0B00")==0);
+ assert(strcmp(native_init_update_detail(&r),"NOT ENOUGH FREE SPACE - REFUSED")==0);
+ assert(strcmp(native_init_update_note(&r),"NO USB STAGE / ACTIVE UNCHANGED")==0);
+ draw_native_init(&b,&r);
+ r.update_status=WU_STORE_ERROR;r.update_stage=SU_IO_ERROR;
+ native_init_text(&r,qr);
+ assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B000D0100")==0);
+ assert(strcmp(native_init_update_detail(&r),"STORAGE READ OR WRITE FAILED")==0);
+ assert(strcmp(native_init_update_note(&r),"NO USB STAGE / ACTIVE UNCHANGED")==0);
+ draw_native_init(&b,&r);
+#endif
  r.result=IWL_BOOT_QUARANTINED;r.emergency=0;r.update_status=WU_STAGED;r.update_stage=SU_STAGED;
  assert(native_init_quarantined(&r));
  assert(strcmp(native_init_update_detail(&r),"DMA QUARANTINE - POWER OFF")==0);

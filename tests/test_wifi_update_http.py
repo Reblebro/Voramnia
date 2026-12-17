@@ -11,6 +11,7 @@ import http.server
 import pathlib
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -106,6 +107,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return
         data = route["data"]
+        if kind == "truncate":
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                self.wfile.write(data[:max(1, len(data) // 2)])
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            self.close_connection = True
+            return
+        if kind == "slow":
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                for off in range(0, len(data), 80):
+                    self.wfile.write(data[off:off + 80])
+                    self.wfile.flush()
+                    if off + 80 < len(data):
+                        time.sleep(0.01)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            self.close_connection = True
+            return
         if kind == "interrupt_once":
             count = self.server.counts.get(self.path, 0) + 1
             self.server.counts[self.path] = count
@@ -138,20 +166,24 @@ def serve_package(server, folder, *, manifest=None, sig=None, payload=None,
                   payload_kind="file", manifest_kind="file", sig_kind="file",
                   redirect_location=None):
     routes = {}
-    if manifest is None and manifest_kind == "file":
+    if manifest is None and manifest_kind in ("file", "slow", "truncate"):
         manifest = (folder / "manifest.bin").read_bytes()
-    if sig is None and sig_kind == "file":
+    if sig is None and sig_kind in ("file", "slow", "truncate"):
         sig = (folder / "manifest.sig").read_bytes()
-    if payload is None and payload_kind in ("file", "interrupt_once"):
+    if payload is None and payload_kind in ("file", "interrupt_once", "slow", "truncate"):
         payload = (folder / "BOOTX64.EFI").read_bytes()
     if manifest_kind == "redirect":
         routes["/voramnia/manifest.bin"] = {"kind": "redirect", "location": redirect_location}
     elif manifest_kind == "hang":
         routes["/voramnia/manifest.bin"] = {"kind": "hang"}
     elif manifest is not None:
-        routes["/voramnia/manifest.bin"] = {"kind": "file", "data": manifest}
+        routes["/voramnia/manifest.bin"] = {
+            "kind": manifest_kind if manifest_kind in ("slow", "truncate") else "file",
+            "data": manifest}
     if sig is not None:
-        routes["/voramnia/manifest.sig"] = {"kind": "file", "data": sig}
+        routes["/voramnia/manifest.sig"] = {
+            "kind": sig_kind if sig_kind in ("slow", "truncate") else "file",
+            "data": sig}
     if payload is not None:
         routes["/voramnia/BOOTX64.EFI"] = {"kind": payload_kind, "data": payload}
     server.routes = routes
@@ -159,10 +191,12 @@ def serve_package(server, folder, *, manifest=None, sig=None, payload=None,
     server.counts.clear()
 
 
-def run_driver(root, url, tear=None):
+def run_driver(root, url, tear=None, free_bytes=None):
     cmd = [str(DRIVER), "--url", url, "--root", str(root)]
     if tear:
         cmd += ["--tear", tear]
+    if free_bytes is not None:
+        cmd += ["--free-bytes", str(free_bytes)]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, (cmd, result.returncode, result.stdout, result.stderr)
     match = RESULT.search(result.stdout)
@@ -192,6 +226,11 @@ def run_signed(root, *args, tear=None):
 
 def staged(root, sha):
     return root / "VORAMNIA" / "VERSIONS" / sha
+
+
+def assert_active_factory(root, active_before, marker_before):
+    assert (root / usb.BOOT).read_bytes() == active_before
+    assert (root / "VORAMNIA" / "FACTORY.TXT").read_bytes() == marker_before
 
 
 with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
@@ -235,6 +274,12 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     unsigned = package(temp / "unsigned", 16, keys["owner"][0], unsigned_payload)
     unsigned_sha = digest(unsigned_payload)
 
+    bad_pe_payload = b"not a PE" * 40
+    bad_pe = package(temp / "bad-pe", 17, keys["owner"][0], make_pe(17))
+    (bad_pe / "BOOTX64.EFI").write_bytes(bad_pe_payload)
+    resign(bad_pe, keys["owner"][0], 17, len(bad_pe_payload), bad_pe_payload)
+    bad_pe_sha = digest(bad_pe_payload)
+
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     server.routes = {}
@@ -272,6 +317,11 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     assert (root / "VORAMNIA" / "FACTORY.TXT").read_bytes() == marker_before
     assert (root / "VORAMNIA" / "VERSIONS" / factory_sha / "BOOTX64.EFI").exists()
     assert usb.manage(root, "status") == 12
+    # A repeated apply is refused without touching the active or factory copy.
+    reapply = run_signed(root, "apply", valid_sha)
+    assert reapply["status"] == "SU_NOT_NEWER", reapply
+    assert (root / usb.BOOT).read_bytes() == valid_payload
+    assert (root / "VORAMNIA" / "FACTORY.TXT").read_bytes() == marker_before
     # Explicit owner rollback restores the factory Trial 10 boot file.
     rolled = run_signed(root, "rollback")
     assert rolled["status"] == "SU_ROLLED_BACK", rolled
@@ -296,6 +346,135 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     assert (root / "VORAMNIA" / "FACTORY.TXT").read_bytes() == marker_before
     assert run_signed(root, "apply", valid_sha)["status"] == "SU_APPLIED"
     assert (root / usb.BOOT).read_bytes() == valid_payload
+
+    # USB full during fetch persistence is refused without staging.
+    root = fresh("no-space")
+    serve_package(server, valid)
+    result = run_driver(root, base, free_bytes=100)
+    assert result["status"] == "WU_STORE_ERROR", result
+    assert result["su"] == "SU_NO_SPACE" and result["stage_called"] == 1, result
+    assert not staged(root, valid_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
+    serve_package(server, valid)
+    recovered = run_driver(root, base)
+    assert recovered["status"] == "WU_STAGED", recovered
+    assert (staged(root, valid_sha) / "BOOTX64.EFI").read_bytes() == valid_payload
+    assert_active_factory(root, active_before, marker_before)
+
+    # Write error while persisting incoming files is refused; retry recovers.
+    root = fresh("incoming-write-error")
+    serve_package(server, valid)
+    result = run_driver(root, base, tear="VORAMNIA/INCOMING/BOOTX64.EFI:100")
+    assert result["status"] == "WU_STORE_ERROR", result
+    assert result["su"] == "SU_IO_ERROR" and result["stage_called"] == 1, result
+    assert not staged(root, valid_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
+    serve_package(server, valid)
+    result = run_driver(root, base)
+    assert result["status"] == "WU_STAGED", result
+    assert (staged(root, valid_sha) / "BOOTX64.EFI").read_bytes() == valid_payload
+    assert_active_factory(root, active_before, marker_before)
+
+    # Repeated manual fetch keeps the same staged package and leaves active/factory intact.
+    root = fresh("repeat-fetch")
+    serve_package(server, valid)
+    first = run_driver(root, base)
+    assert first["status"] == "WU_STAGED", first
+    assert server.requests == ["/voramnia/manifest.bin", "/voramnia/manifest.sig", "/voramnia/BOOTX64.EFI"], server.requests
+    serve_package(server, valid)
+    second = run_driver(root, base)
+    assert second["status"] == "WU_STAGED", second
+    assert server.requests == ["/voramnia/manifest.bin", "/voramnia/manifest.sig", "/voramnia/BOOTX64.EFI"], server.requests
+    assert (staged(root, valid_sha) / "BOOTX64.EFI").read_bytes() == valid_payload
+    assert_active_factory(root, active_before, marker_before)
+
+    # A refused fetch followed by a valid fetch recovers without silent fallback.
+    root = fresh("repeat-after-fail")
+    serve_package(server, wrong_version)
+    refused = run_driver(root, base)
+    assert refused["status"] == "WU_VERIFY_REFUSED", refused
+    assert not staged(root, wrong_version_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
+    serve_package(server, valid)
+    accepted = run_driver(root, base)
+    assert accepted["status"] == "WU_STAGED", accepted
+    assert (staged(root, valid_sha) / "BOOTX64.EFI").read_bytes() == valid_payload
+    assert_active_factory(root, active_before, marker_before)
+
+    # Slow response completes when each chunk arrives within the timeout.
+    root = fresh("slow")
+    serve_package(server, valid, payload_kind="slow")
+    result = run_driver(root, base)
+    assert result["status"] == "WU_STAGED", result
+    assert result["su"] == "SU_STAGED" and result["stage_called"] == 1, result
+    assert (staged(root, valid_sha) / "BOOTX64.EFI").read_bytes() == valid_payload
+    assert_active_factory(root, active_before, marker_before)
+
+    # Persistent truncated stream in manifest or signature is refused safely.
+    root = fresh("truncate-manifest-stream")
+    serve_package(server, valid, manifest_kind="truncate")
+    result = run_driver(root, base)
+    assert result["status"] == "WU_BAD_RESPONSE", result
+    assert "UPDATE HTTP RESPONSE INVALID" in result["text"], result
+    assert result["stage_called"] == 0, result
+    assert server.requests.count("/voramnia/manifest.bin") >= 2, server.requests
+    assert not staged(root, valid_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
+    root = fresh("truncate-signature-stream")
+    serve_package(server, valid, sig_kind="truncate")
+    result = run_driver(root, base)
+    assert result["status"] == "WU_BAD_RESPONSE", result
+    assert result["stage_called"] == 0, result
+    assert server.requests.count("/voramnia/manifest.sig") >= 2, server.requests
+    assert not staged(root, valid_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
+
+    # Well-formed but truncated manifest or signature bodies are refused.
+    root = fresh("short-manifest")
+    serve_package(server, valid, manifest=(valid / "manifest.bin").read_bytes()[:20])
+    result = run_driver(root, base)
+    assert result["status"] == "WU_BAD_RESPONSE", result
+    assert result["stage_called"] == 0, result
+    assert server.requests == ["/voramnia/manifest.bin"], server.requests
+    assert not staged(root, valid_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
+    root = fresh("short-signature")
+    serve_package(server, valid, sig=(valid / "manifest.sig").read_bytes()[:32])
+    result = run_driver(root, base)
+    assert result["status"] == "WU_BAD_RESPONSE", result
+    assert result["stage_called"] == 0, result
+    assert server.requests == ["/voramnia/manifest.bin", "/voramnia/manifest.sig"], server.requests
+    assert not staged(root, valid_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
+
+    # Zero signature is refused; a validly signed wrong PE header is refused.
+    root = fresh("zero-signature")
+    serve_package(server, valid, sig=bytes(64))
+    result = run_driver(root, base)
+    assert result["status"] == "WU_VERIFY_REFUSED", result
+    assert result["su"] == "SU_BAD_SIGNATURE" and result["stage_called"] == 1, result
+    assert not staged(root, valid_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
+    root = fresh("wrong-pe")
+    serve_package(server, bad_pe)
+    result = run_driver(root, base)
+    assert result["status"] == "WU_VERIFY_REFUSED", result
+    assert result["su"] == "SU_NOT_PE" and result["stage_called"] == 1, result
+    assert not staged(root, bad_pe_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
+
+    # Connection refused is reported as a TCP failure after bounded retries.
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    refused_port = probe.getsockname()[1]
+    probe.close()
+    root = fresh("refused")
+    result = run_driver(root, f"http://127.0.0.1:{refused_port}/voramnia/")
+    assert result["status"] == "WU_TCP_FAILED", result
+    assert "UPDATE TCP FAILED" in result["text"], result
+    assert result["stage_called"] == 0, result
+    assert not staged(root, valid_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
 
     # Bad signature is refused by the existing verifier.
     root = fresh("bad-sig")
@@ -325,6 +504,7 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     assert result["status"] == "WU_VERIFY_REFUSED", result
     assert result["su"] == "SU_NOT_NEWER" and result["stage_called"] == 1, result
     assert not staged(root, wrong_version_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
 
     # Wrong manifest size is refused.
     root = fresh("wrong-size")
@@ -333,6 +513,7 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     assert result["status"] == "WU_VERIFY_REFUSED", result
     assert result["su"] == "SU_BAD_SIZE" and result["stage_called"] == 1, result
     assert not staged(root, wrong_size_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
 
     # Unsigned package (missing signature) is refused before staging.
     root = fresh("unsigned")
@@ -364,7 +545,10 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     serve_package(server, valid, manifest_kind="hang")
     result = run_driver(root, base)
     assert result["status"] == "WU_TIMEOUT", result
+    assert "UPDATE FETCH TIMED OUT" in result["text"], result
     assert result["stage_called"] == 0, result
+    assert not staged(root, valid_sha).exists()
+    assert_active_factory(root, active_before, marker_before)
 
     # Interrupted payload transfer retries and recovers.
     root = fresh("interrupt")
@@ -392,4 +576,4 @@ with tempfile.TemporaryDirectory(prefix="vora-wifi-update-") as tmp:
     server.shutdown()
     server.server_close()
 
-print("PASS: loopback HTTP fetch persists valid package, applies on explicit owner action, restores factory Trial 10, refuses bad signature/hash/staged apply, and recovers interrupted fetch and torn stage")
+print("PASS: loopback HTTP fetch persists valid package, applies on explicit owner action, restores factory Trial 10, refuses refused/timeout/slow/truncated/bad signature/hash/PE/size/version/zero-signature/USB-full/write-error/staged-refusal cases, and recovers interrupted fetch, repeated fetch and torn stage")

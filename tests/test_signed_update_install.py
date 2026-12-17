@@ -221,6 +221,14 @@ with tempfile.TemporaryDirectory(prefix="vora-signed-update-") as tmp:
     assert (root / usb.BOOT).read_bytes() == initial_active
     assert_factory_unchanged(root, factory_snapshot)
 
+    # Explicit apply and restore refuse when free space is insufficient.
+    assert run_driver(root, "apply", valid_sha, free_bytes=100)["status"] == "SU_NO_SPACE"
+    assert (root / usb.BOOT).read_bytes() == initial_active
+    assert_factory_unchanged(root, factory_snapshot)
+    assert run_driver(root, "rollback", free_bytes=100)["status"] == "SU_NO_SPACE"
+    assert (root / usb.BOOT).read_bytes() == initial_active
+    assert_factory_unchanged(root, factory_snapshot)
+
     # Explicit apply, host status cross-check, refusal to reapply same version,
     # factory restore, and reapply.
     put_incoming(root, valid)
@@ -230,6 +238,9 @@ with tempfile.TemporaryDirectory(prefix="vora-signed-update-") as tmp:
     assert_factory_unchanged(root, factory_snapshot)
     assert run_driver(root, "apply", valid_sha)["status"] == "SU_NOT_NEWER"
     assert (root / usb.BOOT).read_bytes() == valid_payload
+    assert run_driver(root, "rollback", free_bytes=100)["status"] == "SU_NO_SPACE"
+    assert (root / usb.BOOT).read_bytes() == valid_payload
+    assert_factory_unchanged(root, factory_snapshot)
     assert run_driver(root, "rollback")["status"] == "SU_ROLLED_BACK"
     assert (root / usb.BOOT).read_bytes() == initial_active
     assert usb.manage(root, "status") == 10
@@ -274,4 +285,34 @@ with tempfile.TemporaryDirectory(prefix="vora-signed-update-") as tmp:
     assert (root / usb.BOOT).read_bytes() == initial_active
     assert_factory_unchanged(root, factory_snapshot)
 
-print("PASS: signed USB update stages and applies real OpenSSL/VORAUSB1 fixtures; unsigned, bad signature, wrong size/hash/version/PE/manifest and missing-space cases are refused; active/factory stay intact; torn stage/apply recover; host layout and Trial 10 recovery stay valid.")
+    # Partial staged copies (missing manifest, missing signature, short payload)
+    # are refused before activation and a clean restage repairs the stage.
+    partial = package(temp / "partial-stage", 18, keys["owner"][0], make_pe(18))
+    partial_payload = (partial / "BOOTX64.EFI").read_bytes()
+    partial_sha = digest(partial_payload)
+    put_incoming(root, partial)
+    assert run_driver(root, "stage")["status"] == "SU_STAGED"
+    partial_dir = root / "VORAMNIA" / "VERSIONS" / partial_sha
+    (partial_dir / "manifest.bin").unlink()
+    assert run_driver(root, "apply", partial_sha)["status"] == "SU_NOT_STAGED"
+    assert (root / usb.BOOT).read_bytes() == initial_active
+    assert_factory_unchanged(root, factory_snapshot)
+    assert run_driver(root, "stage")["status"] == "SU_STAGED"
+    (partial_dir / "manifest.sig").unlink()
+    assert run_driver(root, "apply", partial_sha)["status"] == "SU_UNSIGNED"
+    assert (root / usb.BOOT).read_bytes() == initial_active
+    assert_factory_unchanged(root, factory_snapshot)
+    assert run_driver(root, "stage")["status"] == "SU_STAGED"
+    (partial_dir / "BOOTX64.EFI").write_bytes(partial_payload[:100])
+    assert run_driver(root, "apply", partial_sha)["status"] == "SU_BAD_SIZE"
+    assert (root / usb.BOOT).read_bytes() == initial_active
+    assert_factory_unchanged(root, factory_snapshot)
+    assert run_driver(root, "stage")["status"] == "SU_STAGED"
+    assert (partial_dir / "BOOTX64.EFI").read_bytes() == partial_payload
+    assert run_driver(root, "apply", partial_sha)["status"] == "SU_APPLIED"
+    assert (root / usb.BOOT).read_bytes() == partial_payload
+    assert_factory_unchanged(root, factory_snapshot)
+    assert run_driver(root, "rollback")["status"] == "SU_ROLLED_BACK"
+    assert (root / usb.BOOT).read_bytes() == initial_active
+
+print("PASS: signed USB update stages and applies real OpenSSL/VORAUSB1 fixtures; unsigned, bad signature, wrong size/hash/version/PE/manifest, missing-space and partial staged cases are refused; active/factory stay intact; repeated apply, torn stage/apply, partial stage recovery and Trial 10 recovery stay valid.")

@@ -54,7 +54,7 @@ static const struct guid fs_info_id={0x09576e93,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,
 
 enum { MAX_NODES=96, MAX_PATH=128, MAX_DATA=512, MAX_HANDLES=32 };
 struct node {
- int used,dir;
+ int used,dir,readonly;
  uint16_t path[MAX_PATH];
  unsigned char data[MAX_DATA];
  size_t len;
@@ -72,8 +72,13 @@ static struct loaded_image image;
 static int fs_token;
 static unsigned fail_writes;
 static int fail_setinfo_at,setinfo_calls;
+static int fail_delete_at=-1,delete_calls;
 static int fail_open_node=-1;
 static status fail_open_status=0;
+static uint64_t mock_free_space;
+static unsigned char mock_fs_readonly;
+static unsigned mock_cred_accept,preboot_mode,preboot_calls;
+static unsigned char factory_marker[80];
 static unsigned char key_factory_pk[32],key_owner_pk[32],key_other_pk[32];
 static unsigned char key_factory_sk[64],key_owner_sk[64],key_other_sk[64];
 static unsigned char der_prefix[12]={0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00};
@@ -117,8 +122,11 @@ static int put_file(const char*path,const unsigned char*data,size_t len){
   assert(i<MAX_NODES);
   memset(&nodes[i],0,sizeof nodes[i]);nodes[i].used=1;wide_copy(nodes[i].path,w,wide_len(w)+1);
  }
- nodes[i].dir=0;nodes[i].len=len;if(len)memcpy(nodes[i].data,data,len);
+ nodes[i].dir=0;nodes[i].readonly=0;nodes[i].len=len;if(len)memcpy(nodes[i].data,data,len);
  return i;
+}
+static void mark_readonly(const char*path){
+ int i=node_path_index(path);assert(i>0);nodes[i].readonly=1;
 }
 static int put_dir(const char*path,const unsigned char*data,size_t len){
  int i=put_file(path,data,len);assert(i>0);nodes[i].dir=1;return i;
@@ -181,6 +189,7 @@ static status f_close(struct efi_file*f){
 static status f_delete(struct efi_file*f){
  if(f==&root_handle.file)return ERR_STATUS;
  struct mock_file*mh=(struct mock_file*)f;if(!mh->used||mh->node<=0||mh->node>=MAX_NODES||!nodes[mh->node].used)return ERR_STATUS;
+ if(fail_delete_at>=0&&delete_calls++==fail_delete_at)return ERR_STATUS;
  nodes[mh->node].used=0;mh->used=0;return 0;
 }
 static status f_read(struct efi_file*f,size_t*size,void*buf){
@@ -208,7 +217,7 @@ static status f_getinfo(struct efi_file*f,const struct guid*id,size_t*size,void*
   if(!guid_equal(id,&fs_info_id))return ERR_STATUS;
   if(*size<sizeof(struct fs_info)){*size=sizeof(struct fs_info);return (1ULL<<63)|5;}
   struct fs_info*info=buf;memset(info,0,sizeof *info);
-  info->size=sizeof *info;info->volume_size=64u*1024u*1024u;info->free_space=info->volume_size;info->block_size=512;
+  info->size=sizeof *info;info->volume_size=64u*1024u*1024u;info->free_space=mock_free_space;info->readonly=mock_fs_readonly;info->block_size=512;
   *size=sizeof *info;return 0;
  }
  if(!guid_equal(id,&file_info_id))return ERR_STATUS;
@@ -217,7 +226,7 @@ static status f_getinfo(struct efi_file*f,const struct guid*id,size_t*size,void*
  size_t need=sizeof(struct file_info)+(wide_len(name)+1)*2;
  if(*size<need){*size=need;return (1ULL<<63)|5;}
  memset(buf,0,need);struct file_info*info=buf;
- info->size=need;info->file_size=n->len;info->physical_size=n->len;info->attributes=n->dir?ATTR_DIRECTORY:ATTR_ARCHIVE;
+ info->size=need;info->file_size=n->len;info->physical_size=n->len;info->attributes=n->dir?ATTR_DIRECTORY:(ATTR_ARCHIVE|(n->readonly?1u:0u));
  memcpy((unsigned char*)buf+sizeof *info,name,(wide_len(name)+1)*2);
  *size=need;return 0;
 }
@@ -249,6 +258,11 @@ static status mock_get(handle h,const struct guid*id,void**out){
 }
 static status mock_alloc(unsigned type,size_t size,void**out){
  (void)type;if(!out)return ERR_STATUS;void*p=malloc(size);if(!p)return ERR_STATUS;*out=p;return 0;
+}
+static status mock_memory_map(size_t*len,void*map,size_t*key,size_t*ds,uint32_t*ver){
+ if(!len||!map||!key||!ds||!ver)return ERR_STATUS;
+ if(*len<40){*len=40;return (1ULL<<63)|5;}
+ memset(map,0,40);*key=0;*ds=40;*ver=1;*len=40;return 0;
 }
 static void mock_free(void*p){free(p);}
 struct input_key { uint16_t scan,unicode; };
@@ -282,12 +296,15 @@ static void setup_mock_efi(void){
  image.revision=0x00001000;image.parent=0;image.s=0;image.device=&fs_token;
  (void)fs_token;
  memset(&mock_boot,0,sizeof mock_boot);
+ mock_boot.fn[4]=(void*)mock_memory_map;
  mock_boot.fn[5]=(void*)mock_alloc;mock_boot.fn[6]=(void*)mock_free;mock_boot.fn[16]=(void*)mock_get;
  mock_out.reset=0;mock_out.output=mock_text_output;
  mock_in.reset=0;mock_in.read=mock_read_key;mock_in.wait_for_key=0;
  memset(&system_table,0,sizeof system_table);system_table.conin=&mock_in;system_table.conout=&mock_out;system_table.boot=&mock_boot;
  key_count=key_index=0;fail_writes=0;fail_setinfo_at=-1;setinfo_calls=0;
- fail_open_node=-1;fail_open_status=0;
+ fail_delete_at=-1;delete_calls=0;fail_open_node=-1;fail_open_status=0;
+ mock_free_space=64u*1024u*1024u;mock_fs_readonly=0;
+ mock_cred_accept=0;preboot_mode=0;preboot_calls=0;
 }
 static void hex_sha(const unsigned char digest[32],char out[65]){
  static const char h[]="0123456789abcdef";
@@ -334,6 +351,7 @@ static void setup_usb(int with_owner){
  if(with_owner)put_file("VORAMNIA/OWNER.DER",owner_der,44);
  unsigned char marker[80];
  memcpy(marker,"VORAMNIA-USB-1\n",15);memcpy(marker+15,factory_sha,64);marker[79]='\n';
+ memcpy(factory_marker,marker,80);
  put_file("VORAMNIA/FACTORY.TXT",marker,80);
  put_file("EFI/BOOT/BOOTX64.EFI",active_payload,256);
  char dir[160];
@@ -347,15 +365,32 @@ static void setup_usb(int with_owner){
 
 /* Lab 43 host stubs: the fetch action is mocked and counted so the screen test
  * proves that UPDATE.URL never triggers a fetch by itself. */
-static unsigned preboot_calls;
 void draw_wifi_credentials_prompt(const struct boot_info*b,const struct wifi_credentials*c){(void)b;(void)c;}
 void draw_persist_update_prompt(const struct boot_info*b){(void)b;}
 void wifi_credentials_init(struct wifi_credentials*c){if(c)memset(c,0,sizeof *c);}
-enum wifi_cred_result wifi_credentials_unicode(struct wifi_credentials*c,uint16_t u){(void)c;(void)u;return WIFI_CRED_CANCEL;}
-void wifi_credentials_destroy(struct wifi_credentials*c){(void)c;}
+enum wifi_cred_result wifi_credentials_unicode(struct wifi_credentials*c,uint16_t u){
+ (void)u;if(!mock_cred_accept)return WIFI_CRED_CANCEL;
+ if(c)c->field=WIFI_CRED_FIELD_READY;return WIFI_CRED_ACCEPT;
+}
+void wifi_credentials_destroy(struct wifi_credentials*c){if(c)memset(c,0,sizeof *c);}
 int native_preboot_update_run(const struct boot_info*b,const struct wifi_credentials*c,
                               const struct wifi_update_request*r,struct native_init_report*o){
- (void)b;(void)c;(void)r;if(o)memset(o,0,sizeof *o);preboot_calls++;return 1;
+ (void)b;(void)c;if(o)memset(o,0,sizeof *o);preboot_calls++;
+ if(!o||!r)return 0;
+ if(preboot_mode==2){
+  o->result=IWL_BOOT_JOIN_ACTIVE_TIMEOUT;o->update_status=WU_TIMEOUT;o->update_stage=WU_STAGE_HTTP_BODY;
+  return 1;
+ }
+ if(preboot_mode==1&&r->stage){
+  struct signed_update_report report={0};
+  const int staged=r->stage(r->stage_ctx,candidate_manifest,48,candidate_sig,64,
+                           candidate_payload,256,&report);
+  if(staged==SU_STAGED){o->update_status=WU_STAGED;o->update_stage=SU_STAGED;}
+  else if(staged==SU_IO_ERROR||staged==SU_NO_SPACE){o->update_status=WU_STORE_ERROR;o->update_stage=(uint8_t)staged;}
+  else{o->update_status=WU_VERIFY_REFUSED;o->update_stage=(uint8_t)staged;}
+  o->result=IWL_BOOT_JOIN_ACTIVE_DONE;
+ }
+ return 1;
 }
 int native_init_quarantined(const struct native_init_report*s){
  return s&&(s->result==IWL_BOOT_QUARANTINED||s->emergency!=0);
@@ -364,6 +399,8 @@ const char* native_init_update_detail(const struct native_init_report*s){
  if(!s)return "NO UPDATE ACTION";
  if(native_init_quarantined(s))return "DMA QUARANTINE - POWER OFF";
  if(s->update_status==WU_STAGED)return "SIGNED PACKAGE STAGED ON USB";
+ if(s->update_status==WU_STORE_ERROR&&s->update_stage)
+  return signed_update_status_text((enum signed_update_status)s->update_stage);
  if(s->update_status==WU_VERIFY_REFUSED)return signed_update_status_text((enum signed_update_status)s->update_stage);
  if(s->update_status==WU_STORE_ERROR)return "UPDATE STORE FAILED";
  return wifi_update_status_text(s->update_status);
@@ -379,6 +416,31 @@ void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN
 }
 void draw_native_init(const struct boot_info*b,const struct native_init_report*s){(void)b;(void)s;}
 
+static void assert_factory_intact(void){
+ assert(node_bytes("VORAMNIA/FACTORY.TXT",factory_marker,80));
+ char path[180];snprintf(path,sizeof path,"VORAMNIA/VERSIONS/%s/BOOTX64.EFI",factory_sha);
+ assert(node_bytes(path,factory_payload,256));
+}
+static void assert_no_staged_candidate(void){
+ char path[180];snprintf(path,sizeof path,"VORAMNIA/VERSIONS/%s/BOOTX64.EFI",candidate_sha);
+ assert(node_path_index(path)<0);
+}
+static void remove_staged_candidate(void){
+ static const char*names[]={"BOOTX64.EFI","manifest.bin","manifest.sig"};
+ for(unsigned k=0;k<3;k++){
+  char path[180];snprintf(path,sizeof path,"VORAMNIA/VERSIONS/%s/%s",candidate_sha,names[k]);
+  int i=node_path_index(path);if(i>0)nodes[i].used=0;
+ }
+}
+static void assert_staged_candidate(void){
+ char path[180];
+ snprintf(path,sizeof path,"VORAMNIA/VERSIONS/%s/BOOTX64.EFI",candidate_sha);
+ assert(node_bytes(path,candidate_payload,256));
+ snprintf(path,sizeof path,"VORAMNIA/VERSIONS/%s/manifest.bin",candidate_sha);
+ assert(node_bytes(path,candidate_manifest,48));
+ snprintf(path,sizeof path,"VORAMNIA/VERSIONS/%s/manifest.sig",candidate_sha);
+ assert(node_bytes(path,candidate_sig,64));
+}
 static void expect_url_refused(void){
  char out[WIFI_UPDATE_URL_MAX];uint8_t status=0xff;out[0]='x';
  assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==0);
@@ -589,6 +651,154 @@ static void test_update_url_screen(void){
  assert(strstr(console_text,"UPDATE URL INVALID - REFUSED")!=0);
  assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
 }
+static void test_update_screen_flow(void){
+ static const char url_text[]="http://192.0.2.55:8080/voramnia\r\n";
+ struct boot_info b;
+ /* Missing FW8265.BIN marker refuses manual F before credentials or fetch. */
+ setup_usb(1);remove_staged_candidate();
+ put_text_file("VORAMNIA/UPDATE.URL",url_text);
+ memset(&b,0,sizeof b);b.wlan_firmware=0;
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==1);
+ queue_key(0,'f');queue_key(0x17,0x1b);preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(preboot_calls==0);
+ assert(strstr(console_text,"8265 FIRMWARE MISSING OR HASH FAILED ON THIS USB. NOTHING FETCHED.")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+ assert_factory_intact();assert_no_staged_candidate();scan_no_temps();
+
+ /* A read-only UPDATE.URL is accepted, never modified, and still needs manual F. */
+ setup_usb(1);remove_staged_candidate();
+ put_text_file("VORAMNIA/UPDATE.URL",url_text);
+ mark_readonly("VORAMNIA/UPDATE.URL");
+ memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==1);
+ assert(b.update_url_status==WU_IDLE&&!strcmp(b.update_url,"http://192.0.2.55:8080/voramnia"));
+ queue_key(0,'f');queue_key(0x17,0x1b);queue_key(0x17,0x1b);preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(preboot_calls==0);
+ assert(strstr(console_text,"Wi-Fi update canceled. Nothing fetched.")!=0);
+ assert(node_bytes("VORAMNIA/UPDATE.URL",(const unsigned char*)url_text,sizeof url_text-1));
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+ assert_factory_intact();assert_no_staged_candidate();scan_no_temps();
+
+ /* Fetch timeout is reported with the exact J code and changes nothing. */
+ setup_usb(1);remove_staged_candidate();
+ put_text_file("VORAMNIA/UPDATE.URL",url_text);
+ memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==1);
+ mock_cred_accept=1;preboot_mode=2;
+ queue_key(0,'f');queue_key(0,'c');queue_key(0,'f');queue_key(0x17,0x1b);preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(preboot_calls==1);
+ assert(strstr(console_text,"VORA-INIT6 T=43")!=0);
+ assert(strstr(console_text,"J=0000080700")!=0);
+ assert(strstr(console_text,"UPDATE FETCH TIMED OUT")!=0);
+ assert(strstr(console_text,"Nothing changed the active boot file or factory copy.")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+ assert_factory_intact();assert_no_staged_candidate();scan_no_temps();
+
+ /* Two manual F fetches persist the same staged package, then A+Y applies it. */
+ setup_usb(1);remove_staged_candidate();
+ put_text_file("VORAMNIA/UPDATE.URL",url_text);
+ mark_readonly("VORAMNIA/UPDATE.URL");
+ memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==1);
+ mock_cred_accept=1;preboot_mode=1;
+ queue_key(0,'f');queue_key(0,'c');queue_key(0,'f');
+ queue_key(0,'f');queue_key(0,'c');queue_key(0,'f');
+ queue_key(0,'a');queue_key(0,'y');preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==1);
+ assert(preboot_calls==2);
+ assert(strstr(console_text,"SIGNED PACKAGE STAGED ON USB")!=0);
+ assert(strstr(console_text,"Signed package staged on this USB. Press A, then Y, to apply. Factory Trial 10 is unchanged.")!=0);
+ assert(strstr(console_text,"SIGNED UPDATE APPLIED. POWER OFF TO BOOT IT.")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",candidate_payload,256));
+ assert(node_bytes("VORAMNIA/UPDATE.URL",(const unsigned char*)url_text,sizeof url_text-1));
+ assert_factory_intact();assert_staged_candidate();scan_no_temps();
+
+ /* USB full during persistence is refused with SU_NO_SPACE detail and J code. */
+ setup_usb(1);remove_staged_candidate();
+ put_text_file("VORAMNIA/UPDATE.URL",url_text);
+ memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==1);
+ mock_cred_accept=1;preboot_mode=1;mock_free_space=100;
+ queue_key(0,'f');queue_key(0,'c');queue_key(0,'f');queue_key(0x17,0x1b);preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(preboot_calls==1);
+ assert(strstr(console_text,"J=00000D0B00")!=0);
+ assert(strstr(console_text,"NOT ENOUGH FREE SPACE - REFUSED")!=0);
+ assert(strstr(console_text,"Nothing changed the active boot file or factory copy.")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+ assert_factory_intact();assert_no_staged_candidate();scan_no_temps();
+
+ /* Write error during persistence is refused; a later manual fetch recovers. */
+ setup_usb(1);remove_staged_candidate();
+ put_text_file("VORAMNIA/UPDATE.URL",url_text);
+ memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==1);
+ mock_cred_accept=1;preboot_mode=1;fail_writes=1;
+ queue_key(0,'f');queue_key(0,'c');queue_key(0,'f');queue_key(0x17,0x1b);preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(preboot_calls==1);
+ assert(strstr(console_text,"J=00000D0100")!=0);
+ assert(strstr(console_text,"STORAGE READ OR WRITE FAILED")!=0);
+ assert(strstr(console_text,"Nothing changed the active boot file or factory copy.")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+ assert_factory_intact();assert_no_staged_candidate();scan_no_temps();
+ fail_writes=0;key_count=key_index=0;reset_console();
+ queue_key(0,'f');queue_key(0,'c');queue_key(0,'f');queue_key(0,'a');queue_key(0,'y');
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==1);
+ assert(strstr(console_text,"SIGNED UPDATE APPLIED. POWER OFF TO BOOT IT.")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",candidate_payload,256));
+ assert_factory_intact();assert_staged_candidate();scan_no_temps();
+
+ /* Corrupted or partial staged files are refused before activation. */
+ setup_usb(1);
+ char staged_path[180];
+ snprintf(staged_path,sizeof staged_path,"VORAMNIA/VERSIONS/%s/BOOTX64.EFI",candidate_sha);
+ int boot_node=node_path_index(staged_path);assert(boot_node>0);nodes[boot_node].data[10]^=1;
+ queue_key(0,'a');queue_key(0,'y');queue_key(0x17,0x1b);
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(strstr(console_text,"WRONG PACKAGE HASH - REFUSED")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+ assert_factory_intact();scan_no_temps();
+ setup_usb(1);queue_key(0,'a');queue_key(0,'y');queue_key(0x17,0x1b);
+ snprintf(staged_path,sizeof staged_path,"VORAMNIA/VERSIONS/%s/manifest.bin",candidate_sha);
+ int manifest_node=node_path_index(staged_path);assert(manifest_node>0);nodes[manifest_node].used=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(strstr(console_text,"NO VERIFIED STAGED PACKAGE - STAGE FIRST")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+ assert_factory_intact();scan_no_temps();
+
+ /* A failed backup cleanup after committed activation still reports success. */
+ setup_usb(1);
+ queue_key(0,'a');queue_key(0,'y');
+ fail_delete_at=0;delete_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==1);
+ assert(strstr(console_text,"SIGNED UPDATE APPLIED. POWER OFF TO BOOT IT.")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",candidate_payload,256));
+ assert_factory_intact();scan_no_temps();
+
+ /* A torn active boot file is restored by explicit R+Y, and a repeated A
+  * on the next screen is refused without changing the candidate. */
+ setup_usb(1);
+ int active_node=node_path_index("EFI/BOOT/BOOTX64.EFI");assert(active_node>0);nodes[active_node].len=64;
+ queue_key(0,'r');queue_key(0,'y');
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==1);
+ assert(strstr(console_text,"FACTORY TRIAL 10 RESTORED. POWER OFF TO BOOT IT.")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",factory_payload,256));
+ assert_factory_intact();scan_no_temps();
+ setup_usb(1);queue_key(0,'a');queue_key(0,'y');
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==1);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",candidate_payload,256));
+ reset_console();key_count=key_index=0;
+ queue_key(0,'a');queue_key(0x17,0x1b);
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(strstr(console_text,"No verified staged package. Press F first.")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",candidate_payload,256));
+ assert_factory_intact();scan_no_temps();
+}
+
 int main(void){
  /* Snapshot with both owner and factory keys must serve each key at its own
   * path, so the native RAM stager can verify the factory copy and active
@@ -673,6 +883,7 @@ int main(void){
 
  test_update_url();
  test_update_url_screen();
- puts("PASS: UEFI snapshot trust keys, UPDATE.URL override/fallback/refusals, manual-only screen, active file preserved on write/rename failure, and clean temp swap");
+ test_update_screen_flow();
+ puts("PASS: UEFI snapshot trust keys, UPDATE.URL override/fallback/refusals/read-only, manual-only fetch persistence, repeated fetch/apply, missing firmware, timeout/full/write-error refusals, corrupted/partial staged files, cleanup-failure commit, tear recovery, and clean temp swap");
  return 0;
 }

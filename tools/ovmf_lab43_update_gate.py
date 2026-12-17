@@ -403,7 +403,8 @@ class Gate:
             "other_key_sha256": self.other_fp,
         }
 
-    def build_usb(self, name, active, incoming=None, staged=None, firmware=True, update_url=None):
+    def build_usb(self, name, active, incoming=None, staged=None, firmware=True, update_url=None,
+                  firmware_data=None):
         root = self.work / (name + "-root")
         if root.exists():
             shutil.rmtree(root)
@@ -426,7 +427,9 @@ class Gate:
             folder.mkdir()
             for filename, data in incoming.items():
                 (folder / filename).write_bytes(data)
-        if firmware:
+        if firmware_data is not None:
+            (root / "VORAMNIA" / "FW8265.BIN").write_bytes(firmware_data)
+        elif firmware:
             shutil.copyfile(self.args.firmware, root / "VORAMNIA" / "FW8265.BIN")
         if update_url is not None:
             if isinstance(update_url, str):
@@ -821,6 +824,39 @@ class Gate:
         finally:
             vm.close()
 
+    def scenario_lab43_wrong_firmware_size(self):
+        name = "lab43_wrong_firmware_size"
+        disk = self.build_usb(name, self.lab43_bundle, firmware_data=b"\0" * 1024)
+        before = self.mtools.snapshot(disk)
+        vm = VM(self.args, disk, name).start()
+        try:
+            vm.wait("Voramnia WIFI LAB 43 - manual signed update")
+            vm.key("w")
+            vm.wait("8265 firmware missing or hash failed on this USB.")
+            vm.wait("Signed update state snapshotted for native fetch.")
+            vm.wait("ACTIVE 11  FACTORY 10  CANDIDATE 0")
+            vm.wait("NO INCOMING PACKAGE")
+            vm.wait("F: FETCH SIGNED UPDATE OVER WI-FI (STAGE ON THIS USB)")
+            vm.key("f")
+            vm.wait("8265 FIRMWARE MISSING OR HASH FAILED ON THIS USB. NOTHING FETCHED.")
+            shot = vm.screenshot(name)
+            vm.key("a")
+            vm.wait("No verified staged package. Press F first.")
+            vm.stop()
+            after = self.mtools.snapshot(disk)
+            if after != before:
+                raise RuntimeError("USB changed on wrong firmware size refusal")
+            vm.check_no_fatal()
+            self.record(name, {
+                "summary": ["truncated FW8265.BIN refused before credentials",
+                            "F refused; A refused; USB snapshot unchanged"],
+                "screenshots": [self.screenshot_png(shot)],
+                "disk_before": before, "disk_after": after,
+                "changed": changed(before, after),
+            })
+        finally:
+            vm.close()
+
     def scenario_lab42_no_card(self, name="lab42_no_card", update_url=None):
         disk = self.build_usb(name, self.lab42_bundle, update_url=update_url)
         before = self.mtools.snapshot(disk)
@@ -901,6 +937,12 @@ class Gate:
                  "manifest.bin": self.candidate_bundle["manifest"],
                  "manifest.sig": self.other_candidate_sig},
                 "BAD SIGNATURE - REFUSED"),
+            "lab43_refusal_zero_signature": lambda: self.scenario_lab43_refusal(
+                "zero_signature",
+                {"BOOTX64.EFI": self.candidate_bundle["payload"],
+                 "manifest.bin": self.candidate_bundle["manifest"],
+                 "manifest.sig": bytes(64)},
+                "BAD SIGNATURE - REFUSED"),
             "lab43_refusal_bad_hash": lambda: self.scenario_lab43_refusal(
                 "bad_hash",
                 {"BOOTX64.EFI": self.candidate_bundle["payload"][:-1] + bytes([self.candidate_bundle["payload"][-1] ^ 1]),
@@ -919,6 +961,7 @@ class Gate:
             "lab43_w_apply_restore": self.scenario_lab43_w_apply_restore,
             "lab43_u_stage_apply_restore": self.scenario_lab43_u_stage_apply_restore,
             "lab43_missing_firmware": self.scenario_lab43_missing_firmware,
+            "lab43_wrong_firmware_size": self.scenario_lab43_wrong_firmware_size,
             "lab42_no_card": self.scenario_lab42_no_card,
         }
         for name in selected:
@@ -959,6 +1002,7 @@ def main():
         "lab43_refusal_missing",
         "lab43_refusal_unsigned",
         "lab43_refusal_bad_signature",
+        "lab43_refusal_zero_signature",
         "lab43_refusal_bad_hash",
         "lab43_url_https_refused",
         "lab43_url_malformed_refused",
@@ -966,6 +1010,7 @@ def main():
         "lab43_w_apply_restore",
         "lab43_u_stage_apply_restore",
         "lab43_missing_firmware",
+        "lab43_wrong_firmware_size",
         "lab42_no_card",
     ]
     Gate(args).run(selected)
