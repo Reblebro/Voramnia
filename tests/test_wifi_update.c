@@ -27,7 +27,15 @@ int main(void){
  parse_ok("http://example.com","example.com",80,"/",0,0);
  parse_ok("http://example.com/a/b/","example.com",80,"/a/b/",0,0);
  parse_ok("http://example.com:65535/x","example.com",65535,"/x/",0,0);
+ parse_ok("http://example.com:1/x","example.com",1,"/x/",0,0);
+ parse_ok("http://example.com/a/b","example.com",80,"/a/b/",0,0);
  parse_bad("https://example.com/",WU_HTTPS_UNSUPPORTED);
+ parse_bad("HTTPS://example.com/",WU_BAD_URL);
+ parse_bad("HTTP://example.com/",WU_BAD_URL);
+ parse_bad("http://example.com:65536/",WU_BAD_URL);
+ parse_bad("http://example.com/?x",WU_BAD_URL);
+ parse_bad("http://example.com?x",WU_BAD_URL);
+ parse_bad("http://example.com/#frag",WU_BAD_URL);
  parse_bad("ftp://example.com/",WU_BAD_URL);
  parse_bad("http://user@example.com/",WU_BAD_URL);
  parse_bad("http://example.com/?x=1",WU_BAD_URL);

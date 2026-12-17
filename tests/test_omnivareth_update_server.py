@@ -6,7 +6,9 @@ package through the compiled C network-update state machine (build/wifi_update_h
 and verifies the staged VORAUSB1 bundle with the repo's own thinkpad_usb.py.
 Uses only throwaway test keys and temporary directories.
 """
+import concurrent.futures
 import hashlib
+import os
 import pathlib
 import re
 import select
@@ -17,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import urllib.error
 import urllib.request
 
@@ -123,6 +126,38 @@ def run_signed(root, *args):
             "sha": match.group(5)}
 
 
+def raw_request(port, request):
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        sock.sendall(request.encode("ascii"))
+        chunks = []
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    data = b"".join(chunks)
+    head, _, body = data.partition(b"\r\n\r\n")
+    line = head.split(b"\r\n", 1)[0].split()
+    assert len(line) >= 2 and line[1].isdigit(), data[:200]
+    return int(line[1]), head, body
+
+
+def expect_serve_fails(site_path, needle, host="127.0.0.1", port=0):
+    proc = subprocess.Popen([
+        sys.executable, str(TOOL), "serve",
+        "--site", str(site_path), "--host", host, "--port", str(port),
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        out, err = proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+        raise AssertionError(f"serve unexpectedly started; out={out!r} err={err!r}")
+    assert proc.returncode != 0, (proc.returncode, out, err)
+    assert "UPDATE.URL=" not in out, out
+    assert needle.lower() in (out + err).lower(), (needle, out, err)
+
+
 with tempfile.TemporaryDirectory(prefix="omnivareth-update-server-") as tmp:
     temp = pathlib.Path(tmp)
     keys = temp / "keys"
@@ -181,6 +216,10 @@ with tempfile.TemporaryDirectory(prefix="omnivareth-update-server-") as tmp:
     assert loaded_update[2] == update_payload
     assert loaded_update[3] == (site_dir / "manifest.bin").read_bytes()
     assert loaded_update[4] == (site_dir / "manifest.sig").read_bytes()
+    for path in kit.rglob("*"):
+        if path.is_file():
+            assert path.suffix != ".pem", path
+            assert b"PRIVATE KEY" not in path.read_bytes(), path
 
     # Build a USB root from the generated layout and set UPDATE.URL.
     usb_root = temp / "usb"
@@ -237,6 +276,43 @@ with tempfile.TemporaryDirectory(prefix="omnivareth-update-server-") as tmp:
         assert rolled["status"] == "SU_ROLLED_BACK", rolled
         assert (usb_root / "EFI" / "BOOT" / "BOOTX64.EFI").read_bytes() == factory_payload
         assert usb.manage(usb_root, "status") == 10
+
+        # Concurrent requests must all receive the exact immutable package files.
+        def fetch_one(name):
+            with urllib.request.urlopen(served_url + name, timeout=10) as response:
+                return response.status, response.read()
+        jobs = ["manifest.bin", "manifest.sig", "BOOTX64.EFI"] * 8
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            fetched = list(pool.map(fetch_one, jobs))
+        for name, (status, body) in zip(jobs, fetched):
+            assert status == 200, (name, status)
+            assert body == (site_dir / name).read_bytes(), name
+
+        # Path traversal, extra paths, URL escaping, query/fragment and
+        # absolute-form targets must never serve package or outside bytes.
+        bad_targets = [
+            "/voramnia/../manifest.bin",
+            "/voramnia/./manifest.bin",
+            "/../site/voramnia/manifest.bin",
+            "/%2e%2e/voramnia/manifest.bin",
+            "/voramnia/manifest.bin?x=1",
+            "/voramnia/manifest.bin#frag",
+            "/voramnia//manifest.bin",
+            "/VORAMNIA/manifest.bin",
+            "/voramnia/BOOTX64.EFI%20",
+            "/voramnia/BOOTX64.EFI%00",
+            "/voramnia/extra.txt",
+            f"http://127.0.0.1:{port}/voramnia/manifest.bin",
+        ]
+        for target in bad_targets:
+            status, _, body = raw_request(
+                port, f"GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            assert status == 404, (target, status, body[:80])
+            assert body == b"", (target, body[:80])
+        status, _, body = raw_request(
+            port, "POST /voramnia/BOOTX64.EFI HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        assert status == 501, status
+        assert update_payload not in body
     finally:
         serve_proc.terminate()
         try:
@@ -245,4 +321,164 @@ with tempfile.TemporaryDirectory(prefix="omnivareth-update-server-") as tmp:
             serve_proc.kill()
             serve_proc.wait(timeout=5)
 
-print("PASS: Omnivareth throwaway-key generator and HTTP server stage, apply, and restore a package through the real compiled client path")
+    # Adversarial serve inputs: symlink files/directories, missing, oversized,
+    # tampered and malformed packages must be rejected before the server starts.
+    site_src = kit / "site"
+
+    def clone_site(label):
+        dest = temp / ("bad-site-" + label)
+        shutil.copytree(site_src, dest)
+        return dest
+
+    outside = temp / "outside-secret.bin"
+    outside.write_bytes(b"SECRET-OUTSIDE\n")
+    bad = clone_site("symlink-file")
+    target = bad / "voramnia" / "BOOTX64.EFI"
+    target.unlink()
+    target.symlink_to(outside)
+    expect_serve_fails(bad, "regular")
+
+    bad = temp / "bad-site-symlink-dir"
+    bad.mkdir()
+    (bad / "voramnia").symlink_to(site_dir, target_is_directory=True)
+    expect_serve_fails(bad, "regular")
+
+    bad = temp / "bad-site-link"
+    bad.symlink_to(site_src, target_is_directory=True)
+    expect_serve_fails(bad, "non-symlink")
+
+    bad = clone_site("missing")
+    (bad / "voramnia" / "manifest.sig").unlink()
+    expect_serve_fails(bad, "regular directory")
+
+    bad = clone_site("oversize")
+    (bad / "voramnia" / "BOOTX64.EFI").write_bytes(b"MZ" + b"\0" * (2 * 1024 * 1024))
+    expect_serve_fails(bad, "larger")
+
+    bad = clone_site("manifest-len")
+    (bad / "voramnia" / "manifest.bin").write_bytes(b"x" * 47)
+    expect_serve_fails(bad, "exactly 48")
+
+    good_manifest = (site_dir / "manifest.bin").read_bytes()
+    bad = clone_site("magic")
+    (bad / "voramnia" / "manifest.bin").write_bytes(b"BADMAGIC" + good_manifest[8:])
+    expect_serve_fails(bad, "magic")
+
+    bad = clone_site("version")
+    mutable = bytearray(good_manifest)
+    struct.pack_into("<I", mutable, 8, 0)
+    (bad / "voramnia" / "manifest.bin").write_bytes(mutable)
+    expect_serve_fails(bad, "version")
+
+    bad = clone_site("size")
+    mutable = bytearray(good_manifest)
+    struct.pack_into("<I", mutable, 12, 1)
+    (bad / "voramnia" / "manifest.bin").write_bytes(mutable)
+    expect_serve_fails(bad, "size")
+
+    bad = clone_site("hash")
+    good_payload = (site_dir / "BOOTX64.EFI").read_bytes()
+    tampered = bytearray(good_payload)
+    tampered[-1] ^= 1
+    (bad / "voramnia" / "BOOTX64.EFI").write_bytes(tampered)
+    expect_serve_fails(bad, "SHA-256")
+
+    bad = clone_site("pe")
+    not_pe = b"not-an-efi" + b"\0" * 200
+    (bad / "voramnia" / "BOOTX64.EFI").write_bytes(not_pe)
+    (bad / "voramnia" / "manifest.bin").write_bytes(
+        struct.pack("<8sII32s", b"VORAUSB1", UPDATE_VERSION, len(not_pe), hashlib.sha256(not_pe).digest()))
+    expect_serve_fails(bad, "x86-64")
+
+    bad = clone_site("sig")
+    (bad / "voramnia" / "manifest.sig").write_bytes(b"\0" * 64)
+    expect_serve_fails(bad, "all zero")
+
+    expect_serve_fails(site_src, "host", host="bad..host")
+    expect_serve_fails(site_src, "port", port=65536)
+
+    # Bad hosts, ports and existing owner paths must fail without creating or
+    # modifying anything.
+    def generate_cmd(out_path, host="127.0.0.1", port_value=port):
+        return [sys.executable, str(TOOL), "generate",
+                "--base-layout", str(base), "--payload", str(active_file),
+                "--version", str(UPDATE_VERSION), "--host", host,
+                "--port", str(port_value), "--out", str(out_path)]
+
+    invalid_hosts = ["bad..host", "-evil", "evil-", "999.999.999.999",
+                     "0.0.0.0", "a" * 300, "host name", "http://x",
+                     "a" * 63 + "." + "b" * 63 + "." + "c" * 63 + "." + "d" * 57]
+    for index, host in enumerate(invalid_hosts):
+        out = temp / f"gen-bad-host-{index}"
+        result = subprocess.run(generate_cmd(out, host=host), capture_output=True, text=True, timeout=60)
+        assert result.returncode != 0, (host, result.stdout, result.stderr)
+        assert "error:" in result.stderr.lower(), (host, result.stderr)
+        assert "UPDATE.URL=" not in result.stdout, (host, result.stdout)
+        assert not out.exists() and not out.is_symlink(), host
+
+    for index, port_value in enumerate((0, 65536, -1)):
+        out = temp / f"gen-bad-port-{index}"
+        result = subprocess.run(generate_cmd(out, port_value=port_value), capture_output=True, text=True, timeout=60)
+        assert result.returncode != 0, (port_value, result.stdout, result.stderr)
+        assert "UPDATE.URL=" not in result.stdout, (port_value, result.stdout)
+        assert not out.exists() and not out.is_symlink(), port_value
+
+    def tree_snapshot(root):
+        return sorted((str(path.relative_to(root)), path.read_bytes())
+                      for path in root.rglob("*") if path.is_file())
+
+    owner_dir = temp / "owner-out"
+    owner_dir.mkdir()
+    (owner_dir / "OWNER.txt").write_text("owner data must survive\n")
+    owner_before = tree_snapshot(owner_dir)
+    result = subprocess.run(generate_cmd(owner_dir), capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0 and "already exists" in result.stderr, (result.stdout, result.stderr)
+    assert tree_snapshot(owner_dir) == owner_before
+
+    owner_file = temp / "owner-file"
+    owner_file.write_text("owner file must survive\n")
+    result = subprocess.run(generate_cmd(owner_file), capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0 and "already exists" in result.stderr, (result.stdout, result.stderr)
+    assert owner_file.read_text() == "owner file must survive\n"
+
+    owner_target = temp / "owner-target"
+    owner_target.mkdir()
+    (owner_target / "KEEP.txt").write_text("keep\n")
+    target_before = tree_snapshot(owner_target)
+    owner_link = temp / "owner-link"
+    owner_link.symlink_to(owner_target, target_is_directory=True)
+    result = subprocess.run(generate_cmd(owner_link), capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0 and "already exists" in result.stderr, (result.stdout, result.stderr)
+    assert owner_link.is_symlink() and tree_snapshot(owner_target) == target_before
+
+    broken_target = temp / "owner-broken-target"
+    broken_link = temp / "owner-broken-link"
+    broken_link.symlink_to(broken_target)
+    result = subprocess.run(generate_cmd(broken_link), capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0 and "already exists" in result.stderr, (result.stdout, result.stderr)
+    assert broken_link.is_symlink() and not broken_target.exists()
+
+    # A failure after private test keys are generated must remove the keys and
+    # the partial output kit without touching any existing owner files.
+    failed_kit = temp / "failed-kit"
+    pems_before = set(path.relative_to(temp) for path in temp.rglob("*.pem"))
+    leftover_before = set(pathlib.Path(tempfile.gettempdir()).glob("omnivareth-test-keys-*"))
+    original_sign_bundle = server.sign_bundle
+    def inject_failure(*args, **kwargs):
+        raise RuntimeError("injected signing failure")
+    server.sign_bundle = inject_failure
+    try:
+        try:
+            server.cmd_generate(types.SimpleNamespace(
+                base_layout=base, payload=active_file, version=UPDATE_VERSION,
+                host="127.0.0.1", port=port, out=failed_kit, no_marker=False))
+            raise AssertionError("expected injected failure")
+        except RuntimeError as exc:
+            assert "injected signing failure" in str(exc)
+    finally:
+        server.sign_bundle = original_sign_bundle
+    assert not failed_kit.exists() and not failed_kit.is_symlink()
+    assert set(path.relative_to(temp) for path in temp.rglob("*.pem")) == pems_before
+    assert set(pathlib.Path(tempfile.gettempdir()).glob("omnivareth-test-keys-*")) == leftover_before
+
+print("PASS: Omnivareth throwaway-key generator and HTTP server stage, apply, restore, and reject symlinks, traversal, bad hosts, owner overwrite and leftover keys")

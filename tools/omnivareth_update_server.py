@@ -14,10 +14,14 @@ Typical use on a second computer on the same LAN:
   serve --site /tmp/vora-fetch-kit/site --host 192.168.1.50 --port 8080
 """
 import argparse
+import hashlib
 import http.server
+import ipaddress
 import pathlib
 import re
 import shutil
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,7 +35,9 @@ TEST_MARKER = b"\nOMNIVARETH LAB 43 LOCAL TEST UPDATE\n"
 FACTORY_MAGIC = b"VORAMNIA-USB-1\n"
 SITE_PREFIX = "/voramnia/"
 SERVED_NAMES = ("manifest.bin", "manifest.sig", "BOOTX64.EFI")
-HOST_RE = re.compile(r"[A-Za-z0-9.-]+")
+MANIFEST_HEADER = struct.Struct("<8sII32s")
+PAYLOAD_LIMIT = 2 * 1024 * 1024
+HOST_LABEL_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 
 def fail(message):
@@ -47,12 +53,30 @@ def load_signing():
 
 
 def check_host(host):
-    if not host or not HOST_RE.fullmatch(host):
+    if not host:
         fail("--host must be the chosen IPv4 address or hostname of this device")
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ValueError:
+        address = None
+        if all(ch.isdigit() or ch == "." for ch in host) or not host or len(host) > 253:
+            fail("--host must be a valid IPv4 address or hostname")
+        if host.endswith(".") or any(not HOST_LABEL_RE.fullmatch(label)
+                                     for label in host.split(".")):
+            fail("--host must be a valid IPv4 address or hostname")
+    if address is not None and (address.is_unspecified or address.is_multicast):
+        fail("--host must be a reachable LAN IPv4 address or hostname")
+    if len(f"http://{host}:65535/voramnia/") >= 256:
+        fail("--host is too long for the 255-character UPDATE.URL limit")
 
 
 def make_url(host, port):
-    return f"http://{host}:{port}/voramnia/"
+    if not isinstance(port, int) or not 0 <= port <= 65535:
+        fail("--port must be 0..65535")
+    url = f"http://{host}:{port}/voramnia/"
+    if len(url) >= 256:
+        fail("UPDATE.URL would exceed the 255-character firmware limit")
+    return url
 
 
 def make_key(usb, folder, name):
@@ -65,9 +89,7 @@ def make_key(usb, folder, name):
 
 
 def sign_bundle(usb, folder, payload, version, private, public_der):
-    if folder.exists():
-        shutil.rmtree(folder)
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=False)
     (folder / "BOOTX64.EFI").write_bytes(payload)
     manifest = usb.make_manifest(payload, version)
     (folder / "manifest.bin").write_bytes(manifest)
@@ -148,6 +170,7 @@ def cmd_generate(args):
     check_host(args.host)
     if not 1 <= args.port <= 65535:
         fail("generate --port must be 1..65535")
+    url = make_url(args.host, args.port)
     (factory_version, factory_sha, factory_payload,
      active_version, active_sha, active_payload) = read_layout(usb, args.base_layout)
     payload = read_payload(usb, args.payload, active_sha)
@@ -162,37 +185,43 @@ def cmd_generate(args):
         fail(f"invalid generated update payload: {exc}")
 
     out = args.out
-    if out.exists():
+    if out.exists() or out.is_symlink():
         fail(f"--out already exists: {out}")
-    out.mkdir(parents=True)
-    site_root = out / "site"
-    site = site_root / "voramnia"
-    site.mkdir(parents=True)
-    layout_root = out / "layout" / "VORAMNIA"
-    layout_root.mkdir(parents=True)
-    (layout_root / "VERSIONS").mkdir()
+    created = False
+    try:
+        out.mkdir(parents=True)
+        created = True
+        site_root = out / "site"
+        site = site_root / "voramnia"
+        site_root.mkdir(parents=True)
+        layout_root = out / "layout" / "VORAMNIA"
+        layout_root.mkdir(parents=True)
+        (layout_root / "VERSIONS").mkdir()
 
-    with tempfile.TemporaryDirectory(prefix="omnivareth-test-keys-") as temp_dir:
-        temp = pathlib.Path(temp_dir)
-        factory_private, factory_der = make_key(usb, temp, "factory")
-        owner_private, owner_der = make_key(usb, temp, "owner")
-        update = sign_bundle(usb, site, update_payload, args.version,
-                             owner_private, owner_der)
-        (layout_root / "KEY.DER").write_bytes(factory_der)
-        (layout_root / "OWNER.DER").write_bytes(owner_der)
-        marker = (FACTORY_MAGIC + factory_sha.encode("ascii") + b"\n")
-        if len(marker) != 80:
-            fail("internal factory marker length error")
-        (layout_root / "FACTORY.TXT").write_bytes(marker)
-        sign_bundle(usb, layout_root / "VERSIONS" / factory_sha,
-                    factory_payload, factory_version, factory_private, factory_der)
-        sign_bundle(usb, layout_root / "VERSIONS" / active_sha,
-                    active_payload, active_version, owner_private, owner_der)
-        factory_fp = usb.digest(factory_der)
-        owner_fp = usb.digest(owner_der)
-    # Verification above also checks the generated layout with the new test keys.
-    url = make_url(args.host, args.port)
-    (out / "UPDATE.URL").write_text(url + "\n", encoding="ascii")
+        with tempfile.TemporaryDirectory(prefix="omnivareth-test-keys-") as temp_dir:
+            temp = pathlib.Path(temp_dir)
+            factory_private, factory_der = make_key(usb, temp, "factory")
+            owner_private, owner_der = make_key(usb, temp, "owner")
+            update = sign_bundle(usb, site, update_payload, args.version,
+                                 owner_private, owner_der)
+            (layout_root / "KEY.DER").write_bytes(factory_der)
+            (layout_root / "OWNER.DER").write_bytes(owner_der)
+            marker = (FACTORY_MAGIC + factory_sha.encode("ascii") + b"\n")
+            if len(marker) != 80:
+                fail("internal factory marker length error")
+            (layout_root / "FACTORY.TXT").write_bytes(marker)
+            sign_bundle(usb, layout_root / "VERSIONS" / factory_sha,
+                        factory_payload, factory_version, factory_private, factory_der)
+            sign_bundle(usb, layout_root / "VERSIONS" / active_sha,
+                        active_payload, active_version, owner_private, owner_der)
+            factory_fp = usb.digest(factory_der)
+            owner_fp = usb.digest(owner_der)
+        # Verification above also checks the generated layout with the new test keys.
+        (out / "UPDATE.URL").write_text(url + "\n", encoding="ascii")
+    except BaseException:
+        if created:
+            shutil.rmtree(out, ignore_errors=True)
+        raise
     print(f"UPDATE.URL={url}")
     print(f"Put this exact URL in VORAMNIA/UPDATE.URL: {url}")
     print(f"Layout: {layout_root}")
@@ -204,12 +233,97 @@ def cmd_generate(args):
     print("Throwaway private keys were deleted. Do not use these keys for a real update.")
 
 
+def valid_efi(data):
+    if len(data) < 128 or data[:2] != b"MZ":
+        return False
+    pe = struct.unpack_from("<I", data, 60)[0]
+    if pe < 64 or pe + 96 > len(data) or data[pe:pe + 4] != b"PE\0\0":
+        return False
+    if (struct.unpack_from("<H", data, pe + 4)[0] != 0x8664 or
+            struct.unpack_from("<H", data, pe + 20)[0] < 70 or
+            struct.unpack_from("<H", data, pe + 24)[0] != 0x20B or
+            struct.unpack_from("<H", data, pe + 24 + 68)[0] != 10):
+        return False
+    return True
+
+
+def regular_site_file(path, exact=None, maximum=None):
+    try:
+        st = path.lstat()
+    except OSError as exc:
+        fail(f"site file {path.name} is missing or unreadable: {exc}")
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        fail(f"site file {path.name} must be a regular non-symlink file")
+    if exact is not None and st.st_size != exact:
+        fail(f"site file {path.name} must be exactly {exact} bytes")
+    if maximum is not None and st.st_size > maximum:
+        fail(f"site file {path.name} is larger than {maximum} bytes")
+    return st
+
+
+def read_site_file(path, exact=None, maximum=None):
+    st = regular_site_file(path, exact, maximum)
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        fail(f"cannot read site file {path.name}: {exc}")
+    if len(data) != st.st_size:
+        fail(f"site file {path.name} changed while reading")
+    return data
+
+
 def find_site(site_arg):
+    try:
+        st = site_arg.lstat()
+    except OSError as exc:
+        fail(f"--site is missing or unreadable: {exc}")
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        fail("--site must be a regular non-symlink directory")
     candidates = (site_arg / "voramnia", site_arg)
     for base in candidates:
-        if all((base / name).is_file() for name in SERVED_NAMES):
+        try:
+            bst = base.lstat()
+        except OSError:
+            continue
+        if stat.S_ISLNK(bst.st_mode) or not stat.S_ISDIR(bst.st_mode):
+            continue
+        ok = True
+        for name in SERVED_NAMES:
+            try:
+                fst = (base / name).lstat()
+            except OSError:
+                ok = False
+                break
+            if stat.S_ISLNK(fst.st_mode) or not stat.S_ISREG(fst.st_mode):
+                ok = False
+                break
+        if ok:
             return base
-    fail(f"--site must contain voramnia/{', '.join(SERVED_NAMES)}")
+    fail(f"--site must be a regular directory containing voramnia/{', '.join(SERVED_NAMES)}")
+
+
+def load_site(base):
+    manifest = read_site_file(base / "manifest.bin", exact=MANIFEST_HEADER.size)
+    sig = read_site_file(base / "manifest.sig", exact=64)
+    payload = read_site_file(base / "BOOTX64.EFI", maximum=PAYLOAD_LIMIT)
+    if not any(sig):
+        fail("manifest.sig must not be all zero")
+    magic, version, size, sha = MANIFEST_HEADER.unpack(manifest)
+    if magic != b"VORAUSB1":
+        fail("manifest.bin has an invalid magic value")
+    if not version:
+        fail("manifest.bin has an invalid version")
+    if not 0 < size <= PAYLOAD_LIMIT:
+        fail("manifest.bin has an invalid payload size")
+    if len(payload) != size:
+        fail("BOOTX64.EFI size does not match manifest.bin")
+    if hashlib.sha256(payload).digest() != sha:
+        fail("BOOTX64.EFI SHA-256 does not match manifest.bin")
+    if not valid_efi(payload):
+        fail("BOOTX64.EFI must be an x86-64 UEFI application")
+    return {SITE_PREFIX + "manifest.bin": manifest,
+            SITE_PREFIX + "manifest.sig": sig,
+            SITE_PREFIX + "BOOTX64.EFI": payload}
 
 
 def cmd_serve(args):
@@ -217,14 +331,7 @@ def cmd_serve(args):
     if not 0 <= args.port <= 65535:
         fail("serve --port must be 0..65535")
     base = find_site(args.site)
-    files = {SITE_PREFIX + name: (base / name).read_bytes() for name in SERVED_NAMES}
-    if len(files[SITE_PREFIX + "manifest.bin"]) != 48:
-        fail("manifest.bin must be 48 bytes")
-    if len(files[SITE_PREFIX + "manifest.sig"]) != 64:
-        fail("manifest.sig must be 64 bytes")
-    if not files[SITE_PREFIX + "BOOTX64.EFI"]:
-        fail("BOOTX64.EFI must not be empty")
-
+    files = load_site(base)
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 

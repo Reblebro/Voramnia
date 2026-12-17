@@ -131,6 +131,16 @@ int main(int argc,char**argv){
  assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B000A0600")==0);
  assert(strcmp(native_init_update_detail(&r),"UPDATE REDIRECT REFUSED")==0);
  draw_native_init(&b,&r);
+ r.update_status=WU_HTTPS_UNSUPPORTED;r.update_stage=WU_STAGE_URL;
+ native_init_text(&r,qr);
+ assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B00050100")==0);
+ assert(strcmp(native_init_update_detail(&r),"HTTPS NOT AVAILABLE - REFUSED")==0);
+ draw_native_init(&b,&r);
+ r.update_status=WU_BAD_URL;r.update_stage=WU_STAGE_URL;
+ native_init_text(&r,qr);
+ assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B00040100")==0);
+ assert(strcmp(native_init_update_detail(&r),"UPDATE URL INVALID - REFUSED")==0);
+ draw_native_init(&b,&r);
  r.result=IWL_BOOT_QUARANTINED;r.emergency=0;r.update_status=WU_STAGED;r.update_stage=SU_STAGED;
  assert(native_init_quarantined(&r));
  assert(strcmp(native_init_update_detail(&r),"DMA QUARANTINE - POWER OFF")==0);

@@ -452,10 +452,9 @@ class Gate:
         png = convert_png(path)
         return str(png) if png else None
 
-    def scenario_lab43_w_no_card(self):
-        name = "lab43_w_no_card"
-        disk = self.build_usb(name, self.lab43_bundle,
-                              update_url="http://192.0.2.50:8080/voramnia/\n")
+    def scenario_lab43_w_no_card(self, name="lab43_w_no_card",
+                                 update_url="http://192.0.2.50:8080/voramnia/\n"):
+        disk = self.build_usb(name, self.lab43_bundle, update_url=update_url)
         before = self.mtools.snapshot(disk)
         vm = VM(self.args, disk, name).start()
         try:
@@ -508,8 +507,11 @@ class Gate:
             if after != before:
                 raise RuntimeError(f"USB changed on no-card fetch: {changed(before, after)}")
             vm.check_no_fatal()
+            probe = ("compiled fallback (no UPDATE.URL)" if update_url is None
+                     else "UPDATE.URL override")
             summary = [f"report={report}",
                        f"qr={qr}" if qr is not None else f"qr_error={qr_error}",
+                       f"probe={probe}",
                        "credential prompt screenshots captured; serial has no credential text",
                        "USB snapshot unchanged"]
             self.record(name, {
@@ -819,9 +821,8 @@ class Gate:
         finally:
             vm.close()
 
-    def scenario_lab42_no_card(self):
-        name = "lab42_no_card"
-        disk = self.build_usb(name, self.lab42_bundle)
+    def scenario_lab42_no_card(self, name="lab42_no_card", update_url=None):
+        disk = self.build_usb(name, self.lab42_bundle, update_url=update_url)
         before = self.mtools.snapshot(disk)
         vm = VM(self.args, disk, name).start()
         try:
@@ -885,6 +886,8 @@ class Gate:
     def run(self, selected):
         scenarios = {
             "lab43_w_no_card": self.scenario_lab43_w_no_card,
+            "lab43_url_fallback_no_card": lambda: self.scenario_lab43_w_no_card(
+                "lab43_url_fallback_no_card", None),
             "lab43_refusal_missing": lambda: self.scenario_lab43_refusal(
                 "missing", None, "NO INCOMING PACKAGE"),
             "lab43_refusal_unsigned": lambda: self.scenario_lab43_refusal(
@@ -952,6 +955,7 @@ def main():
         sys.path.insert(0, str(args.pydeps.resolve()))
     selected = [s for s in args.scenarios.split(",") if s] or [
         "lab43_w_no_card",
+        "lab43_url_fallback_no_card",
         "lab43_refusal_missing",
         "lab43_refusal_unsigned",
         "lab43_refusal_bad_signature",

@@ -105,13 +105,15 @@ static int read_file(void*context,const char*path,unsigned char*buf,size_t cap,s
  struct efi_store*st=context;uint16_t name[128];struct efi_file*file=0;
  if(!st||!st->root||!path||!buf||!got||!ascii_path(path,name))return -1;
  status r=st->root->open(st->root,&file,name,MODE_READ,0);
- if(EFI_ERROR(r)||!file)return 0;
+ if(EFI_ERROR(r))return r==EFI_NOT_FOUND?0:-1;
+ if(!file)return -1;
  unsigned char info_buffer[1024];size_t info_size=sizeof info_buffer;
  r=file->get_info(file,&file_info_id,&info_size,info_buffer);
  if(EFI_ERROR(r)||info_size<sizeof(struct efi_file_info_header)){
   if(file->close)file->close(file);return -1;
  }
  struct efi_file_info_header*info=(struct efi_file_info_header*)info_buffer;
+ if(info->attributes&ATTR_DIRECTORY){if(file->close)file->close(file);return -1;}
  if(info->file_size>cap){if(file->close)file->close(file);return -2;}
  size_t size=(size_t)info->file_size,read_size=size;
  if(read_size&&(EFI_ERROR(file->read(file,&read_size,buf))||read_size!=size)){
@@ -283,21 +285,20 @@ int efi_update_url_load(handle image,struct system_table*s,char*out,size_t cap,u
  size_t file_len=0;
  int have_file=0;
  struct efi_store store;
- if(store_open(&store,image,s)){
-  size_t got=0;
-  const int r=read_file(&store,"VORAMNIA/UPDATE.URL",raw,sizeof raw,&got);
-  store_close(&store);
-  if(r==1){
-   for(size_t i=0;i<got;i++)if(!raw[i])return 0;
-   size_t len=got;
-   if(len&&raw[len-1]=='\n'){
-    len--;
-    if(len&&raw[len-1]=='\r')len--;
-   }
-   if(!len||len>=WIFI_UPDATE_URL_MAX)return 0;
-   file_len=len;have_file=1;
-  }else if(r!=0)return 0;
- }
+ if(!store_open(&store,image,s))return 0;
+ size_t got=0;
+ const int r=read_file(&store,"VORAMNIA/UPDATE.URL",raw,sizeof raw,&got);
+ store_close(&store);
+ if(r==1){
+  for(size_t i=0;i<got;i++)if(!raw[i])return 0;
+  size_t len=got;
+  if(len&&raw[len-1]=='\n'){
+   len--;
+   if(len&&raw[len-1]=='\r')len--;
+  }
+  if(!len||len>=WIFI_UPDATE_URL_MAX)return 0;
+  file_len=len;have_file=1;
+ }else if(r!=0)return 0;
  char candidate[WIFI_UPDATE_URL_MAX];
  size_t len=0;
  if(have_file){

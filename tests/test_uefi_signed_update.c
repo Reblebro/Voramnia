@@ -49,6 +49,7 @@ static const struct guid fs_info_id={0x09576e93,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,
 #define ATTR_DIRECTORY 0x10u
 #define ATTR_ARCHIVE 0x20u
 #define EFI_NOT_FOUND 0x800000000000000eULL
+#define EFI_UNSUPPORTED 0x8000000000000003ULL
 #define ERR_STATUS (1ULL<<63)
 
 enum { MAX_NODES=96, MAX_PATH=128, MAX_DATA=512, MAX_HANDLES=32 };
@@ -71,6 +72,8 @@ static struct loaded_image image;
 static int fs_token;
 static unsigned fail_writes;
 static int fail_setinfo_at,setinfo_calls;
+static int fail_open_node=-1;
+static status fail_open_status=0;
 static unsigned char key_factory_pk[32],key_owner_pk[32],key_other_pk[32];
 static unsigned char key_factory_sk[64],key_owner_sk[64],key_other_sk[64];
 static unsigned char der_prefix[12]={0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00};
@@ -117,6 +120,9 @@ static int put_file(const char*path,const unsigned char*data,size_t len){
  nodes[i].dir=0;nodes[i].len=len;if(len)memcpy(nodes[i].data,data,len);
  return i;
 }
+static int put_dir(const char*path,const unsigned char*data,size_t len){
+ int i=put_file(path,data,len);assert(i>0);nodes[i].dir=1;return i;
+}
 static int node_bytes(const char*path,const unsigned char*data,size_t len){
  int i=node_path_index(path);
  if(i<0)return 0;
@@ -158,6 +164,7 @@ static struct mock_file*handle_alloc(int node){
 static status f_open(struct efi_file*f,struct efi_file**out,const uint16_t*name,uint64_t modes,uint64_t attrs){
  (void)f;if(!out||!name)return ERR_STATUS;
  int i=node_index(name);
+ if(i>=0&&i==fail_open_node&&fail_open_status)return fail_open_status;
  if(i<0){
   if(!(modes&MODE_CREATE))return EFI_NOT_FOUND;
   for(i=1;i<MAX_NODES;i++)if(!nodes[i].used)break;
@@ -280,6 +287,7 @@ static void setup_mock_efi(void){
  mock_in.reset=0;mock_in.read=mock_read_key;mock_in.wait_for_key=0;
  memset(&system_table,0,sizeof system_table);system_table.conin=&mock_in;system_table.conout=&mock_out;system_table.boot=&mock_boot;
  key_count=key_index=0;fail_writes=0;fail_setinfo_at=-1;setinfo_calls=0;
+ fail_open_node=-1;fail_open_status=0;
 }
 static void hex_sha(const unsigned char digest[32],char out[65]){
  static const char h[]="0123456789abcdef";
@@ -371,6 +379,20 @@ void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN
 }
 void draw_native_init(const struct boot_info*b,const struct native_init_report*s){(void)b;(void)s;}
 
+static void expect_url_refused(void){
+ char out[WIFI_UPDATE_URL_MAX];uint8_t status=0xff;out[0]='x';
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==0);
+ assert(status==WU_BAD_URL);assert(out[0]==0);
+}
+static void make_max_url(char out[256]){
+ memcpy(out,"http://",7);size_t p=7;
+ const size_t labels[]={63,63,63,56};
+ for(unsigned l=0;l<sizeof labels/sizeof labels[0];l++){
+  if(l)out[p++]='.';
+  for(size_t i=0;i<labels[l];i++){out[p]=(char)('a'+(p+i)%26);p++;}
+ }
+ assert(p==255);out[p]=0;
+}
 static void test_update_url(void){
  char out[WIFI_UPDATE_URL_MAX];uint8_t status=0xff;
  /* Absent file: compiled fallback is used. */
@@ -379,7 +401,7 @@ static void test_update_url(void){
  assert(status==WU_IDLE);
  assert(!strcmp(out,"http://192.0.2.10:8080/voramnia/"));
 
- /* Valid one-line override, with LF and CRLF endings. */
+ /* Valid one-line override, with LF and CRLF endings; trailing slash is optional. */
  setup_usb(1);
  put_text_file("VORAMNIA/UPDATE.URL","http://192.0.2.20:9090/voramnia\n");
  status=0xff;
@@ -392,6 +414,14 @@ static void test_update_url(void){
  assert(status==WU_IDLE);
  assert(!strcmp(out,"http://192.0.2.21:9091/voramnia"));
  assert(node_bytes("VORAMNIA/UPDATE.URL",(const unsigned char*)"http://192.0.2.21:9091/voramnia\r\n",33));
+ put_text_file("VORAMNIA/UPDATE.URL","http://192.0.2.20:1/voramnia/");
+ status=0xff;
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==1);
+ assert(status==WU_IDLE);assert(!strcmp(out,"http://192.0.2.20:1/voramnia/"));
+ put_text_file("VORAMNIA/UPDATE.URL","http://192.0.2.20:65535/voramnia\n");
+ status=0xff;
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==1);
+ assert(status==WU_IDLE);assert(!strcmp(out,"http://192.0.2.20:65535/voramnia"));
 
  /* https:// is refused honestly, not treated as malformed and not fetched. */
  put_text_file("VORAMNIA/UPDATE.URL","https://192.0.2.20:9090/voramnia/\n");
@@ -400,39 +430,89 @@ static void test_update_url(void){
  assert(status==WU_HTTPS_UNSUPPORTED);
  assert(out[0]==0);
 
- /* Malformed, multi-line, embedded-NUL, query, empty and untrimmed values. */
+ /* Malformed, multi-line, CR-only, BOM, uppercase, query, port, empty and untrimmed values. */
  const char*bad[]={
   "ftp://192.0.2.20/voramnia/\n","http://\n","http://192.0.2.20/voramnia/?x=1\n",
-  "http://192.0.2.20/voramnia/ \n","http://192.0.2.20/voramnia/\n\n",
-  "http://192.0.2.20/voramnia\nhttp://192.0.2.21/voramnia\n","\n","http://user@192.0.2.20/voramnia/\n"
+  "http://192.0.2.20/voramnia?x=1\n","http://192.0.2.20/voramnia/#x\n",
+  "http://192.0.2.20/voramnia/ \n","http://192.0.2.20/voramnia/ \r\n",
+  "http://192.0.2.20/voramnia/\n\n",
+  "http://192.0.2.20/voramnia\nhttp://192.0.2.21/voramnia\n","\n","http://user@192.0.2.20/voramnia/\n",
+  " http://192.0.2.20/voramnia/\n","\thttp://192.0.2.20/voramnia/\n",
+  "http://192.0.2.20/voramnia/\r",
+  "http://192.0.2.20/voramnia/\rhttp://192.0.2.21/voramnia/\n",
+  "HTTP://192.0.2.20/voramnia/\n","HTTPS://192.0.2.20/voramnia/\n",
+  "http://192.0.2.20:0/voramnia/\n","http://192.0.2.20:65536/voramnia/\n",
+  "http://192.0.2.20:70000/voramnia/\n"
  };
  for(size_t i=0;i<sizeof bad/sizeof bad[0];i++){
-  setup_usb(1);put_text_file("VORAMNIA/UPDATE.URL",bad[i]);status=0xff;out[0]='x';
-  assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==0);
-  assert(status==WU_BAD_URL);assert(out[0]==0);
+  setup_usb(1);put_text_file("VORAMNIA/UPDATE.URL",bad[i]);
+  expect_url_refused();
  }
+ setup_usb(1);
+ const unsigned char bom_url[]={0xef,0xbb,0xbf,'h','t','t','p',':','/','/','1','9','2','.','0','.','2','.','2','0','/','\n'};
+ put_file("VORAMNIA/UPDATE.URL",bom_url,sizeof bom_url);
+ expect_url_refused();
+ setup_usb(1);
+ const unsigned char nonascii_url[]={ 'h','t','t','p',':','/','/','1','9','2','.','0','.','2','.','2','0','/',0x80,'\n' };
+ put_file("VORAMNIA/UPDATE.URL",nonascii_url,sizeof nonascii_url);
+ expect_url_refused();
+ setup_usb(1);
+ const unsigned char utf8_url[]={ 'h','t','t','p',':','/','/','1','9','2','.','0','.','2','.','2','0','/',0xc3,0xa9,'\n' };
+ put_file("VORAMNIA/UPDATE.URL",utf8_url,sizeof utf8_url);
+ expect_url_refused();
+ setup_usb(1);
+ put_file("VORAMNIA/UPDATE.URL",(const unsigned char*)"",0);
+ expect_url_refused();
  setup_usb(1);
  const unsigned char nul_url[]={ 'h','t','t','p',':','/','/','1','9','2','.','0','.','2','.','2','0','/','\n',0,'x' };
  put_file("VORAMNIA/UPDATE.URL",nul_url,sizeof nul_url);
- status=0xff;
- assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==0);
- assert(status==WU_BAD_URL);
+ expect_url_refused();
 
- /* Oversized file (beyond the bounded read) and URL length at the limit. */
+ /* Directory, unsupported/open-error file type (e.g. symlink) and unreadable
+  * store must set BAD_URL and must not silently use the compiled fallback. */
+ setup_usb(1);
+ const char*dir_url="http://192.0.2.20/voramnia/";
+ put_dir("VORAMNIA/UPDATE.URL",(const unsigned char*)dir_url,strlen(dir_url));
+ expect_url_refused();
+ setup_usb(1);
+ int url_node=put_file("VORAMNIA/UPDATE.URL",(const unsigned char*)dir_url,strlen(dir_url));
+ fail_open_node=url_node;fail_open_status=EFI_UNSUPPORTED;
+ expect_url_refused();
+ setup_usb(1);
+ image.device=(handle)0x1234;
+ expect_url_refused();
+
+ /* Oversized file (beyond the bounded read) and exact URL/file length limits. */
  setup_usb(1);
  unsigned char big[300];memset(big,'a',sizeof big);
  memcpy(big,"http://",7);big[sizeof big-1]='\n';
  put_file("VORAMNIA/UPDATE.URL",big,sizeof big);
- status=0xff;
- assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==0);
- assert(status==WU_BAD_URL);assert(out[0]==0);
+ expect_url_refused();
  setup_usb(1);
  char long_url[256];memcpy(long_url,"http://192.0.2.20/",17);
  for(size_t i=17;i<255;i++)long_url[i]='a';long_url[255]=0;
  put_file("VORAMNIA/UPDATE.URL",(const unsigned char*)long_url,255);
- status=0xff;
- assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==0);
- assert(status==WU_BAD_URL);assert(out[0]==0);
+ expect_url_refused();
+ setup_usb(1);
+ char max_url[256];make_max_url(max_url);
+ put_file("VORAMNIA/UPDATE.URL",(const unsigned char*)max_url,255);
+ status=0xff;out[0]=0;
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==1);
+ assert(status==WU_IDLE);assert(!strcmp(out,max_url));
+ unsigned char max_crlf[257];memcpy(max_crlf,max_url,255);max_crlf[255]='\r';max_crlf[256]='\n';
+ put_file("VORAMNIA/UPDATE.URL",max_crlf,sizeof max_crlf);
+ status=0xff;out[0]=0;
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==1);
+ assert(status==WU_IDLE);assert(!strcmp(out,max_url));
+ char too_long[257];memcpy(too_long,max_url,255);too_long[255]='a';too_long[256]=0;
+ put_file("VORAMNIA/UPDATE.URL",(const unsigned char*)too_long,256);
+ expect_url_refused();
+ unsigned char too_long_crlf[258];memcpy(too_long_crlf,too_long,256);too_long_crlf[256]='\r';too_long_crlf[257]='\n';
+ put_file("VORAMNIA/UPDATE.URL",too_long_crlf,sizeof too_long_crlf);
+ expect_url_refused();
+ unsigned char over_cap[259];memcpy(over_cap,max_url,255);over_cap[255]='a';over_cap[256]='b';over_cap[257]='\r';over_cap[258]='\n';
+ put_file("VORAMNIA/UPDATE.URL",over_cap,sizeof over_cap);
+ expect_url_refused();
 }
 
 static void test_update_url_screen(void){
@@ -446,6 +526,17 @@ static void test_update_url_screen(void){
  assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
  assert(preboot_calls==0);
  assert(strstr(console_text,"F: FETCH SIGNED UPDATE OVER WI-FI")!=0);
+
+ /* Absent file uses the compiled fallback, and manual F still waits for credentials. */
+ setup_usb(1);
+ memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==1);
+ assert(b.update_url_status==WU_IDLE);
+ assert(!strcmp(b.update_url,"http://192.0.2.10:8080/voramnia/"));
+ queue_key(0,'f');queue_key(0x17,0x1b);queue_key(0x17,0x1b);preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(preboot_calls==0);
+ assert(strstr(console_text,"Wi-Fi update canceled. Nothing fetched.")!=0);
 
  /* Manual F with a valid override still waits for credentials first. */
  setup_usb(1);
@@ -476,6 +567,19 @@ static void test_update_url_screen(void){
  unsigned char huge[300];memset(huge,'b',sizeof huge);
  memcpy(huge,"http://",7);huge[sizeof huge-1]='\n';
  put_file("VORAMNIA/UPDATE.URL",huge,sizeof huge);
+ memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==0);
+ assert(b.update_url_status==WU_BAD_URL);
+ queue_key(0,'f');queue_key(0x17,0x1b);preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(preboot_calls==0);
+ assert(strstr(console_text,"UPDATE URL INVALID - REFUSED")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+
+ /* A directory or unreadable UPDATE.URL is refused on manual F and never falls back. */
+ setup_usb(1);
+ const char*dir_url="http://192.0.2.55:8080/voramnia/";
+ put_dir("VORAMNIA/UPDATE.URL",(const unsigned char*)dir_url,strlen(dir_url));
  memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
  assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==0);
  assert(b.update_url_status==WU_BAD_URL);
