@@ -109,19 +109,40 @@ int main(int argc,char**argv){
  assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B00031000")==0);
 #ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
  assert(strcmp(native_init_update_detail(&r),"SIGNED PACKAGE STAGED ON USB")==0);
+ assert(strcmp(native_init_update_note(&r),"USB STAGE / ACTIVE UNCHANGED")==0);
 #else
  assert(strcmp(native_init_update_detail(&r),"SIGNED PACKAGE STAGED IN RAM")==0);
+ assert(strcmp(native_init_update_note(&r),"RAM STAGE / NO USB WRITE")==0);
 #endif
+ assert(!native_init_quarantined(&r));
  draw_native_init(&b,&r);
  r.update_status=WU_VERIFY_REFUSED;r.update_stage=SU_BAD_SIGNATURE;
  native_init_text(&r,qr);
  assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B000E0500")==0);
  assert(native_init_update_detail(&r)!=0&&native_init_update_detail(&r)[0]);
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ assert(strcmp(native_init_update_note(&r),"NO USB STAGE / ACTIVE UNCHANGED")==0);
+#else
+ assert(strcmp(native_init_update_note(&r),"NO RAM STAGE / NO USB WRITE")==0);
+#endif
  draw_native_init(&b,&r);
  r.update_status=WU_REDIRECT_REFUSED;r.update_stage=WU_STAGE_HTTP_HEADER;
  native_init_text(&r,qr);
  assert(strcmp(qr,"VORA-INIT6 T=" TRIAL_T " P=10 D=01 L=29 A=31 R=01 C=11 X=17 F=03 E=00 H=00 J=1B000A0600")==0);
  assert(strcmp(native_init_update_detail(&r),"UPDATE REDIRECT REFUSED")==0);
+ draw_native_init(&b,&r);
+ r.result=IWL_BOOT_QUARANTINED;r.emergency=0;r.update_status=WU_STAGED;r.update_stage=SU_STAGED;
+ assert(native_init_quarantined(&r));
+ assert(strcmp(native_init_update_detail(&r),"DMA QUARANTINE - POWER OFF")==0);
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ assert(strcmp(native_init_update_note(&r),"NO USB STAGE / ACTIVE UNCHANGED")==0);
+#else
+ assert(strcmp(native_init_update_note(&r),"NO RAM STAGE / NO USB WRITE")==0);
+#endif
+ draw_native_init(&b,&r);
+ r.result=IWL_BOOT_JOIN_ACTIVE_DONE;r.emergency=1;r.update_status=WU_STAGED;r.update_stage=SU_STAGED;
+ assert(native_init_quarantined(&r));
+ assert(strcmp(native_init_update_detail(&r),"DMA QUARANTINE - POWER OFF")==0);
  draw_native_init(&b,&r);
  draw_update_action_prompt(&b);
 #ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB

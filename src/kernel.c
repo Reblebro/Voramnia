@@ -93,7 +93,11 @@ int native_preboot_update_run(const struct boot_info*b,const struct wifi_credent
  outl(0xcf8,original);
  __asm__ volatile("mov %0,%%cr3"::"r"(old_cr3):"memory");
  __asm__ volatile("mov %0,%%cr4"::"r"(old_cr4):"memory");
- __asm__ volatile("push %0; popfq"::"r"(old_flags):"memory","cc");
+ uint64_t restored_flags=old_flags;
+ /* Interrupts stay off after a quarantine so firmware handlers cannot reuse
+    device or page state that could not be stopped safely. The caller halts. */
+ if(native_init_quarantined(out))restored_flags&=~(1ULL<<9);
+ __asm__ volatile("push %0; popfq"::"r"(restored_flags):"memory","cc");
  return 1;
 }
 #endif

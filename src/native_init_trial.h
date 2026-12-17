@@ -43,6 +43,7 @@ enum { INIT_REPORT_LEN=79 };
 void native_init_run(const struct boot_info*,struct pci_inventory*,struct vm*,struct physmem*,
                      int,int,struct native_init_report*);
 void native_init_text(const struct native_init_report*,char[INIT_REPORT_LEN]);
+int native_init_quarantined(const struct native_init_report*);
 #ifdef VORAMNIA_8265_JOIN_LAB
 /* Lab 40 takes credentials only from local private input. */
 void native_init_join_run(const struct boot_info*,struct pci_inventory*,struct vm*,struct physmem*,
@@ -53,6 +54,7 @@ void native_init_join_update_run(const struct boot_info*,struct pci_inventory*,s
                           int,int,const struct wifi_credentials*,const struct wifi_update_request*,
                           struct native_init_report*);
 const char* native_init_update_detail(const struct native_init_report*);
+const char* native_init_update_note(const struct native_init_report*);
 #endif
 #endif
 #ifdef VORAMNIA_8265_CONTINUE_LAB

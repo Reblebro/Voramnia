@@ -321,15 +321,12 @@ void draw_native_init(const struct boot_info*b,const struct native_init_report*s
   text(x+252,y+221,init_detail(s),1,0xeef6fa);
 #ifdef VORAMNIA_8265_NET_UPDATE_LAB
   if(s->update_status){
+   const int staged=s->update_status==WU_STAGED&&!native_init_quarantined(s);
    text(x+252,y+243,"NETWORK UPDATE:",1,0x8ecdc2);
    text(x+252,y+263,native_init_update_detail(s),1,
-        s->update_status==WU_STAGED?0x89e0bf:0xffcb99);
+        staged?0x89e0bf:0xffcb99);
    text(x+252,y+285,"NO CREDENTIALS SHOWN OR LOGGED",1,0xeef6fa);
-#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
-   text(x+252,y+307,"USB STAGE / ACTIVE UNCHANGED",1,0x8ecdc2);
-#else
-   text(x+252,y+307,"RAM STAGE / NO USB WRITE",1,0x8ecdc2);
-#endif
+   text(x+252,y+307,native_init_update_note(s),1,staged?0x89e0bf:0xbdccdb);
    text(x+252,y+329,"TRIAL 10 REMAINS THE DEFAULT",1,0xbdccdb);
   }else{
    text(x+252,y+243,"NO CREDENTIALS SHOWN OR LOGGED",1,0xeef6fa);

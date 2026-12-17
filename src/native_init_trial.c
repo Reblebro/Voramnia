@@ -810,6 +810,9 @@ void native_init_join_update_run(const struct boot_info*b,struct pci_inventory*l
 }
 #endif
 #endif
+int native_init_quarantined(const struct native_init_report*s){
+ return s&&(s->result==IWL_BOOT_QUARANTINED||s->emergency!=0);
+}
 void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
 #ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
  #define TRIAL_REVISION "43"
@@ -873,6 +876,7 @@ void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN
 #ifdef VORAMNIA_8265_NET_UPDATE_LAB
 const char*native_init_update_detail(const struct native_init_report*s){
  if(!s)return "NO UPDATE ACTION";
+ if(native_init_quarantined(s))return "DMA QUARANTINE - POWER OFF";
 #ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
  if(s->update_status==WU_STAGED)return "SIGNED PACKAGE STAGED ON USB";
  if(s->update_status==WU_STORE_ERROR&&s->update_stage)
@@ -884,5 +888,13 @@ const char*native_init_update_detail(const struct native_init_report*s){
   return signed_update_status_text((enum signed_update_status)s->update_stage);
  if(s->update_status==WU_STORE_ERROR)return "UPDATE STORE FAILED";
  return wifi_update_status_text(s->update_status);
+}
+const char*native_init_update_note(const struct native_init_report*s){
+ const int staged=s&&!native_init_quarantined(s)&&s->update_status==WU_STAGED;
+#ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
+ return staged?"USB STAGE / ACTIVE UNCHANGED":"NO USB STAGE / ACTIVE UNCHANGED";
+#else
+ return staged?"RAM STAGE / NO USB WRITE":"NO RAM STAGE / NO USB WRITE";
+#endif
 }
 #endif
