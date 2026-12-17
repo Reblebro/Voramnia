@@ -1,0 +1,86 @@
+# Intel 8265 model handoff
+
+Verified implementation commit:
+`9fe6cf4692d90f68b38f55de6c0036081210e90f3c34523935db3ff1671e955c`
+(`9fe6cf4`) on branch `worker8/thinkpad-wifi-rx-pointers`. This handoff note
+is the next commit on that branch.
+
+## Candidate
+
+Path:
+`/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-8265-model-candidate`
+
+- `EFI/BOOT/BOOTX64.EFI`: SHA-256
+  `a2768262fe515a3c428e711f985a40e4a55ce4cc1ad3a29d13b3e412049d1f83`,
+  354816 bytes.
+- `voramnia.img`: SHA-256
+  `aaf6d3c95aa8694df44d4684a82b08b36b7872c7b4cb65098cb45e36f4d844ad`,
+  69206016 bytes.
+- `VORAMNIA/FW8265.BIN`: expected SHA-256
+  `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`,
+  2432528 bytes. The pinned Intel API-36 image was downloaded and matched
+  this hash. The candidate stores the expected hash; copy the firmware file
+  to the USB from the pinned download.
+- `SHA256SUMS` verified: every candidate and base-layout file passed.
+- Existing `lab43-failure-audit-candidate` was unchanged and its
+  `SHA256SUMS` also passed: EFI `5737aa24...`, image `28295493...`.
+
+## Verification results
+
+A fresh clone of `worker8/thinkpad-wifi-rx-pointers` from origin at
+`9fe6cf4` was used. The full Lab 43 build flags were used (`USB_TRIAL=1`,
+`SIGNED_USB_UPDATE=1`, all native 8265 lab flags through
+`NATIVE_8265_ACTIVE_JOIN_LAB=1`, `NATIVE_8265_NET_UPDATE_LAB=1`, and
+`NATIVE_8265_PERSIST_UPDATE_LAB=1`).
+
+- `make ... test`: passed, exit status 0.
+- `make build/test_iwl8265_model && ./build/test_iwl8265_model`: passed the
+  register map, exact RX_POINTERS stop/prime, DMA guards, synthetic firmware
+  ALIVE/NVM, join/TX/RX, timeout, bad descriptor, reset and RF kill cases.
+- `./build/test_iwl8265_model /tmp/iwlwifi-8265-36.ucode`: passed pinned
+  firmware upload of all 11 chunks to ALIVE and verified shutdown.
+- Rebuilt `build/EFI/BOOT/BOOTX64.EFI` and `build/voramnia.img` matched the
+  candidate hashes above exactly. The temporary clone and firmware were
+  removed.
+- Earlier on this candidate, the OVMF Lab 43 gate passed all 15 scenarios.
+- DMA/DMAR guards, signed update flow, apply/rollback, and factory Trial 10
+  recovery passed their host tests.
+- No production source includes the test-only model. `iwl8265_model.h` and
+  `iwl8265_model.c` are used only by `tests/test_iwl8265_model.c` and the
+  `build/test_iwl8265_model` Makefile target.
+
+## Physical ThinkPad steps
+
+Full steps are in `docs/THINKPAD-LAB43-PHYSICAL-TEST.md` and the candidate
+`PHYSICAL-TEST.md`. Use one dedicated spare USB drive. Never write to the
+internal disk or the managed Trial 10 recovery USB.
+
+1. Generate a fresh test update kit on the laptop with the local server tool:
+
+   ```sh
+   CAND=/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-8265-model-candidate
+   SERVER_IP=192.168.1.50  # replace with the server LAN IPv4 address
+   python3 Voramnia/tools/omnivareth_update_server.py generate \
+     --base-layout "$CAND/USB-LAYOUT/VORAMNIA" \
+     --payload "$CAND/EFI/BOOT/BOOTX64.EFI" \
+     --version 12 --host "$SERVER_IP" --port 8080 \
+     --out /tmp/vora-fetch-kit
+   ```
+
+2. Write `$CAND/voramnia.img` to the spare USB. Copy
+   `/tmp/vora-fetch-kit/layout/VORAMNIA`, `UPDATE.URL`, and the pinned
+   `FW8265.BIN` to the spare USB. Check EFI, firmware and URL hashes before
+   unmounting.
+3. Start the test server on another LAN device. Boot the spare USB on the
+   ThinkPad with F12. Press **W**, enter the local Wi-Fi credentials, then
+   press **F** twice.
+4. Record the `VORA-INIT6 T=43` report and check the join/fetch/stage detail.
+   If the screen reports `DMA QUARANTINE` or `DMA STOP UNCERTAIN`, power off.
+5. Test **A** then **Y** to apply the staged version 12 package. Power off,
+   boot the USB again, and check `ACTIVE 12 FACTORY 10`. Test **R** then
+   **Y** to restore the signed Trial 10 copy.
+
+Still unverified on real hardware: physical PCIe link and DMA completion,
+real firmware ALIVE and shutdown, hardware RX_POINTERS timing, RF-kill
+straps, interrupt delivery, actual join/TX/RX with an access point, real UEFI
+USB writes, apply, and boot.
