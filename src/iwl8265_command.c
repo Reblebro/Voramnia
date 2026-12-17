@@ -342,7 +342,7 @@ enum iwl_nvm_result iwl8265_command_rx_page(struct iwl8265_command*q,const void*
  }
 #endif
 #ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
- if(q->join){
+ if(q->join&&q->state==IWL_CMD_CAL_WAIT){
   if(!iwl8265_join_page(q->join,page,n)){iwl8265_command_abort(q);return IWL_NVM_ERROR;}
   if(q->join->step==IWL_JOIN_DONE||q->join->step==IWL_JOIN_FAILED){q->state=IWL_CMD_DONE;return IWL_NVM_COMPLETE;}
  }

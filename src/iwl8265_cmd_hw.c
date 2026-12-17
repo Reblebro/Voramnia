@@ -183,7 +183,8 @@ int iwl8265_cmd_hw_join_bind(struct iwl8265_cmd_hw*q,struct iwl8265_join_transpo
  void*stage,size_t stage_bytes,uint64_t stage_bus){
  if(!q||q->phase!=IWL_CMD_HW_ACTIVE||!j||!stage||stage_bytes!=IWL8265_CHUNK_MAX||
     ((uintptr_t)stage&4095u)||(stage_bus&4095u)||stage_bus>(1ull<<36)-stage_bytes||
-    q->join||q->cmd->state!=IWL_CMD_DONE||j->step!=IWL_JOIN_MAC_CTX||j->epoch!=q->epoch||
+    q->join||(q->cmd->state!=IWL_CMD_DONE&&q->cmd->state!=IWL_CMD_IDLE)||
+    j->step!=IWL_JOIN_MAC_CTX||j->epoch!=q->epoch||
     !apart(stage_bus,stage_bytes,q->cmd->bus,q->cmd->arena_bytes)||
     !apart(stage_bus,stage_bytes,q->rx->bus,IWL_INIT_RX_BYTES)||
     !apart(stage_bus,stage_bytes,q->bc_bus,IWL_CMD_BC_BYTES)||
@@ -239,7 +240,7 @@ int iwl8265_cmd_hw_join_tx(struct iwl8265_cmd_hw*q){
  tfd[9]=(uint8_t)(total>>4);
  if(!hold(q)||!active(q))return refuse(q);
  if(!is(q,IWL_CMD_PRPH,scd_wr(qid),255,slot)||
-    !is(q,IWL_CMD_PRPH,scd_rd(qid),255,q->join_rd[qi])||
+    !is(q,IWL_CMD_PRPH,scd_rd(qid),255,slot)||
     !refill_held(q))return refuse(q);
  if(q->io->sync(q->io->ctx,IWL_CMD_TO_DEVICE)!=1||!owns(q))return refuse(q);
  const uint32_t kick=slot|(qid<<8);
