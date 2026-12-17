@@ -403,7 +403,7 @@ class Gate:
             "other_key_sha256": self.other_fp,
         }
 
-    def build_usb(self, name, active, incoming=None, staged=None, firmware=True):
+    def build_usb(self, name, active, incoming=None, staged=None, firmware=True, update_url=None):
         root = self.work / (name + "-root")
         if root.exists():
             shutil.rmtree(root)
@@ -428,6 +428,10 @@ class Gate:
                 (folder / filename).write_bytes(data)
         if firmware:
             shutil.copyfile(self.args.firmware, root / "VORAMNIA" / "FW8265.BIN")
+        if update_url is not None:
+            if isinstance(update_url, str):
+                update_url = update_url.encode("ascii")
+            (root / "VORAMNIA" / "UPDATE.URL").write_bytes(update_url)
         (root / "KEEP.TXT").write_bytes(KEEP)
         disk = self.mtools.make_disk(self.work, name, root)
         return disk
@@ -450,7 +454,8 @@ class Gate:
 
     def scenario_lab43_w_no_card(self):
         name = "lab43_w_no_card"
-        disk = self.build_usb(name, self.lab43_bundle)
+        disk = self.build_usb(name, self.lab43_bundle,
+                              update_url="http://192.0.2.50:8080/voramnia/\n")
         before = self.mtools.snapshot(disk)
         vm = VM(self.args, disk, name).start()
         try:
@@ -515,6 +520,54 @@ class Gate:
                 "disk_before": before, "disk_after": after,
                 "changed": changed(before, after),
             }, ok=qr_error is None)
+        finally:
+            vm.close()
+
+    def scenario_lab43_url_refusal(self, kind, update_url, expected_detail, expected_j):
+        name = f"lab43_url_{kind}_refused"
+        disk = self.build_usb(name, self.lab43_bundle, update_url=update_url)
+        before = self.mtools.snapshot(disk)
+        vm = VM(self.args, disk, name).start()
+        try:
+            vm.wait("Voramnia WIFI LAB 43 - manual signed update")
+            vm.wait("W: Wi-Fi fetch signed update (stage on USB, then apply)")
+            time.sleep(0.4)
+            vm.expect_absent("ACTIVE BOOT FILE CHANGED")
+            if self.mtools.snapshot(disk) != before:
+                raise RuntimeError("USB changed while waiting at the boot menu")
+            vm.key("w")
+            vm.wait("8265 firmware verified from this USB.")
+            vm.wait("Signed update state snapshotted for native fetch.")
+            vm.wait("ACTIVE 11  FACTORY 10  CANDIDATE 0")
+            vm.wait("F: FETCH SIGNED UPDATE OVER WI-FI (STAGE ON THIS USB)")
+            vm.key("f")
+            vm.wait("VORA-INIT6 T=43")
+            vm.wait(expected_detail)
+            vm.wait("Nothing changed the active boot file or factory copy.")
+            time.sleep(0.3)
+            shot = vm.screenshot(name)
+            report = self.report_line(vm, "VORA-INIT6 T=43")
+            if not report.endswith(" " + expected_j):
+                raise RuntimeError(f"unexpected report J fields: {report!r}")
+            qr = decode_qr(shot)
+            if qr != report:
+                raise RuntimeError(f"QR mismatch: {qr!r} != {report!r}")
+            if SSID in vm.text() or PASSWORD in vm.text():
+                raise RuntimeError("URL refusal asked for credentials")
+            vm.stop()
+            after = self.mtools.snapshot(disk)
+            if after != before:
+                raise RuntimeError(f"USB changed on URL refusal {kind}: {changed(before, after)}")
+            vm.check_no_fatal()
+            self.record(name, {
+                "summary": [f"report={report}",
+                            f"detail={expected_detail}",
+                            "manual F refused before card access; USB snapshot unchanged"],
+                "report": report, "qr": qr,
+                "screenshots": [self.screenshot_png(shot)],
+                "disk_before": before, "disk_after": after,
+                "changed": changed(before, after),
+            })
         finally:
             vm.close()
 
@@ -851,6 +904,15 @@ class Gate:
                  "manifest.bin": self.candidate_bundle["manifest"],
                  "manifest.sig": self.candidate_bundle["sig"]},
                 "WRONG PACKAGE HASH - REFUSED"),
+            "lab43_url_https_refused": lambda: self.scenario_lab43_url_refusal(
+                "https", "https://192.0.2.50:8443/voramnia/\n",
+                "HTTPS NOT AVAILABLE - REFUSED", "J=0000050100"),
+            "lab43_url_malformed_refused": lambda: self.scenario_lab43_url_refusal(
+                "malformed", "ftp://192.0.2.50/voramnia/\n",
+                "UPDATE URL INVALID - REFUSED", "J=0000040100"),
+            "lab43_url_oversized_refused": lambda: self.scenario_lab43_url_refusal(
+                "oversized", b"http://" + b"a" * 300 + b"\n",
+                "UPDATE URL INVALID - REFUSED", "J=0000040100"),
             "lab43_w_apply_restore": self.scenario_lab43_w_apply_restore,
             "lab43_u_stage_apply_restore": self.scenario_lab43_u_stage_apply_restore,
             "lab43_missing_firmware": self.scenario_lab43_missing_firmware,
@@ -894,6 +956,9 @@ def main():
         "lab43_refusal_unsigned",
         "lab43_refusal_bad_signature",
         "lab43_refusal_bad_hash",
+        "lab43_url_https_refused",
+        "lab43_url_malformed_refused",
+        "lab43_url_oversized_refused",
         "lab43_w_apply_restore",
         "lab43_u_stage_apply_restore",
         "lab43_missing_firmware",

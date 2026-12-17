@@ -128,7 +128,7 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
   struct wifi_update_request update_request;
   const struct wifi_update_request *request=0;
   if(fetch){
-   update_request.url=VORAMNIA_UPDATE_URL;
+   update_request.url=b->update_url;
    update_request.local_ip=0;
    update_request.payload=native_update_payload();
    update_request.payload_cap=native_update_payload_cap();
@@ -137,7 +137,13 @@ void kernel_main(const struct boot_info*b){serial_init();idt_install();log("VORA
    request=&update_request;
    log("VORAMNIA: MANUAL NETWORK UPDATE REQUESTED\r\n");
   }
-  native_init_join_update_run(b,&pci,&vm,&mem,pci_cfg_ok,own_paging,&creds,request,&init);
+  if(request&&(b->update_url_status!=WU_IDLE||!update_request.url[0])){
+   init=(struct native_init_report){0};
+   init.update_status=b->update_url_status!=WU_IDLE?b->update_url_status:WU_BAD_URL;
+   init.update_stage=WU_STAGE_URL;
+  }else{
+   native_init_join_update_run(b,&pci,&vm,&mem,pci_cfg_ok,own_paging,&creds,request,&init);
+  }
 #else
   native_init_join_run(b,&pci,&vm,&mem,pci_cfg_ok,own_paging,&creds,&init);
 #endif

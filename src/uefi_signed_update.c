@@ -3,16 +3,16 @@
 #ifdef VORAMNIA_8265_NET_UPDATE_LAB
 #include "update_snapshot.h"
 #include "update_manifest.h"
+#include "wifi_update.h"
+#ifndef VORAMNIA_UPDATE_URL
+#define VORAMNIA_UPDATE_URL "http://192.168.1.10:8080/voramnia/"
+#endif
 #endif
 #ifdef VORAMNIA_8265_PERSIST_UPDATE_LAB
-#include "wifi_update.h"
 #include "wifi_credentials.h"
 #include "graphics.h"
 #include "native_preboot.h"
 #include "native_update_store.h"
-#ifndef VORAMNIA_UPDATE_URL
-#define VORAMNIA_UPDATE_URL "http://192.168.1.10:8080/voramnia/"
-#endif
 #endif
 
 #if defined(VORAMNIA_SIGNED_USB_UPDATE) || defined(VORAMNIA_8265_NET_UPDATE_LAB)
@@ -273,6 +273,57 @@ static void store_close(struct efi_store*st){
  if(st&&st->root){if(st->root->close)st->root->close(st->root);st->root=0;}
 }
 
+#ifdef VORAMNIA_8265_NET_UPDATE_LAB
+_Static_assert(sizeof(((struct boot_info*)0)->update_url)==WIFI_UPDATE_URL_MAX,"update URL buffer");
+int efi_update_url_load(handle image,struct system_table*s,char*out,size_t cap,uint8_t*status){
+ if(status)*status=WU_BAD_URL;
+ if(!out||cap<WIFI_UPDATE_URL_MAX)return 0;
+ out[0]=0;
+ unsigned char raw[WIFI_UPDATE_URL_MAX+2];
+ size_t file_len=0;
+ int have_file=0;
+ struct efi_store store;
+ if(store_open(&store,image,s)){
+  size_t got=0;
+  const int r=read_file(&store,"VORAMNIA/UPDATE.URL",raw,sizeof raw,&got);
+  store_close(&store);
+  if(r==1){
+   for(size_t i=0;i<got;i++)if(!raw[i])return 0;
+   size_t len=got;
+   if(len&&raw[len-1]=='\n'){
+    len--;
+    if(len&&raw[len-1]=='\r')len--;
+   }
+   if(!len||len>=WIFI_UPDATE_URL_MAX)return 0;
+   file_len=len;have_file=1;
+  }else if(r!=0)return 0;
+ }
+ char candidate[WIFI_UPDATE_URL_MAX];
+ size_t len=0;
+ if(have_file){
+  for(size_t i=0;i<file_len;i++)candidate[i]=(char)raw[i];
+  len=file_len;
+ }else{
+  const char*fallback=VORAMNIA_UPDATE_URL;
+  while(fallback&&fallback[len]){
+   if(len+1>=WIFI_UPDATE_URL_MAX)return 0;
+   candidate[len]=fallback[len];len++;
+  }
+  if(!len)return 0;
+ }
+ candidate[len]=0;
+ struct wifi_update_url parsed;
+ uint8_t parsed_status=WU_BAD_URL;
+ if(!wifi_update_parse_url(candidate,&parsed,&parsed_status)){
+  if(status)*status=parsed_status?parsed_status:WU_BAD_URL;
+  return 0;
+ }
+ for(size_t i=0;i<=len;i++)out[i]=candidate[i];
+ if(status)*status=WU_IDLE;
+ return 1;
+}
+#endif
+
 struct input_key { uint16_t scan,unicode; };
 struct text_in { void *reset; status (*read)(struct text_in*,struct input_key*); handle wait_for_key; };
 #ifdef VORAMNIA_SIGNED_USB_UPDATE
@@ -487,6 +538,21 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
    if(!b->wlan_firmware){
     say(s,L"8265 FIRMWARE MISSING OR HASH FAILED ON THIS USB. NOTHING FETCHED.\r\n");continue;
    }
+   uint8_t url_status=b->update_url_status;
+   if(url_status==WU_IDLE&&!b->update_url[0])url_status=WU_BAD_URL;
+   if(url_status!=WU_IDLE){
+    struct native_init_report init=(struct native_init_report){0};
+    init.update_status=url_status;
+    init.update_stage=WU_STAGE_URL;
+    char line[INIT_REPORT_LEN];
+    native_init_text(&init,line);
+    say_ascii(s,line);
+    say_ascii(s,native_init_update_detail(&init));
+    say(s,L"Nothing changed the active boot file or factory copy.\r\n");
+    draw_native_init(b,&init);
+    if(!wait_key(s,&key)){say(s,L"INPUT UNAVAILABLE. NOTHING CHANGED.\r\n");break;}
+    have_key=1;continue;
+   }
    struct wifi_credentials creds;
    if(!efi_fetch_credentials(s,b,&creds)){
     say(s,L"Wi-Fi update canceled. Nothing fetched.\r\n");continue;
@@ -502,7 +568,7 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
    }
    pending_update.ready=0;
    struct wifi_update_request req;
-   req.url=VORAMNIA_UPDATE_URL;req.local_ip=0;
+   req.url=b->update_url;req.local_ip=0;
    req.payload=native_update_payload();req.payload_cap=native_update_payload_cap();
    req.stage=pending_stage_cb;req.stage_ctx=&pending_update;
    struct native_init_report init;

@@ -58,6 +58,7 @@ status efi_main(handle image,struct system_table*s){
  if(efi_update_snapshot(image,s,&update_snapshot))info.update_snapshot=&update_snapshot;
  message(s,info.update_snapshot?L"Signed update state snapshotted for native fetch.\r\n":
                             L"Signed update state unavailable; native fetch can verify only.\r\n");
+ (void)efi_update_url_load(image,s,info.update_url,sizeof info.update_url,&info.update_url_status);
 #endif
 #ifdef VORAMNIA_RELAY_LAB
  int lab_done=0;

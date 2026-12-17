@@ -30,6 +30,8 @@ struct boot_info {uint64_t framebuffer,framebuffer_size;uint32_t width,height,st
 #endif
 #ifdef VORAMNIA_8265_NET_UPDATE_LAB
  const struct update_snapshot* update_snapshot;
+ char update_url[256];
+ uint8_t update_url_status;
 #endif
 };
 _Static_assert(offsetof(struct system_table,boot)==96,"UEFI system table ABI");

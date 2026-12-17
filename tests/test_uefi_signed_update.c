@@ -7,6 +7,7 @@
 #include "update_snapshot.h"
 #include "update_manifest.h"
 #include "native_update_store.h"
+#include "native_preboot.h"
 #include "monocypher-ed25519.h"
 
 /* Host mock of the exact EFI_FILE_PROTOCOL/EFI_SIMPLE_FILE_SYSTEM_PROTOCOL
@@ -250,7 +251,17 @@ static struct text_out mock_out;
 static struct input_key keys[16];
 static unsigned key_count,key_index;
 static struct text_in mock_in;
-static status mock_text_output(struct text_out*o,const uint16_t*t){(void)o;(void)t;return 0;}
+static char console_text[16384];
+static size_t console_len;
+static void reset_console(void){console_len=0;console_text[0]=0;}
+static status mock_text_output(struct text_out*o,const uint16_t*t){
+ (void)o;
+ if(t)for(size_t i=0;t[i]&&console_len+1<sizeof console_text;i++){
+  if(t[i]<128)console_text[console_len++]=(char)t[i];
+ }
+ console_text[console_len]=0;
+ return 0;
+}
 static status mock_read_key(struct text_in*i,struct input_key*out){
  (void)i;if(!out||key_index>=key_count)return ERR_STATUS;*out=keys[key_index++];return 0;
 }
@@ -258,6 +269,7 @@ static void queue_key(uint16_t scan,uint16_t unicode){assert(key_count<16);keys[
 static struct system_table system_table;
 static void setup_mock_efi(void){
  memset(nodes,0,sizeof nodes);memset(handles,0,sizeof handles);memset(&root_handle,0,sizeof root_handle);
+ reset_console();
  root_handle.used=1;root_handle.node=0;init_file_ops(&root_handle.file);
  mock_fs.revision=0x00010000;mock_fs.root=root_open;
  image.revision=0x00001000;image.parent=0;image.s=0;image.device=&fs_token;
@@ -294,6 +306,9 @@ static void put_bundle(const char*dir,const unsigned char manifest[48],const uns
  snprintf(path,sizeof path,"%s/manifest.sig",dir);put_file(path,sig,64);
  snprintf(path,sizeof path,"%s/BOOTX64.EFI",dir);put_file(path,payload,256);
 }
+static void put_text_file(const char*path,const char*text){
+ put_file(path,(const unsigned char*)text,strlen(text));
+}
 static void setup_usb(int with_owner){
  setup_mock_efi();
  unsigned char seed[32];memset(seed,1,32);crypto_ed25519_key_pair(key_factory_sk,key_factory_pk,seed);
@@ -320,6 +335,155 @@ static void setup_usb(int with_owner){
  put_file("VORAMNIA/INCOMING/manifest.bin",candidate_manifest,48);
  put_file("VORAMNIA/INCOMING/manifest.sig",candidate_sig,64);
  put_file("VORAMNIA/INCOMING/BOOTX64.EFI",candidate_payload,256);
+}
+
+/* Lab 43 host stubs: the fetch action is mocked and counted so the screen test
+ * proves that UPDATE.URL never triggers a fetch by itself. */
+static unsigned preboot_calls;
+void draw_wifi_credentials_prompt(const struct boot_info*b,const struct wifi_credentials*c){(void)b;(void)c;}
+void draw_persist_update_prompt(const struct boot_info*b){(void)b;}
+void wifi_credentials_init(struct wifi_credentials*c){if(c)memset(c,0,sizeof *c);}
+enum wifi_cred_result wifi_credentials_unicode(struct wifi_credentials*c,uint16_t u){(void)c;(void)u;return WIFI_CRED_CANCEL;}
+void wifi_credentials_destroy(struct wifi_credentials*c){(void)c;}
+int native_preboot_update_run(const struct boot_info*b,const struct wifi_credentials*c,
+                              const struct wifi_update_request*r,struct native_init_report*o){
+ (void)b;(void)c;(void)r;if(o)memset(o,0,sizeof *o);preboot_calls++;return 1;
+}
+int native_init_quarantined(const struct native_init_report*s){
+ return s&&(s->result==IWL_BOOT_QUARANTINED||s->emergency!=0);
+}
+const char* native_init_update_detail(const struct native_init_report*s){
+ if(!s)return "NO UPDATE ACTION";
+ if(native_init_quarantined(s))return "DMA QUARANTINE - POWER OFF";
+ if(s->update_status==WU_STAGED)return "SIGNED PACKAGE STAGED ON USB";
+ if(s->update_status==WU_VERIFY_REFUSED)return signed_update_status_text((enum signed_update_status)s->update_stage);
+ if(s->update_status==WU_STORE_ERROR)return "UPDATE STORE FAILED";
+ return wifi_update_status_text(s->update_status);
+}
+void native_init_text(const struct native_init_report*s,char out[INIT_REPORT_LEN]){
+ static const char fmt[]="VORA-INIT6 T=43 P=00 D=00 L=00 A=00 R=00 C=00 X=00 F=00 E=00 H=00 J=0000000000";
+ static const char hx[]="0123456789ABCDEF";
+ memcpy(out,fmt,sizeof fmt);
+ if(s){
+  out[72]=hx[(s->update_status>>4)&15];out[73]=hx[s->update_status&15];
+  out[74]=hx[(s->update_stage>>4)&15];out[75]=hx[s->update_stage&15];
+ }
+}
+void draw_native_init(const struct boot_info*b,const struct native_init_report*s){(void)b;(void)s;}
+
+static void test_update_url(void){
+ char out[WIFI_UPDATE_URL_MAX];uint8_t status=0xff;
+ /* Absent file: compiled fallback is used. */
+ setup_usb(1);
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==1);
+ assert(status==WU_IDLE);
+ assert(!strcmp(out,"http://192.0.2.10:8080/voramnia/"));
+
+ /* Valid one-line override, with LF and CRLF endings. */
+ setup_usb(1);
+ put_text_file("VORAMNIA/UPDATE.URL","http://192.0.2.20:9090/voramnia\n");
+ status=0xff;
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==1);
+ assert(status==WU_IDLE);
+ assert(!strcmp(out,"http://192.0.2.20:9090/voramnia"));
+ put_text_file("VORAMNIA/UPDATE.URL","http://192.0.2.21:9091/voramnia\r\n");
+ status=0xff;
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==1);
+ assert(status==WU_IDLE);
+ assert(!strcmp(out,"http://192.0.2.21:9091/voramnia"));
+ assert(node_bytes("VORAMNIA/UPDATE.URL",(const unsigned char*)"http://192.0.2.21:9091/voramnia\r\n",33));
+
+ /* https:// is refused honestly, not treated as malformed and not fetched. */
+ put_text_file("VORAMNIA/UPDATE.URL","https://192.0.2.20:9090/voramnia/\n");
+ status=0xff;out[0]='x';
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==0);
+ assert(status==WU_HTTPS_UNSUPPORTED);
+ assert(out[0]==0);
+
+ /* Malformed, multi-line, embedded-NUL, query, empty and untrimmed values. */
+ const char*bad[]={
+  "ftp://192.0.2.20/voramnia/\n","http://\n","http://192.0.2.20/voramnia/?x=1\n",
+  "http://192.0.2.20/voramnia/ \n","http://192.0.2.20/voramnia/\n\n",
+  "http://192.0.2.20/voramnia\nhttp://192.0.2.21/voramnia\n","\n","http://user@192.0.2.20/voramnia/\n"
+ };
+ for(size_t i=0;i<sizeof bad/sizeof bad[0];i++){
+  setup_usb(1);put_text_file("VORAMNIA/UPDATE.URL",bad[i]);status=0xff;out[0]='x';
+  assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==0);
+  assert(status==WU_BAD_URL);assert(out[0]==0);
+ }
+ setup_usb(1);
+ const unsigned char nul_url[]={ 'h','t','t','p',':','/','/','1','9','2','.','0','.','2','.','2','0','/','\n',0,'x' };
+ put_file("VORAMNIA/UPDATE.URL",nul_url,sizeof nul_url);
+ status=0xff;
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==0);
+ assert(status==WU_BAD_URL);
+
+ /* Oversized file (beyond the bounded read) and URL length at the limit. */
+ setup_usb(1);
+ unsigned char big[300];memset(big,'a',sizeof big);
+ memcpy(big,"http://",7);big[sizeof big-1]='\n';
+ put_file("VORAMNIA/UPDATE.URL",big,sizeof big);
+ status=0xff;
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==0);
+ assert(status==WU_BAD_URL);assert(out[0]==0);
+ setup_usb(1);
+ char long_url[256];memcpy(long_url,"http://192.0.2.20/",17);
+ for(size_t i=17;i<255;i++)long_url[i]='a';long_url[255]=0;
+ put_file("VORAMNIA/UPDATE.URL",(const unsigned char*)long_url,255);
+ status=0xff;
+ assert(efi_update_url_load((handle)&image,&system_table,out,sizeof out,&status)==0);
+ assert(status==WU_BAD_URL);assert(out[0]==0);
+}
+
+static void test_update_url_screen(void){
+ struct boot_info b;memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
+ /* A valid override is read at boot but nothing fetches on the W screen. */
+ setup_usb(1);
+ put_text_file("VORAMNIA/UPDATE.URL","http://192.0.2.55:8080/voramnia\r\n");
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==1);
+ assert(b.update_url_status==WU_IDLE);
+ queue_key(0x17,0x1b);preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(preboot_calls==0);
+ assert(strstr(console_text,"F: FETCH SIGNED UPDATE OVER WI-FI")!=0);
+
+ /* Manual F with a valid override still waits for credentials first. */
+ setup_usb(1);
+ put_text_file("VORAMNIA/UPDATE.URL","http://192.0.2.55:8080/voramnia\r\n");
+ memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==1);
+ queue_key(0,'f');queue_key(0x17,0x1b);queue_key(0x17,0x1b);preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(preboot_calls==0);
+ assert(strstr(console_text,"Wi-Fi update canceled. Nothing fetched.")!=0);
+
+ /* https override is refused on manual F before any card access. */
+ setup_usb(1);
+ put_text_file("VORAMNIA/UPDATE.URL","https://192.0.2.55:8443/voramnia/\n");
+ memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==0);
+ assert(b.update_url_status==WU_HTTPS_UNSUPPORTED);
+ queue_key(0,'f');queue_key(0x17,0x1b);preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(preboot_calls==0);
+ assert(strstr(console_text,"VORA-INIT6 T=43")!=0);
+ assert(strstr(console_text,"HTTPS NOT AVAILABLE - REFUSED")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
+ assert(node_bytes("VORAMNIA/INCOMING/BOOTX64.EFI",candidate_payload,256));
+
+ /* Oversized override is refused on manual F before any card access. */
+ setup_usb(1);
+ unsigned char huge[300];memset(huge,'b',sizeof huge);
+ memcpy(huge,"http://",7);huge[sizeof huge-1]='\n';
+ put_file("VORAMNIA/UPDATE.URL",huge,sizeof huge);
+ memset(&b,0,sizeof b);b.wlan_firmware=(const unsigned char*)1;
+ assert(efi_update_url_load((handle)&image,&system_table,b.update_url,sizeof b.update_url,&b.update_url_status)==0);
+ assert(b.update_url_status==WU_BAD_URL);
+ queue_key(0,'f');queue_key(0x17,0x1b);preboot_calls=0;
+ assert(efi_network_update_screen((handle)&image,&system_table,&b)==0);
+ assert(preboot_calls==0);
+ assert(strstr(console_text,"UPDATE URL INVALID - REFUSED")!=0);
+ assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
 }
 int main(void){
  /* Snapshot with both owner and factory keys must serve each key at its own
@@ -403,6 +567,8 @@ int main(void){
  assert(node_bytes("EFI/BOOT/BOOTX64.EFI",active_payload,256));
  scan_no_temps();
 
- puts("PASS: UEFI snapshot trust keys, invalid owner refusal, active file preserved on write/rename failure, and clean temp swap");
+ test_update_url();
+ test_update_url_screen();
+ puts("PASS: UEFI snapshot trust keys, UPDATE.URL override/fallback/refusals, manual-only screen, active file preserved on write/rename failure, and clean temp swap");
  return 0;
 }
