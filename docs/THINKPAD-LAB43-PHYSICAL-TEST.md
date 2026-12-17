@@ -1,10 +1,14 @@
 # Lab 43 physical test checklist (configurable UPDATE.URL build)
 
-Candidate: `/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-url-audit-candidate`
+Candidate: `/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-failure-audit-candidate`
 
-- `voramnia.img` SHA-256: `c7ccf4b373974e7a662f70530838bb9ec4bd2077c98be1fd5b12a3b5dbf160d9` (69206016 bytes)
-- `EFI/BOOT/BOOTX64.EFI` SHA-256: `fb93eeec801a3c2b57e9069969d40084c01e24108feaa1952531f02bd60ea590` (354816 bytes)
+- `voramnia.img` SHA-256: `28295493b533f0fd0fd7704626fe598bd07677d9eac0e9c01397659865acb0a0` (69206016 bytes)
+- `EFI/BOOT/BOOTX64.EFI` SHA-256: `5737aa245bf68476e91e5e3382f80cab1d42b82288bc0106101f21c4ce4883bb` (354816 bytes)
 - `VORAMNIA/FW8265.BIN` SHA-256: `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56` (2432528 bytes)
+
+**Superseded candidates (do not use for physical URL tests):**
+- `lab43-url-audit-candidate` (`voramnia.img` `c7ccf4b373974e7a662f70530838bb9ec4bd2077c98be1fd5b12a3b5dbf160d9`, `EFI/BOOT/BOOTX64.EFI` `fb93eeec801a3c2b57e9069969d40084c01e24108feaa1952531f02bd60ea590`) is superseded by this candidate.
+- `lab43-url-candidate` (`voramnia.img` `f2e279dbf47911f14a968fc533ad8ad2113f004088cd8ec82a911f8ceaf2c266`, `EFI/BOOT/BOOTX64.EFI` `d34f191910f803dc845fbf3201effacf8c46c8ec699058deb665d210a6e9c1b1`) is superseded by this candidate.
 
 **Use one dedicated spare USB drive. This erases that spare drive. Never write to the internal disk or the managed Trial 10 recovery USB. Keep the managed Trial 10 recovery USB untouched as the fallback.**
 
@@ -17,6 +21,16 @@ This build reads an optional `VORAMNIA/UPDATE.URL` text file at boot. If the fil
 - A malformed, multi-line, CR-only, BOM, non-ASCII, embedded-NUL, query, fragment, user-info, empty, oversized, directory, or unreadable value is refused as `UPDATE URL INVALID - REFUSED`.
 - If `VORAMNIA/UPDATE.URL` is present and bad, or the update store cannot be opened or read, the build refuses it and does not silently use the compiled fallback.
 - The URL is read only. It never starts a fetch or writes to the USB.
+
+This audited build keeps the same manual-only behavior and rollback path. Off-device tests and the 15-scenario OVMF gate cover server down, connection refused, timeout, slow and partial responses, truncated manifest and signature, wrong payload size, bad SHA-256, wrong PE, zero signature, bad version, missing `FW8265.BIN`, wrong firmware size, full or failing USB writes, read-only `UPDATE.URL`, corrupted or partial staged files, repeated **F** and repeated apply, and power loss between stage and apply or between apply and reboot. Every refusal leaves the active image and the factory Trial 10 copy unchanged and never starts an automatic fetch. If a fetch fails, expect a truthful detail and J code:
+
+- Connection reset: `UPDATE TCP FAILED`, `J=1B00070300`.
+- Timeout: `UPDATE FETCH TIMED OUT`, `J=1B00080700`.
+- Truncated or invalid HTTP response: `UPDATE HTTP RESPONSE INVALID`, `J=1B000C0700`.
+- Staging or apply with no free space: `NOT ENOUGH FREE SPACE - REFUSED`, `J=1B000D0B00` after a fetch or `J=00000D0B00` before card access.
+- Storage read or write failure: `STORAGE READ OR WRITE FAILED`, `J=1B000D0100`.
+- Bad or zero signature: `BAD SIGNATURE - REFUSED`. Wrong PE: `NOT AN X64 UEFI APP - REFUSED`. Wrong hash: `WRONG PACKAGE HASH - REFUSED`. Wrong size: `WRONG PACKAGE SIZE - REFUSED`. Bad version: `PACKAGE NOT NEWER THAN ACTIVE BUILD - REFUSED`.
+- Missing or bad `FW8265.BIN`: `8265 FIRMWARE MISSING OR HASH FAILED ON THIS USB. NOTHING FETCHED.` before credential entry. A wrong-size firmware file is refused in the same way.
 
 The candidate `USB-LAYOUT` is a base test layout with throwaway keys and no `UPDATE.URL`. For the local server fetch test, use the fresh test layout from `tools/omnivareth_update_server.py generate`. That layout has throwaway keys that match the package served by the local test server. Private test keys are deleted and real owner keys are never used.
 
@@ -33,7 +47,7 @@ Pick only the spare USB whole disk, for example `/dev/sdb` (`TRAN=usb`, correct 
 Set `SERVER_IP` to the chosen LAN IPv4 address of the server device. The server device must be another computer on the same LAN and must stay on while the ThinkPad reboots. A second laptop qualifies. Do not run the server on the same ThinkPad that will boot the test USB, because the server stops when that ThinkPad reboots.
 
 ```sh
-CAND=/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-url-audit-candidate
+CAND=/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-failure-audit-candidate
 TOOLS=/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/Voramnia/tools
 SERVER_IP=192.168.1.50
 rm -rf /tmp/vora-fetch-kit
@@ -82,7 +96,7 @@ Expect `48`. Replace the URL with the printed URL if you changed the host or por
 ## 4. Write the candidate image to the spare USB
 
 ```sh
-CAND=/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-url-audit-candidate
+CAND=/home/axlfrezen/.freebuff/worktrees/b1b1ea5c/77823a65ae0d82bb0224543d23cf27cf2363669762e4262e/lab43-failure-audit-candidate
 sha256sum "$CAND/voramnia.img"
 sudo dd if="$CAND/voramnia.img" of=/dev/sdX bs=4M conv=fsync status=progress
 sync
@@ -123,7 +137,7 @@ sync
 sudo umount /mnt/vora
 ```
 
-Expect EFI `fb93eeec801a3c2b57e9069969d40084c01e24108feaa1952531f02bd60ea590`, firmware `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`, and the exact `http://.../voramnia/` URL. Do not run `$CAND/USB-LAYOUT.sha256` against the generated server layout: that layout has fresh test keys and signatures. The candidate `USB-LAYOUT.sha256` is for the base candidate layout only.
+Expect EFI `5737aa245bf68476e91e5e3382f80cab1d42b82288bc0106101f21c4ce4883bb`, firmware `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`, and the exact `http://.../voramnia/` URL. Do not run `$CAND/USB-LAYOUT.sha256` against the generated server layout: that layout has fresh test keys and signatures. The candidate `USB-LAYOUT.sha256` is for the base candidate layout only.
 
 ## 7. Boot and run the manual fetch test
 
@@ -148,7 +162,7 @@ Expect EFI `fb93eeec801a3c2b57e9069969d40084c01e24108feaa1952531f02bd60ea590`, f
    - If the URL is valid but the server is down, the join/fetch fails with a detail such as `UPDATE HOST DNS FAILED`, `UPDATE TCP FAILED`, `UPDATE FETCH TIMED OUT`, or `UPDATE HTTP STATUS REFUSED`. Nothing is written to the USB.
    - If `UPDATE.URL` is absent, the compiled fallback `http://192.168.1.10:8080/voramnia/` is used. With no server at that address, the fetch fails and writes nothing.
    - If `DMA QUARANTINE - POWER OFF` or `DMA STOP UNCERTAIN. POWER OFF REQUIRED. NO USB WRITE.` shows, power off immediately.
-6. To apply the staged version 12 package, press **A**, then **Y**. Expect `SIGNED UPDATE APPLIED; POWER OFF TO BOOT IT` and `ACTIVE BOOT FILE CHANGED. POWER OFF TO BOOT IT.` Power off. Reconnect and boot the spare USB. Press **W** and expect `ACTIVE 12  FACTORY 10`. This confirms the fetched version 12 package is active. Do not press **A** without a staged package; expect `No verified staged package. Press F first.`
+6. To apply the staged version 12 package, press **A**, then **Y**. Expect `SIGNED UPDATE APPLIED. POWER OFF TO BOOT IT.` and `ACTIVE BOOT FILE CHANGED. POWER OFF TO BOOT IT.` Power off. Reconnect and boot the spare USB. Press **W** and expect `ACTIVE 12  FACTORY 10`. This confirms the fetched version 12 package is active. Do not press **A** without a staged package; expect `No verified staged package. Press F first.`
 
 ## 8. Restore Trial 10 and fallback
 

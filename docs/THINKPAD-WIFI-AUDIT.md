@@ -894,17 +894,31 @@ gate, `tests/test_iwl8265_persist_update_screen` for the T=43 report, exact
 J field, QR payload, Lab 43 USB-stage detail and masked prompt privacy
 (plus T=42 shared URL refusal report/detail text), and the extended
 loopback HTTP test for persistent stage, explicit owner apply, factory
-rollback, bad signature/hash refusal, interrupted fetch recovery and
-torn-stage recovery. `tests/test_omnivareth_update_server.py` runs the real
-Omnivareth generator and server subprocesses, then fetches, stages, applies,
-and restores the package through the real compiled client path, and checks
-the adversarial server/generator cases above. The existing
+rollback, bad signature/hash refusal, interrupted fetch recovery,
+server down, connection refused, timeout, slow and partial responses,
+truncated manifest and signature, wrong payload size, bad SHA-256, wrong
+PE, zero signature, bad version, missing `FW8265.BIN`, wrong firmware
+size, USB full and write errors, read-only `UPDATE.URL`, corrupted or
+partial staged files, repeated fetch and apply, and power loss between
+stage and apply or between apply and reboot.
+`tests/test_omnivareth_update_server.py` runs the real Omnivareth generator
+and server subprocesses, then fetches, stages, applies, and restores the
+package through the real compiled client path, and checks the adversarial
+server/generator cases above. The failure audit split connection-reset and
+truncated-response errors (`WU_TCP_FAILED` and `WU_BAD_RESPONSE`), mapped
+staging no-space and I/O errors to `WU_STORE_ERROR`, preserved update
+status and stage on a native transmit failure, and made `.OLD` cleanup
+best-effort after committed activation. The existing
 `signed_update_install.py` still covers torn stage and torn apply recovery,
-factory integrity and Trial 10 recovery. The Lab 43 build and full
-`make ... test` suite pass off-device. The OVMF gate passes all 13
-scenarios, including valid `UPDATE.URL` boot, compiled fallback without
-`UPDATE.URL`, `https://` refusal, malformed refusal, and oversized refusal.
-Pre-boot native 8265 hardware access on the real ThinkPad, the real UEFI USB
-writes, apply and boot of the new build remain unverified until the owner
-boots the candidate. The preserved Lab 38, Lab 39, Lab 40, Lab 41, Lab 42,
-old Lab 43 candidate folders and USB UPDATE 1 candidates remain untouched.
+free-space refusals, partial staged copies, factory integrity and Trial 10
+recovery. The Lab 43 build and full `make ... test` suite pass off-device.
+The OVMF gate passes all 15 scenarios, including valid `UPDATE.URL` boot,
+compiled fallback without `UPDATE.URL`, `https://` refusal, malformed
+refusal, oversized refusal, zero-signature refusal and wrong-firmware-size
+refusal. The newest candidate is `lab43-failure-audit-candidate`; both
+`lab43-url-audit-candidate` and `lab43-url-candidate` are superseded for
+physical URL tests. Pre-boot native 8265 hardware access on the real
+ThinkPad, the real UEFI USB writes, apply and boot of the new build remain
+unverified until the owner boots the candidate. The preserved Lab 38, Lab
+39, Lab 40, Lab 41, Lab 42, older Lab 43 candidate folders and USB UPDATE 1
+candidates remain untouched.
