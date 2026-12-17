@@ -915,10 +915,86 @@ recovery. The Lab 43 build and full `make ... test` suite pass off-device.
 The OVMF gate passes all 15 scenarios, including valid `UPDATE.URL` boot,
 compiled fallback without `UPDATE.URL`, `https://` refusal, malformed
 refusal, oversized refusal, zero-signature refusal and wrong-firmware-size
-refusal. The newest candidate is `lab43-failure-audit-candidate`; both
-`lab43-url-audit-candidate` and `lab43-url-candidate` are superseded for
-physical URL tests. Pre-boot native 8265 hardware access on the real
-ThinkPad, the real UEFI USB writes, apply and boot of the new build remain
-unverified until the owner boots the candidate. The preserved Lab 38, Lab
-39, Lab 40, Lab 41, Lab 42, older Lab 43 candidate folders and USB UPDATE 1
-candidates remain untouched.
+refusal. The newest candidate is `lab43-8265-model-candidate`; both
+`lab43-failure-audit-candidate`, `lab43-url-audit-candidate` and
+`lab43-url-candidate` are superseded for physical URL tests. Pre-boot native
+8265 hardware access on the real ThinkPad, the real UEFI USB writes, apply
+and boot of the new build remain unverified until the owner boots the
+candidate. The preserved Lab 38, Lab 39, Lab 40, Lab 41, Lab 42, existing
+Lab 43 candidate folders and USB UPDATE 1 candidates remain untouched.
+
+## Intel 8265 software model and host tests
+
+`tests/iwl8265_model.h` and `tests/iwl8265_model.c` add a reusable, test-only
+software model of the Intel 8265. No production source includes the model.
+It models the PCI configuration space and `0x8086:0x24fd` identity, owner
+command/BME transitions, BAR0 registers, PRPH/SCD windows, SRAM/DCCM/EXT
+upload windows used by the pinned API-36 image, DMA address windows and
+BME/DMAR guards, RX/TX descriptor rings, interrupt status/mask/clear, SW/hard
+reset, RF-kill straps, command/reply and firmware ALIVE delivery, and DMA
+containment. It is a software model: it does not prove physical ThinkPad
+behavior.
+
+`tests/test_iwl8265_model.c` runs the real host-compiled native driver sources
+against the model. Coverage includes:
+
+- PCI config and capability reads, owner command transitions
+  `0x0002 -> 0x0402 -> 0x0406`, BAR/MMIO guards, PRPH/SCD windows, DMA mapping
+  and DMAR identity/policy/containment guards.
+- The exact earlier ThinkPad `RX_POINTERS` failure point: after stopping RX,
+  descriptor, status, post and pointer writes must occur in the required
+  order; the model checks the logged register sequence and real DMA ring
+  values, rejects wrong order, stuck RX busy, bad RX/TX descriptors, and
+  upload timeouts.
+- SW/hard reset, RF-kill preflight, radio-blocked ALIVE, and interrupt
+  assert/mask/clear behavior.
+- Synthetic firmware ALIVE and NVM replies (seven NVM reads and board
+  profile), command queue and join TX queues 4/5, injected RX MPDUs to
+  `IWL_JOIN_DONE`, and dropped-reply abort containment.
+- Optional pinned real firmware path:
+  `./build/test_iwl8265_model /tmp/iwlwifi-8265-36.ucode` verifies the pinned
+  API-36 image (2432528 bytes, SHA-256
+  `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`),
+  uploads all 11 INIT chunks into the modeled SRAM windows, checks each
+  destination DMA copy, reaches ALIVE, verifies the RX page and clean
+  shutdown, and requires zero model faults or guard failures.
+
+The model exposed three production active-join bugs, now fixed:
+
+1. `src/iwl8265_cmd_hw.c`: `iwl8265_cmd_hw_join_tx` checked stale
+   `q->join_rd[qi]`; it now compares live `SCD_RD(qid)` with `slot`.
+2. `src/iwl8265_command.c`: `command_rx_page` dispatched join pages during
+   `IWL_CMD_PENDING`; it now runs `iwl8265_join_page` only in
+   `IWL_CMD_CAL_WAIT`, so command ACKs use the generic runtime reply path.
+3. `src/iwl8265_cmd_hw.c`: `iwl8265_cmd_hw_join_bind` now accepts
+   `IWL_CMD_DONE` or `IWL_CMD_IDLE` (runtime_session's `command_join` leaves
+   `IDLE`).
+
+Model commands and results:
+`make build/test_iwl8265_model && ./build/test_iwl8265_model` passes the
+register map, exact RX_POINTERS stop/prime, DMA guards, synthetic firmware
+ALIVE/NVM, join/TX/RX, timeout, bad descriptor, reset and RF-kill cases. The
+optional pinned-firmware command above also passes to ALIVE and verified
+shutdown. The full active-flag `make ... test` suite passes.
+
+These results come from the host software model only. Still requiring a real
+ThinkPad boot: physical PCIe link and DMA completion, real firmware ALIVE and
+shutdown, the hardware RX_POINTERS stop/prime timing, RF-kill straps,
+interrupt delivery, actual join/TX/RX with a real access point, and USB
+writes/apply/boot of the candidate EFI. The rebuilt candidate
+`lab43-8265-model-candidate` (existing candidate folders untouched) contains:
+
+- `EFI/BOOT/BOOTX64.EFI` SHA-256:
+  `a2768262fe515a3c428e711f985a40e4a55ce4cc1ad3a29d13b3e412049d1f83`
+  (354816 bytes)
+- `voramnia.img` SHA-256:
+  `aaf6d3c95aa8694df44d4684a82b08b36b7872c7b4cb65098cb45e36f4d844ad`
+  (69206016 bytes)
+- `VORAMNIA/FW8265.BIN` SHA-256:
+  `1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56`
+  (2432528 bytes)
+
+The new candidate layout has fresh throwaway test keys and both signed Trial
+10 recovery and signed active version 11; see its `PHYSICAL-TEST.md` for the
+manual test steps and `LAYOUT-INFO.txt` for checksums. Physical ThinkPad
+results remain pending.
