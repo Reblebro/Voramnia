@@ -283,8 +283,8 @@ static enum iwl_nvm_result runtime_reply(struct iwl8265_command*q,const uint8_t*
  if(!p||n<8||q->state!=IWL_CMD_PENDING||!q->producer||le16(p+6)!=q->producer-1)return IWL_NVM_IGNORE;
 #ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
  if(q->join){
-  if((le32(p)&0x3fffu)!=n-4||p[4]!=q->op||p[5]!=q->group||
-     !iwl8265_join_ack(q->join,p[4],p[5],p+8,n-8))goto bad;
+  if((le32(p)&0x3fffu)!=n-4)goto bad;
+  if(!iwl8265_join_ack(q->join,p[4],p[5],p+8,n-8)&&q->join->step!=IWL_JOIN_FAILED)goto bad;
   if(q->join->step==IWL_JOIN_DONE||q->join->step==IWL_JOIN_FAILED){q->state=IWL_CMD_DONE;return IWL_NVM_COMPLETE;}
   q->state=IWL_CMD_IDLE;return IWL_NVM_ACCEPTED;
  }

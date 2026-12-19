@@ -80,6 +80,22 @@ internal disk or the managed Trial 10 recovery USB.
    boot the USB again, and check `ACTIVE 12 FACTORY 10`. Test **R** then
    **Y** to restore the signed Trial 10 copy.
 
+## Open questions for the owner
+
+- Regular-firmware ALIVE with the radio blocked: the integrated INIT path
+  now maps a verified radio-blocked ALIVE to `IWL_INIT_RADIO_BLOCKED` /
+  `IWL_BOOT_RX_RADIO_BLOCKED` ("FIRMWARE REPLY - RADIO BLOCKED"). The runtime
+  path has no distinct result and still maps it to `IWL_RT_ALIVE` /
+  `IWL_BOOT_RT_NO_ALIVE` ("8265 REGULAR FIRMWARE NO REPLY"). Should the
+  runtime path get its own result/text, or stay generic?
+- DHCP NAK and DNS NXDOMAIN/bad replies are both mapped to
+  `IWL_JOIN_ERR_BAD_FRAME` and `WPA2 JOIN REJECTED` at `JOIN DHCP WAIT` /
+  `JOIN DNS WAIT`. Should these get distinct error codes and texts instead of
+  the existing `BAD_FRAME` path?
+- Join auth/assoc/EAPOL, DHCP, DNS, ICMP, update DNS and update TCP use a
+  fixed 4 retries (5 sends); update TCP RST uses 4 restarts (5 SYNs). Is that
+  fixed retry policy the intended behavior for every path?
+
 Still unverified on real hardware: physical PCIe link and DMA completion,
 real firmware ALIVE and shutdown, hardware RX_POINTERS timing, RF-kill
 straps, interrupt delivery, actual join/TX/RX with an access point, real UEFI

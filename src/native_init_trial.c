@@ -526,7 +526,7 @@ static int cmd_contain(void*ctx,uint64_t ep){
  const int restored=iwl8265_route_close(&t->route,0);
  return t->emergency==1&&restored;
 }
-static enum iwl8265_boot_result command_result(enum iwl_init_session_result r){
+enum iwl8265_boot_result native_init_command_result(enum iwl_init_session_result r){
  switch(r){
  case IWL_INIT_REJECTED:return IWL_BOOT_REJECTED;
  case IWL_INIT_DMA_UNAVAILABLE:return IWL_BOOT_NO_DMA;
@@ -534,6 +534,7 @@ static enum iwl8265_boot_result command_result(enum iwl_init_session_result r){
  case IWL_INIT_UPLOAD_FAILED:return IWL_BOOT_TRANSFER_FAILED;
  case IWL_INIT_NO_ALIVE:return IWL_BOOT_ALIVE_TIMEOUT;
  case IWL_INIT_INVALID_ALIVE:return IWL_BOOT_BAD_RX;
+ case IWL_INIT_RADIO_BLOCKED:return IWL_BOOT_RX_RADIO_BLOCKED;
  case IWL_INIT_COMMAND_FAILED:return IWL_BOOT_COMMAND_FAILED;
  case IWL_INIT_REPLY_TIMEOUT:return IWL_BOOT_COMMAND_TIMEOUT;
  case IWL_INIT_INVALID_BOARD:return IWL_BOOT_BAD_BOARD;
@@ -547,7 +548,7 @@ static enum iwl8265_boot_result command_result(enum iwl_init_session_result r){
 #endif
 
 #ifdef VORAMNIA_8265_RUNTIME_LAB
-static enum iwl8265_boot_result runtime_result(enum iwl_runtime_result r){
+enum iwl8265_boot_result native_init_runtime_result(enum iwl_runtime_result r){
  switch(r){
  case IWL_RT_REPLAYED:return IWL_BOOT_RT_REPLAYED;
  case IWL_RT_NO_DMA:return IWL_BOOT_NO_DMA;
@@ -696,7 +697,7 @@ static void native_firmware_run(const struct boot_info*b,struct pci_inventory*li
  struct iwl8265_scan_board board;
 #ifdef VORAMNIA_8265_RUNTIME_LAB
  if(runtime){
-  out->result=runtime_result(iwl8265_native_runtime_once(&t.dma,&runtime_session,&init_session,&init_ops,
+  out->result=native_init_runtime_result(iwl8265_native_runtime_once(&t.dma,&runtime_session,&init_session,&init_ops,
                     b->wlan_firmware,IWL8265_FIRMWARE_BYTES));
 #ifdef VORAMNIA_8265_SURVEY_LAB
   if(out->result==IWL_BOOT_SURVEY_READY)out->networks=runtime_session.view;
@@ -723,7 +724,7 @@ static void native_firmware_run(const struct boot_info*b,struct pci_inventory*li
 #endif
  }else
 #endif
- out->result=command_result(iwl8265_native_init_once(&t.dma,&init_session,&init_ops,
+ out->result=native_init_command_result(iwl8265_native_init_once(&t.dma,&init_session,&init_ops,
                     b->wlan_firmware,IWL8265_FIRMWARE_BYTES,&board));
 #else
  out->result=iwl8265_native_boot_once(&t.dma,&ops,b->wlan_firmware,IWL8265_FIRMWARE_BYTES);

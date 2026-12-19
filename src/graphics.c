@@ -274,6 +274,9 @@ static const char*init_label(const struct native_init_report*s){
  default:return "STARTUP DID NOT RUN";
  }
 }
+#ifdef VORAMNIA_8265_CONTINUE_LAB
+const char* native_init_screen_label(const struct native_init_report*s){return init_label(s);}
+#endif
 void draw_native_init(const struct boot_info*b,const struct native_init_report*s){
  fb=b;cx0=cy0=0;cx1=(int)b->width;cy1=(int)b->height;
  const int x=(cx1-680)/2,y=(cy1-414)/2;

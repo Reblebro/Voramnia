@@ -20,6 +20,7 @@ void iwl8265_init_rx_abort(struct iwl8265_init_rx*q){
 int iwl8265_init_rx_prepare(struct iwl8265_init_rx*q,void*memory,size_t n,uint64_t bus){
  if(!q||!separate((uintptr_t)q,sizeof(*q),(uintptr_t)memory,n))return 0;
  *q=(struct iwl8265_init_rx){0};
+ q->alive=IWL8265_ALIVE_INVALID;
  if(!memory||n!=IWL_INIT_RX_BYTES||((uintptr_t)memory&(IWL_RX_PAGE-1u))||
     !dma_range(bus,n))return 0;
  q->memory=memory;q->bus=bus;
@@ -103,7 +104,9 @@ static int open_commands(struct iwl8265_init_rx*q,struct iwl8265_command*c,unsig
    const unsigned len=tag&0x3fffu;
    if((tag&0x3f0000u)||len<4||len>IWL_RX_PAGE-at-4)goto failed;
    if(p[at+4]==1&&p[at+5]==0&&(p[at+7]&0x80)){
-    if(iwl8265_rx_alive(p+at,len+4u)!=IWL8265_ALIVE_OK||
+    const enum iwl8265_alive_state alive=iwl8265_rx_alive(p+at,len+4u);
+    q->alive=alive;
+    if(alive!=IWL8265_ALIVE_OK||
        (scheduler&&(!scheduler(ctx,&scd)||!scd)))goto failed;
     if(!iwl8265_command_begin(c,image,profile,p+at,len+4,scd,low,high,
                               b->tx,b->tx_bytes,b->tx_bus,b->nvm,b->nvm_bytes))goto failed;

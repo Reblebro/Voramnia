@@ -293,6 +293,10 @@ MODEL_TEST_SOURCES := tests/test_iwl8265_model.c tests/iwl8265_model.c $(filter-
 build/test_iwl8265_model: $(MODEL_TEST_SOURCES) tests/iwl8265_model.h $(wildcard src/*.h)
 	mkdir -p build
 	$(HOSTCC) $(HOST_TEST_CFLAGS) -DVORAMNIA_8265_CAL_LAB -DVORAMNIA_8265_RUNTIME_LAB -DVORAMNIA_8265_RUNTIME_ONLY -DVORAMNIA_8265_SURVEY_LAB -DVORAMNIA_8265_JOIN_LAB -DVORAMNIA_8265_ACTIVE_JOIN_LAB -Isrc -Itests $(MODEL_TEST_SOURCES) -o $@
+FAILURE_PATH_TEST_SOURCES := tests/test_iwl8265_failure_paths.c $(filter-out tests/test_iwl8265_model.c,$(MODEL_TEST_SOURCES)) src/graphics.c src/native_init_trial.c src/report_qr.c src/wifi_update.c src/signed_update.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c
+build/test_iwl8265_failure_paths: $(FAILURE_PATH_TEST_SOURCES) tests/iwl8265_model.h $(wildcard src/*.h)
+	mkdir -p build
+	$(HOSTCC) -O2 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -DVORAMNIA_USB_TRIAL -DVORAMNIA_NATIVE_8265_LAB -DVORAMNIA_NATIVE_8265_TRIAL -DVORAMNIA_8265_DMA_PREFLIGHT -DVORAMNIA_8265_INIT_TRIAL -DVORAMNIA_8265_COMMAND_LAB -DVORAMNIA_8265_CAL_LAB -DVORAMNIA_8265_RUNTIME_LAB -DVORAMNIA_8265_SURVEY_LAB -DVORAMNIA_8265_ROUTE_DETAIL_LAB -DVORAMNIA_8265_FIXED_SLOT_LAB -DVORAMNIA_8265_BRIDGE_IRQ_LAB -DVORAMNIA_8265_CONTINUE_LAB -DVORAMNIA_8265_JOIN_LAB -DVORAMNIA_8265_ACTIVE_JOIN_LAB -DVORAMNIA_8265_NET_UPDATE_LAB -DVORAMNIA_8265_PERSIST_UPDATE_LAB -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional -Isrc -Itests $(FAILURE_PATH_TEST_SOURCES) -o $@
 build/test_iwl8265_active_join_screen: tests/test_iwl8265_join_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c $(wildcard src/*.h)
 	mkdir -p build
 	cc -O2 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -DVORAMNIA_USB_TRIAL -DVORAMNIA_NATIVE_8265_LAB -DVORAMNIA_NATIVE_8265_TRIAL -DVORAMNIA_8265_DMA_PREFLIGHT -DVORAMNIA_8265_INIT_TRIAL -DVORAMNIA_8265_COMMAND_LAB -DVORAMNIA_8265_CAL_LAB -DVORAMNIA_8265_RUNTIME_LAB -DVORAMNIA_8265_SURVEY_LAB -DVORAMNIA_8265_ROUTE_DETAIL_LAB -DVORAMNIA_8265_FIXED_SLOT_LAB -DVORAMNIA_8265_BRIDGE_IRQ_LAB -DVORAMNIA_8265_CONTINUE_LAB -DVORAMNIA_8265_JOIN_LAB -DVORAMNIA_8265_ACTIVE_JOIN_LAB -Isrc tests/test_iwl8265_join_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c -o $@
@@ -334,7 +338,7 @@ test-8265-init-session: build/test_iwl8265_cmd_hw
 	test -n "$(IWL8265_FIRMWARE)"
 	./build/test_iwl8265_cmd_hw "$(IWL8265_FIRMWARE)"
 
-test: all build/test_iwl8265_cmd_hw build/test_iwl8265_model build/test_iwl8265_active_join_screen build/test_iwl8265_active_join build/test_uefi_signed_update $(NET_UPDATE_TEST_DEPS) $(PERSIST_UPDATE_TEST_DEPS)
+test: all build/test_iwl8265_cmd_hw build/test_iwl8265_model build/test_iwl8265_failure_paths build/test_iwl8265_active_join_screen build/test_iwl8265_active_join build/test_uefi_signed_update $(NET_UPDATE_TEST_DEPS) $(PERSIST_UPDATE_TEST_DEPS)
 	python3 tests/test_gate.py
 	python3 tests/test_try_voramnia.py
 	python3 tests/test_owner_vm.py
@@ -398,6 +402,7 @@ test: all build/test_iwl8265_cmd_hw build/test_iwl8265_model build/test_iwl8265_
 	./build/test_iwl8265_active_join_screen
 	./build/test_iwl8265_active_join
 	./build/test_iwl8265_model
+	./build/test_iwl8265_failure_paths
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_wifi_credentials.c src/wifi_credentials.c src/wifi_crypto.c -o build/test_wifi_credentials
 	./build/test_wifi_credentials
 	cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_wifi_join_offline.c src/wifi_crypto.c src/wifi_credentials.c src/wifi_join.c src/wifi_dhcp.c src/wifi_dns.c src/wifi_net.c -o build/test_wifi_join_offline

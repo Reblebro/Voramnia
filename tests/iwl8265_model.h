@@ -73,7 +73,7 @@ struct iwl8265_model {
  unsigned allow_dma,service_latency_us,alive_delay_us,require_uploads,required_uploads;
  unsigned uploads_pending,upload_count,uploads_stalled,drop_reply,auto_alive,alive_sent;
  unsigned alive_radio_blocked,rf_killed,leftover_rx,stuck_rx_busy,stall_tx_idle;
- unsigned stall_stop_master,corrupt_tx_descriptor;
+ unsigned stall_stop_master,corrupt_tx_descriptor,refuse_add_sta;
  uint32_t rx_config,rx_status,rx_timer;
  uint32_t rx_descriptor_reg,rx_status_reg;
  uint32_t upload_dest,upload_dma_low,upload_high_len,upload_descriptor,upload_length;

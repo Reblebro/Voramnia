@@ -299,13 +299,13 @@ static int http_feed(struct wifi_update*u,const uint8_t*p,size_t n){
  if(u->http_state==HTTP_DONE){fail(u,WU_BAD_RESPONSE);return 0;}
  if(u->http_state==HTTP_BODY)return body_feed(u,p,n);
  if(u->http_state!=HTTP_HEADER)return 0;
+ if(u->stage<WU_STAGE_HTTP_HEADER)u->stage=WU_STAGE_HTTP_HEADER;
  size_t take=n;
  if(u->header_len+take>sizeof u->header)take=sizeof u->header-u->header_len;
  copy(u->header+u->header_len,p,take);u->header_len+=take;
  const int end=header_end(u->header,u->header_len);
  if(end<0){
   if(u->header_len==sizeof u->header||take<n){fail(u,WU_BAD_RESPONSE);return 0;}
-  if(u->stage<WU_STAGE_HTTP_HEADER)u->stage=WU_STAGE_HTTP_HEADER;
   return 1;
  }
  const size_t header_bytes=(size_t)end+4;

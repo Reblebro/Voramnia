@@ -212,7 +212,10 @@ int iwl8265_cmd_hw_join_tx(struct iwl8265_cmd_hw*q){
  if(!q||q->phase!=IWL_CMD_HW_ACTIVE||!q->join||!q->join_ready||
     q->cmd->state!=IWL_CMD_IDLE)return 0;
  struct iwl_join_tx tx;
- if(!iwl8265_join_next_tx(q->join,&tx))return refuse(q);
+ if(!iwl8265_join_next_tx(q->join,&tx)){
+  if(q->join->step==IWL_JOIN_DONE){q->cmd->state=IWL_CMD_DONE;return 1;}
+  return refuse(q);
+ }
  const unsigned qi=tx.queue==5?1u:0u;
  const unsigned qid=tx.queue;
  const unsigned slot=q->join_wr[qi];

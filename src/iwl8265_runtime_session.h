@@ -53,4 +53,8 @@ enum { IWL_RT_SURVEY_US=3000000 };
 enum iwl_runtime_result iwl8265_runtime_run(struct iwl8265_runtime_session*,
  struct iwl8265_init_session*,const struct iwl8265_runtime_memory*,
  const struct iwl8265_init_ops*,const void*,size_t);
+#ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
+/* Map a terminal join error to the report result without losing the stage. */
+enum iwl_runtime_result iwl8265_join_failure_result(const struct iwl8265_join_transport*);
+#endif
 #endif

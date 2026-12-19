@@ -75,7 +75,7 @@ static enum iwl_runtime_result scan(struct iwl8265_runtime_session*rt,
 }
 #endif
 #ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
-static enum iwl_runtime_result join_failure(const struct iwl8265_join_transport*j){
+enum iwl_runtime_result iwl8265_join_failure_result(const struct iwl8265_join_transport*j){
  if(j->error==IWL_JOIN_ERR_TIMEOUT)return IWL_RT_JOIN_ACTIVE_TIMEOUT;
  if(j->error==IWL_JOIN_ERR_REJECTED||j->error==IWL_JOIN_ERR_BAD_MIC||
     j->error==IWL_JOIN_ERR_WRONG_SECURITY||j->error==IWL_JOIN_ERR_REPLAY||
@@ -117,7 +117,7 @@ static enum iwl_runtime_result join_run(struct iwl8265_runtime_session*rt,
 #endif
  for(unsigned iter=0;iter<limit&&*budget;iter++){
   if(rt->join.step==IWL_JOIN_DONE)return IWL_RT_JOIN_ACTIVE_DONE;
-  if(rt->join.step==IWL_JOIN_FAILED)return join_failure(&rt->join);
+  if(rt->join.step==IWL_JOIN_FAILED)return iwl8265_join_failure_result(&rt->join);
   if(iwl8265_join_command_ready(&rt->join)){
    if(hw->cmd->state==IWL_CMD_CAL_WAIT)hw->cmd->state=IWL_CMD_IDLE;
    if(hw->cmd->state!=IWL_CMD_IDLE)return IWL_RT_JOIN_ACTIVE_FAILED;
@@ -141,7 +141,7 @@ static enum iwl_runtime_result join_run(struct iwl8265_runtime_session*rt,
     }
    }
    if(r==IWL_NVM_IGNORE)return IWL_RT_JOIN_ACTIVE_TIMEOUT;
-   if(rt->join.step==IWL_JOIN_FAILED)return join_failure(&rt->join);
+   if(rt->join.step==IWL_JOIN_FAILED)return iwl8265_join_failure_result(&rt->join);
    continue;
   }
   if(iwl8265_join_tx_ready(&rt->join)){
@@ -167,7 +167,7 @@ static enum iwl_runtime_result join_run(struct iwl8265_runtime_session*rt,
     if(iwl8265_cmd_hw_poll(hw)==IWL_NVM_ERROR)return IWL_RT_JOIN_ACTIVE_FAILED;
     if(rt->join.step!=before){changed=1;break;}
    }
-   if(!changed&&!iwl8265_join_timeout(&rt->join))return join_failure(&rt->join);
+   if(!changed&&!iwl8265_join_timeout(&rt->join))return iwl8265_join_failure_result(&rt->join);
    continue;
   }
   return IWL_RT_JOIN_ACTIVE_FAILED;
@@ -309,7 +309,7 @@ retire:
 #endif
 #endif
 #ifdef VORAMNIA_8265_ACTIVE_JOIN_LAB
- rt->join_stage=(uint8_t)rt->join.step;
+ rt->join_stage=(uint8_t)iwl8265_join_reported_stage(&rt->join);
  rt->join_error=rt->join.error;
 #ifdef VORAMNIA_8265_NET_UPDATE_LAB
  rt->update_status=rt->join.update_status;

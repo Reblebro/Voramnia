@@ -313,9 +313,17 @@ static int build_command_reply(struct iwl8265_model*m,const uint8_t*req,size_t r
  const unsigned op=req[0],group=req[1];
  if(op==0x88&&group==0)return build_nvm_reply(m,req,req_len,resp,cap,resp_len);
  unsigned payload=0;
- uint8_t body[4]={0,0,0,0};
- if(op==0x18||op==0x17){payload=4;body[0]=1;}
- else if(op==0x1d&&req_len>=8){payload=4;body[2]=req[6];body[3]=req[7];}
+ uint8_t body[220]={0};
+ if(op==0xc8&&group==0&&req_len>=28){
+  /* Survey world-domain read: 51 channels, all 20 MHz on 2.4 GHz. */
+  payload=220;body[4]='Z';body[5]='Z';put32(body+12,51);
+  for(unsigned i=0;i<51;i++)put16(body+16+4*i,0x0101);
+ }else if(op==0x18||op==0x17){
+  payload=4;body[0]=1;
+  /* Join ADD_STA has group 0, length 52 and a zero tid_disable high byte;
+     survey AUX shares opcode/group/length but has 0xffff at payload[2..3]. */
+  if(op==0x18&&m->refuse_add_sta&&req_len==52&&req[7]==0)body[0]=0;
+ }else if(op==0x1d&&req_len>=8){payload=4;body[2]=req[6];body[3]=req[7];}
  else if(op==0x28||op==0x08||group!=0){payload=0;}
  else{ /* generic empty legacy acknowledgement for other documented commands */
   payload=0;

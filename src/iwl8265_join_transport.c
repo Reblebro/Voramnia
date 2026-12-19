@@ -13,8 +13,13 @@ static void u16(uint8_t*p,unsigned v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
 static void u32(uint8_t*p,uint32_t v){u16(p,v&65535u);u16(p+2,v>>16);}
 static void copy(uint8_t*d,const uint8_t*s,size_t n){for(size_t i=0;i<n;i++)d[i]=s[i];}
 static void fail(struct iwl8265_join_transport*j,enum iwl_join_error e){
+ if(j->step!=IWL_JOIN_FAILED)j->failed_step=(uint8_t)j->step;
  j->step=IWL_JOIN_FAILED;j->error=(uint8_t)e;j->pending=0;
  wifi_join_wipe(&j->join);
+}
+enum iwl_join_step iwl8265_join_reported_stage(const struct iwl8265_join_transport*j){
+ if(!j)return IWL_JOIN_FAILED;
+ return j->step==IWL_JOIN_FAILED?(enum iwl_join_step)j->failed_step:j->step;
 }
 static enum iwl_join_error map_join(enum wifi_join_error e){
  switch(e){
@@ -48,6 +53,10 @@ static uint8_t update_stage_value(const struct wifi_update*u){
  if(u->status==WU_STAGED||u->status==WU_VERIFY_REFUSED||u->status==WU_STORE_ERROR)
   return u->su_status;
  return u->stage;
+}
+static void update_failed(struct iwl8265_join_transport*j,uint8_t status,uint8_t stage){
+ j->update_status=status;j->update_stage=stage;
+ j->step=IWL_JOIN_DONE;j->error=IWL_JOIN_ERR_NONE;j->pending=0;
 }
 int iwl8265_join_set_update(struct iwl8265_join_transport*j,const struct wifi_update_request*req){
  if(!j||!req||!req->url||!req->payload||!req->payload_cap||!req->stage)return 0;
@@ -305,8 +314,8 @@ int iwl8265_join_next_tx(struct iwl8265_join_transport*j,struct iwl_join_tx*tx){
  case IWL_JOIN_UPDATE_TCP_TX: {
   uint8_t ip[1500];size_t ilen=0;
   if(!wifi_update_next_tx(&j->update,ip,sizeof ip,&ilen)){
-   j->update_status=j->update.status;j->update_stage=update_stage_value(&j->update);
-   goto bad;
+   update_failed(j,j->update.status,update_stage_value(&j->update));
+   return 0;
   }
   if(!encrypted_wrap(tx,j->bssid,j->sta,0x0800,ip,ilen))goto bad;
   if(wifi_update_has_tx(&j->update))j->step=IWL_JOIN_UPDATE_TCP_TX;
@@ -360,7 +369,8 @@ static int ipv4_rx(struct iwl8265_join_transport*j,const uint8_t*payload,size_t 
     j->step=IWL_JOIN_DONE;return 1;
    }
    j->update_request.local_ip=j->dhcp.lease.address;
-   wifi_update_begin(&j->update,&j->update.url,&j->update_request);
+   struct wifi_update_url update_url=j->update.url; /* begin() zeroes j->update */
+   wifi_update_begin(&j->update,&update_url,&j->update_request);
    if(j->update.status!=WU_FETCHING){
     j->update_status=j->update.status;j->update_stage=update_stage_value(&j->update);
     j->step=IWL_JOIN_DONE;return 1;
@@ -414,10 +424,7 @@ static int ipv4_rx(struct iwl8265_join_transport*j,const uint8_t*payload,size_t 
  if(j->step==IWL_JOIN_UPDATE_DNS_WAIT){
   if(sport!=53||dport!=53001)return 0;
   const enum wifi_dns_error e=wifi_dns_rx(&j->update_dns,data,n);
-  if(e!=WIFI_DNS_OK){
-   j->update_status=WU_DNS_FAILED;j->update_stage=WU_STAGE_DNS;
-   fail(j,e==WIFI_DNS_TIMEOUT?IWL_JOIN_ERR_TIMEOUT:IWL_JOIN_ERR_BAD_FRAME);return -1;
-  }
+  if(e!=WIFI_DNS_OK){update_failed(j,WU_DNS_FAILED,WU_STAGE_DNS);return 1;}
   wifi_update_set_ip(&j->update,j->update_dns.address);
   if(j->update.status!=WU_FETCHING||!j->update.has_ip){
    j->update_status=j->update.status;j->update_stage=update_stage_value(&j->update);
@@ -480,7 +487,10 @@ int iwl8265_join_page(struct iwl8265_join_transport*j,const void*page,size_t n){
   if(tag==0x55550000u)return 1;
   const size_t count=tag&0x3fffu;
   if((tag&0x3f0000u)||count<4||count>n-i-4)return 0;
-  if(iwl8265_join_rx_frame(j,p+i+4,count)<0)return 0;
+  if(iwl8265_join_rx_frame(j,p+i+4,count)<0){
+   if(j->step==IWL_JOIN_FAILED)return 1;
+   return 0;
+  }
   i+=(count+4+63u)&~63u;
  }
  return 1;
@@ -509,15 +519,11 @@ int iwl8265_join_timeout(struct iwl8265_join_transport*j){
   j->step=IWL_JOIN_ICMP_TX;return 1;
 #ifdef VORAMNIA_8265_NET_UPDATE_LAB
  case IWL_JOIN_UPDATE_DNS_WAIT:
-  if(!wifi_dns_timeout(&j->update_dns)){
-   j->update_status=WU_DNS_FAILED;j->update_stage=WU_STAGE_DNS;
-   fail(j,IWL_JOIN_ERR_TIMEOUT);return 0;
-  }
+  if(!wifi_dns_timeout(&j->update_dns)){update_failed(j,WU_DNS_FAILED,WU_STAGE_DNS);return 1;}
   j->step=IWL_JOIN_UPDATE_DNS_TX;return 1;
  case IWL_JOIN_UPDATE_TCP_WAIT:
   if(!wifi_update_timeout(&j->update)){
-   j->update_status=j->update.status;j->update_stage=update_stage_value(&j->update);
-   fail(j,IWL_JOIN_ERR_TIMEOUT);return 0;
+   update_failed(j,j->update.status,update_stage_value(&j->update));return 1;
   }
   j->step=IWL_JOIN_UPDATE_TCP_TX;return 1;
 #endif

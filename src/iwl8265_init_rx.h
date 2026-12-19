@@ -9,6 +9,7 @@ struct iwl8265_init_rx {
  uint64_t bus;
  uint32_t descriptor_reg,status_reg;
  unsigned next,posted,staged,valid;
+ enum iwl8265_alive_state alive; /* Last verified ALIVE, including radio-blocked. */
  struct iwl8265_command *command;
 };
 struct iwl8265_init_command_buffers {

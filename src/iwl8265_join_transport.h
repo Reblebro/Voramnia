@@ -78,7 +78,7 @@ struct iwl8265_join_transport {
  uint8_t assoc_id[2];
  uint64_t epoch;
  unsigned pending,tx_count;
- uint8_t op,group,error;
+ uint8_t op,group,error,failed_step;
  enum iwl_join_step step;
 #ifdef VORAMNIA_8265_NET_UPDATE_LAB
  struct wifi_dns update_dns;
@@ -104,5 +104,6 @@ int iwl8265_join_next_tx(struct iwl8265_join_transport*,struct iwl_join_tx*);
 int iwl8265_join_rx_frame(struct iwl8265_join_transport*,const void*,size_t);
 int iwl8265_join_page(struct iwl8265_join_transport*,const void*,size_t);
 int iwl8265_join_timeout(struct iwl8265_join_transport*);
+enum iwl_join_step iwl8265_join_reported_stage(const struct iwl8265_join_transport*);
 void iwl8265_join_wipe(struct iwl8265_join_transport*);
 #endif

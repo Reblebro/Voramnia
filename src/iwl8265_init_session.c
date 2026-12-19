@@ -70,6 +70,9 @@ static enum iwl_init_session_result calibrate(struct iwl8265_init_session*s,
  return IWL_INIT_CAL_FAILED;
 }
 #endif
+enum iwl_init_session_result iwl8265_init_alive_result(enum iwl8265_alive_state alive){
+ return alive==IWL8265_ALIVE_RADIO_BLOCKED?IWL_INIT_RADIO_BLOCKED:IWL_INIT_INVALID_ALIVE;
+}
 enum iwl_init_session_result iwl8265_init_session_run(struct iwl8265_init_session*s,
  const struct iwl8265_init_memory*m,const struct iwl8265_init_ops*o,
  const void*fw,size_t n,struct iwl8265_scan_board*out){
@@ -129,7 +132,7 @@ enum iwl_init_session_result iwl8265_init_session_run(struct iwl8265_init_sessio
   }
   const int ready=iwl8265_init_rx_open_live_commands(&rx,&command,&profile,o->sram_start,
                        o->sram_end,&cb,observe_scd,&source);
-  if(ready<0){result=IWL_INIT_INVALID_ALIVE;goto stop;}
+  if(ready<0){result=iwl8265_init_alive_result(rx.alive);goto stop;}
   if(ready>0)break;
  }
  if(!rx.command)goto stop;

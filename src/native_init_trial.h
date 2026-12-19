@@ -48,6 +48,12 @@ int native_init_quarantined(const struct native_init_report*);
 /* Lab 40 takes credentials only from local private input. */
 void native_init_join_run(const struct boot_info*,struct pci_inventory*,struct vm*,struct physmem*,
                           int,int,const struct wifi_credentials*,struct native_init_report*);
+#ifdef VORAMNIA_8265_COMMAND_LAB
+enum iwl8265_boot_result native_init_command_result(enum iwl_init_session_result);
+#endif
+#ifdef VORAMNIA_8265_RUNTIME_LAB
+enum iwl8265_boot_result native_init_runtime_result(enum iwl_runtime_result);
+#endif
 void native_init_join_credentials_failed(struct native_init_report*,int unavailable);
 #ifdef VORAMNIA_8265_NET_UPDATE_LAB
 void native_init_join_update_run(const struct boot_info*,struct pci_inventory*,struct vm*,struct physmem*,
@@ -61,6 +67,7 @@ const char* native_init_update_note(const struct native_init_report*);
  /* Lab 39 reports the exact post-ALIVE stage while preserving older reports. */
 enum iwl8265_link_stage native_init_stage_for_result(enum iwl8265_boot_result,enum iwl8265_link_stage);
 const char* native_init_screen_detail(const struct native_init_report*);
+const char* native_init_screen_label(const struct native_init_report*);
 #endif
 void draw_native_init(const struct boot_info*,const struct native_init_report*);
 #endif

@@ -16,7 +16,7 @@ enum iwl_init_session_result {
  IWL_INIT_UPLOAD_FAILED, IWL_INIT_NO_ALIVE, IWL_INIT_INVALID_ALIVE,
  IWL_INIT_COMMAND_FAILED, IWL_INIT_REPLY_TIMEOUT, IWL_INIT_INVALID_BOARD,
  IWL_INIT_BOARD_READY, IWL_INIT_QUARANTINED, IWL_INIT_CALIBRATED,
- IWL_INIT_CAL_FAILED, IWL_INIT_CAL_TIMEOUT
+ IWL_INIT_CAL_FAILED, IWL_INIT_CAL_TIMEOUT, IWL_INIT_RADIO_BLOCKED
 };
 struct iwl8265_init_windows {
  struct iwl_boot_window rx,stage,tx,byte_count;
@@ -82,4 +82,6 @@ struct iwl8265_init_session {
 enum iwl_init_session_result iwl8265_init_session_run(
  struct iwl8265_init_session*,const struct iwl8265_init_memory*,
  const struct iwl8265_init_ops*,const void*,size_t,struct iwl8265_scan_board*);
+/* Distinguish a verified radio-blocked ALIVE from an unreadable reply. */
+enum iwl_init_session_result iwl8265_init_alive_result(enum iwl8265_alive_state);
 #endif
