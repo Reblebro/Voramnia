@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include "wifi_update.h"
 #include "wifi_net.h"
+#include "persist_update.h"
 
 struct host_io { const char *root; const char *tear_path; size_t tear_bytes; int free_override; uint64_t free_value; };
 
@@ -89,9 +90,14 @@ static int stage_cb(void*ctx,const unsigned char*manifest,size_t manifest_len,
  if(payload_len>SIGNED_UPDATE_PAYLOAD_LIMIT)return SU_BAD_SIZE;
  if(!write_file(h,"VORAMNIA/INCOMING/manifest.bin",manifest,manifest_len))return SU_IO_ERROR;
  if(!write_file(h,"VORAMNIA/INCOMING/manifest.sig",sig,sig_len))return SU_IO_ERROR;
- if(!write_file(h,"VORAMNIA/INCOMING/BOOTX64.EFI",payload,payload_len))return SU_IO_ERROR;
  struct signed_update_io io={h,read_file,write_file,write_file,free_bytes};
- return (int)signed_update_stage(&io,workspace,SIGNED_UPDATE_WORKSPACE_SIZE,report);
+ enum persist_update_status ps=persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,
+  payload,payload_len,workspace,PERSIST_UPDATE_WORKSPACE_SIZE);
+ if(ps!=PU_OK)return SU_IO_ERROR;
+ ps=persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"VORAMNIA/INCOMING/BOOTX64.EFI",
+  workspace,PERSIST_UPDATE_WORKSPACE_SIZE,0);
+ if(ps!=PU_APPLIED)return SU_IO_ERROR;
+ return (int)signed_update_stage(&io,workspace,PERSIST_UPDATE_WORKSPACE_SIZE,report);
 }
 
 static const char*su_name(enum signed_update_status s){
@@ -217,7 +223,7 @@ int main(int argc,char**argv){
   fprintf(stderr,"usage: wifi_update_host --url URL --root DIR [--tear PATH:N] [--free-bytes N]\n");return 2;
  }
  struct host_io h={root,tear?tear_path:0,tear_bytes,free_override,free_value};
- workspace=malloc(SIGNED_UPDATE_WORKSPACE_SIZE);
+ workspace=malloc(PERSIST_UPDATE_WORKSPACE_SIZE);
  unsigned char*payload=malloc(SIGNED_UPDATE_PAYLOAD_LIMIT);
  if(!workspace||!payload){fprintf(stderr,"allocation failed\n");return 3;}
  struct wifi_update_url url;

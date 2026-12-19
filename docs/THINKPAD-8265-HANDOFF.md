@@ -96,6 +96,23 @@ internal disk or the managed Trial 10 recovery USB.
   fixed 4 retries (5 sends); update TCP RST uses 4 restarts (5 SYNs). Is that
   fixed retry policy the intended behavior for every path?
 
+## Persistent update staging format
+
+The software persistent fetch path now stages the downloaded payload at
+`VORAMNIA/STAGING/BOOTX64.EFI.PST` with a 48-byte little-endian header:
+magic `VORASTG1`, uint32 format version `1`, uint32 payload length (maximum
+2 MiB), and the 32-byte SHA-256 of the payload, followed by the payload bytes.
+The file must be exactly 48 + payload length bytes. `persist_update.c` writes
+from the start of the path (a repeat run overwrites, it never appends), reads
+the record back and compares it, and refuses a short write, read-back mismatch,
+checksum mismatch, over-limit length, truncated leftover, or invalid header with
+a distinct result and text. Applying verifies the staged record before it
+replaces the incoming target; on refusal the old target blob stays in place and
+the update is not marked applied. `tests/test_persist_update.c` covers the good
+write/read-back, short write, corrupted middle byte, over-limit length,
+truncated leftover, second run, read-back mismatch, and failed target write
+cases. Real UEFI USB writes still remain unverified on hardware.
+
 Still unverified on real hardware: physical PCIe link and DMA completion,
 real firmware ALIVE and shutdown, hardware RX_POINTERS timing, RF-kill
 straps, interrupt delivery, actual join/TX/RX with an access point, real UEFI

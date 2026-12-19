@@ -8,6 +8,7 @@
 #include "update_manifest.h"
 #include "native_update_store.h"
 #include "native_preboot.h"
+#include "persist_update.h"
 #include "monocypher-ed25519.h"
 
 /* Host mock of the exact EFI_FILE_PROTOCOL/EFI_SIMPLE_FILE_SYSTEM_PROTOCOL
@@ -714,6 +715,11 @@ static void test_update_screen_flow(void){
  assert(strstr(console_text,"SIGNED UPDATE APPLIED. POWER OFF TO BOOT IT.")!=0);
  assert(node_bytes("EFI/BOOT/BOOTX64.EFI",candidate_payload,256));
  assert(node_bytes("VORAMNIA/UPDATE.URL",(const unsigned char*)url_text,sizeof url_text-1));
+ int staging_node=node_path_index(PERSIST_UPDATE_STAGING_PATH);
+ assert(staging_node>0&&nodes[staging_node].len==PERSIST_UPDATE_HEADER_SIZE+256);
+ assert(!memcmp(nodes[staging_node].data,PERSIST_UPDATE_MAGIC,8));
+ assert(nodes[staging_node].data[12]==0x00&&nodes[staging_node].data[13]==0x01);
+ assert(!memcmp(nodes[staging_node].data+PERSIST_UPDATE_HEADER_SIZE,candidate_payload,256));
  assert_factory_intact();assert_staged_candidate();scan_no_temps();
 
  /* USB full during persistence is refused with SU_NO_SPACE detail and J code. */

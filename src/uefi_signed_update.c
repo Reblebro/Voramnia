@@ -13,6 +13,7 @@
 #include "graphics.h"
 #include "native_preboot.h"
 #include "native_update_store.h"
+#include "persist_update.h"
 #endif
 
 #if defined(VORAMNIA_SIGNED_USB_UPDATE) || defined(VORAMNIA_8265_NET_UPDATE_LAB)
@@ -455,13 +456,31 @@ static int pending_stage_cb(void *ctx,const unsigned char *manifest,size_t manif
  report->status=SU_STAGED;
  return SU_STAGED;
 }
+static enum signed_update_status persist_failure_status(enum persist_update_status ps){
+ switch(ps){
+ case PU_TOO_LARGE:return SU_STAGE_TOO_LARGE;
+ case PU_SHORT_WRITE:return SU_STAGE_SHORT_WRITE;
+ case PU_READBACK_MISMATCH:return SU_STAGE_READBACK_MISMATCH;
+ case PU_BAD_CHECKSUM:return SU_STAGE_BAD_CHECKSUM;
+ case PU_TRUNCATED:return SU_STAGE_TRUNCATED;
+ case PU_BAD_HEADER:return SU_STAGE_BAD_HEADER;
+ case PU_NOT_STAGED:return SU_NOT_STAGED;
+ case PU_IO_ERROR:return SU_IO_ERROR;
+ default:return SU_IO_ERROR;
+ }
+}
 static enum signed_update_status efi_persist_pending(struct efi_store *store,unsigned char *workspace,
  struct pending_update *p,struct signed_update_report *report){
  if(!store||!workspace||!p||!report||!p->ready||!p->payload)return SU_NOT_STAGED;
  if(!write_file(store,"VORAMNIA/INCOMING/manifest.bin",p->manifest,p->manifest_len))return SU_IO_ERROR;
  if(!write_file(store,"VORAMNIA/INCOMING/manifest.sig",p->sig,p->sig_len))return SU_IO_ERROR;
- if(!write_file(store,"VORAMNIA/INCOMING/BOOTX64.EFI",p->payload,p->payload_len))return SU_IO_ERROR;
- return signed_update_stage(&store->io,workspace,SIGNED_UPDATE_WORKSPACE_SIZE,report);
+ enum persist_update_status ps=persist_update_write(&store->io,PERSIST_UPDATE_STAGING_PATH,
+  p->payload,p->payload_len,workspace,PERSIST_UPDATE_WORKSPACE_SIZE);
+ if(ps!=PU_OK)return persist_failure_status(ps);
+ ps=persist_update_apply(&store->io,PERSIST_UPDATE_STAGING_PATH,"VORAMNIA/INCOMING/BOOTX64.EFI",
+  workspace,PERSIST_UPDATE_WORKSPACE_SIZE,0);
+ if(ps!=PU_APPLIED)return persist_failure_status(ps);
+ return signed_update_stage(&store->io,workspace,PERSIST_UPDATE_WORKSPACE_SIZE,report);
 }
 static int efi_fetch_credentials(struct system_table *s,struct boot_info *b,struct wifi_credentials *creds){
  if(!s||!b||!creds)return 0;
@@ -512,7 +531,7 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
  allocate_pool_fn alloc=(allocate_pool_fn)s->boot->fn[5];
  free_pool_fn release=(free_pool_fn)s->boot->fn[6];
  unsigned char *workspace=0;
- if(!alloc||!release||EFI_ERROR(alloc(4,SIGNED_UPDATE_WORKSPACE_SIZE,(void**)&workspace))||!workspace){
+ if(!alloc||!release||EFI_ERROR(alloc(4,PERSIST_UPDATE_WORKSPACE_SIZE,(void**)&workspace))||!workspace){
   say(s,L"UPDATE WORKSPACE UNAVAILABLE. NOTHING WRITTEN.\r\n");
   store_close(&store);return 0;
  }

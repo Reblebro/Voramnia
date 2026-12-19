@@ -188,7 +188,7 @@ SOURCES += uefi_signed_offer
 build/uefi_relay_lab.obj: $(LAB_KEY_H)
 endif
 ifeq ($(SIGNED_USB_UPDATE),1)
-SOURCES += signed_update uefi_signed_update
+SOURCES += signed_update uefi_signed_update persist_update
 ifeq ($(NATIVE_8265_RUNTIME_LAB),1)
 else
 SOURCES += freestanding_fill
@@ -303,15 +303,15 @@ build/test_iwl8265_active_join_screen: tests/test_iwl8265_join_screen.c src/grap
 build/test_iwl8265_net_update_screen: tests/test_iwl8265_join_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c $(wildcard src/*.h)
 	mkdir -p build
 	cc -O2 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -DVORAMNIA_USB_TRIAL -DVORAMNIA_NATIVE_8265_LAB -DVORAMNIA_NATIVE_8265_TRIAL -DVORAMNIA_8265_DMA_PREFLIGHT -DVORAMNIA_8265_INIT_TRIAL -DVORAMNIA_8265_COMMAND_LAB -DVORAMNIA_8265_CAL_LAB -DVORAMNIA_8265_RUNTIME_LAB -DVORAMNIA_8265_SURVEY_LAB -DVORAMNIA_8265_ROUTE_DETAIL_LAB -DVORAMNIA_8265_FIXED_SLOT_LAB -DVORAMNIA_8265_BRIDGE_IRQ_LAB -DVORAMNIA_8265_CONTINUE_LAB -DVORAMNIA_8265_JOIN_LAB -DVORAMNIA_8265_ACTIVE_JOIN_LAB -DVORAMNIA_8265_NET_UPDATE_LAB -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional -Isrc tests/test_iwl8265_join_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o $@
-build/test_uefi_signed_update: tests/test_uefi_signed_update.c src/uefi_signed_update.c src/signed_update.c src/native_update_store.c src/update_manifest.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c $(wildcard src/*.h)
+build/test_uefi_signed_update: tests/test_uefi_signed_update.c src/uefi_signed_update.c src/signed_update.c src/persist_update.c src/native_update_store.c src/update_manifest.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c $(wildcard src/*.h)
 	mkdir -p build
-	$(HOSTCC) $(HOST_TEST_CFLAGS) -Wno-misleading-indentation -fshort-wchar -DVORAMNIA_USB_TRIAL -DVORAMNIA_SIGNED_USB_UPDATE -DVORAMNIA_8265_INIT_TRIAL -DVORAMNIA_8265_JOIN_LAB -DVORAMNIA_8265_ACTIVE_JOIN_LAB -DVORAMNIA_8265_NET_UPDATE_LAB -DVORAMNIA_8265_PERSIST_UPDATE_LAB -DVORAMNIA_UPDATE_URL='"http://192.0.2.10:8080/voramnia/"' -Isrc -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional tests/test_uefi_signed_update.c src/uefi_signed_update.c src/signed_update.c src/native_update_store.c src/update_manifest.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o $@
+	$(HOSTCC) $(HOST_TEST_CFLAGS) -Wno-misleading-indentation -fshort-wchar -DVORAMNIA_USB_TRIAL -DVORAMNIA_SIGNED_USB_UPDATE -DVORAMNIA_8265_INIT_TRIAL -DVORAMNIA_8265_JOIN_LAB -DVORAMNIA_8265_ACTIVE_JOIN_LAB -DVORAMNIA_8265_NET_UPDATE_LAB -DVORAMNIA_8265_PERSIST_UPDATE_LAB -DVORAMNIA_UPDATE_URL='"http://192.0.2.10:8080/voramnia/"' -Isrc -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional tests/test_uefi_signed_update.c src/uefi_signed_update.c src/signed_update.c src/persist_update.c src/native_update_store.c src/update_manifest.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o $@
 build/test_wifi_update: tests/test_wifi_update.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c $(wildcard src/*.h)
 	mkdir -p build
 	$(HOSTCC) $(HOST_TEST_CFLAGS) -Isrc tests/test_wifi_update.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c -o $@
-build/wifi_update_host: tests/wifi_update_host.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c $(wildcard src/*.h)
+build/wifi_update_host: tests/wifi_update_host.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/persist_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c $(wildcard src/*.h)
 	mkdir -p build
-	$(HOSTCC) $(HOST_TEST_CFLAGS) -Isrc -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional tests/wifi_update_host.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o $@
+	$(HOSTCC) $(HOST_TEST_CFLAGS) -Isrc -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional tests/wifi_update_host.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/persist_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o $@
 build/test_usb_trial_menu: tests/test_usb_trial_menu.c src/usb_trial_menu.c $(wildcard src/*.h)
 	mkdir -p build
 	$(HOSTCC) $(HOST_TEST_CFLAGS) -fshort-wchar -DVORAMNIA_USB_TRIAL -DVORAMNIA_SIGNED_USB_UPDATE -DVORAMNIA_8265_NET_UPDATE_LAB -DVORAMNIA_8265_PERSIST_UPDATE_LAB -Isrc tests/test_usb_trial_menu.c src/usb_trial_menu.c -o $@
@@ -454,6 +454,8 @@ test: all build/test_iwl8265_cmd_hw build/test_iwl8265_model build/test_iwl8265_
 	python3 tests/test_offline_mailbox.py
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional tests/test_signed_update.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o build/test_signed_update
 	./build/test_signed_update
+	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_persist_update.c src/persist_update.c src/update_manifest.c -o build/test_persist_update
+	./build/test_persist_update
 	./build/test_uefi_signed_update
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional tests/signed_update_host.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o build/signed_update_host
 	python3 tests/test_signed_update_install.py
