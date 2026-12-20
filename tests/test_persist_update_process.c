@@ -1281,107 +1281,135 @@ static void fuzz_expect_report(const char *root,uint32_t seed,const char *point,
  fuzz_require(got==pos&&!memcmp(actual,expected,pos),seed,point,"BOOT.RPT is complete and matches BOOT.LOG");
  expect_absent(root,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH);
 }
-static const char *const fuzz_clean_names[]={"BOOT.LOG","BOOT.RPT"};
 static const char *const fuzz_apply_names[]={"BOOT.LOG","BOOT.RPT","BOOTX64.EFI.PST","PREV.BIN"};
 static const char *const fuzz_recovery_names[]={"APPLIED.MKR","BOOT.LOG","BOOT.RPT","PREV.BIN"};
 static const char *const fuzz_final_names[]={"APPLIED.MKR","BOOT.LOG","BOOT.RPT"};
 static const char *const fuzz_incoming_clean[]={"BOOTX64.EFI"};
 static const char *const fuzz_incoming_temp[]={"BOOTX64.EFI","BOOTX64.EFI.TMP"};
+static void fuzz_expect_applied_clean(const char *root){
+ expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_final_names,3);
+ expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
+ expect_target_version(root,new_payload,2);
+ assert_marker_payload(root,new_payload,PAYLOAD_LEN);
+ expect_absent(root,PERSIST_UPDATE_PREV_PATH);
+ expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
+ expect_absent(root,TARGET_TEMP_PATH);
+}
 static void fuzz_check_contents(const char *root,uint32_t seed,const char *point,
  const struct fuzz_plan *plan,int phase){
  expect_absent(root,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH);
  expect_absent(root,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+ if(plan->point==FUZZ_KILL_AFTER_REPORT){
+  fuzz_expect_applied_clean(root);
+  return;
+ }
  if(phase==0){
-  if(plan->point==FUZZ_KILL_AFTER_REPORT){
-   expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_clean_names,2);
-   expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
-   expect_raw_target(root);
-   expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
-   expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
-   expect_absent(root,PERSIST_UPDATE_PREV_PATH);
+  expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_apply_names,4);
+  int has_temp=plan->point==FUZZ_KILL_PARTIAL_TEMP||
+   plan->point==FUZZ_KILL_AFTER_WRITE_BEFORE_FSYNC||
+   plan->point==FUZZ_KILL_AFTER_FSYNC_BEFORE_RENAME;
+  expect_dir_names(root,"VORAMNIA/INCOMING",has_temp?fuzz_incoming_temp:fuzz_incoming_clean,
+                   has_temp?2u:1u);
+  assert_record_payload(root,PERSIST_UPDATE_STAGING_PATH,new_payload,PAYLOAD_LEN);
+  assert_record_payload(root,PERSIST_UPDATE_PREV_PATH,old_payload,PAYLOAD_LEN);
+  expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
+  if(plan->point==FUZZ_KILL_AFTER_RENAME){
    expect_absent(root,TARGET_TEMP_PATH);
+   expect_target_version(root,new_payload,2);
   }else{
-   expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_apply_names,4);
-   int has_temp=plan->point==FUZZ_KILL_PARTIAL_TEMP||
-    plan->point==FUZZ_KILL_AFTER_WRITE_BEFORE_FSYNC||
-    plan->point==FUZZ_KILL_AFTER_FSYNC_BEFORE_RENAME;
-   expect_dir_names(root,"VORAMNIA/INCOMING",has_temp?fuzz_incoming_temp:fuzz_incoming_clean,
-                    has_temp?2u:1u);
-   assert_record_payload(root,PERSIST_UPDATE_STAGING_PATH,new_payload,PAYLOAD_LEN);
-   assert_record_payload(root,PERSIST_UPDATE_PREV_PATH,old_payload,PAYLOAD_LEN);
-   expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
-   if(plan->point==FUZZ_KILL_AFTER_RENAME){
+   expect_raw_target(root);
+   unsigned char full[TARGET_RECORD_LEN];
+   build_target_record_prefix(new_payload,PAYLOAD_LEN,full,sizeof full);
+   if(plan->point==FUZZ_KILL_BEFORE_TEMP){
     expect_absent(root,TARGET_TEMP_PATH);
-    expect_target_version(root,new_payload,2);
+   }else if(plan->point==FUZZ_KILL_PARTIAL_TEMP){
+    unsigned char buf[TARGET_RECORD_LEN];
+    size_t got=0;
+    assert(read_optional(root,TARGET_TEMP_PATH,buf,sizeof buf,&got));
+    fuzz_require(plan->partial_bytes>0&&plan->partial_bytes<TARGET_RECORD_LEN,seed,point,"partial temp length is partial");
+    fuzz_require(got==plan->partial_bytes&&!memcmp(buf,full,got),seed,point,"partial temp is an exact record prefix");
+    struct disk_update_io d;
+    init_io(&d,root);
+    size_t verify_len=0;
+    fuzz_require(persist_update_verify(&d.io,TARGET_TEMP_PATH,workspace,sizeof workspace,&verify_len)!=PU_OK,
+                 seed,point,"partial temp never verifies as a real record");
    }else{
-    expect_raw_target(root);
-    unsigned char full[TARGET_RECORD_LEN];
-    build_target_record_prefix(new_payload,PAYLOAD_LEN,full,sizeof full);
-    if(plan->point==FUZZ_KILL_BEFORE_TEMP){
-     expect_absent(root,TARGET_TEMP_PATH);
-    }else if(plan->point==FUZZ_KILL_PARTIAL_TEMP){
-     unsigned char buf[TARGET_RECORD_LEN];
-     size_t got=0;
-     assert(read_optional(root,TARGET_TEMP_PATH,buf,sizeof buf,&got));
-     fuzz_require(plan->partial_bytes>0&&plan->partial_bytes<TARGET_RECORD_LEN,seed,point,"partial temp length is partial");
-     fuzz_require(got==plan->partial_bytes&&!memcmp(buf,full,got),seed,point,"partial temp is an exact record prefix");
-     struct disk_update_io d;
-     init_io(&d,root);
-     size_t verify_len=0;
-     fuzz_require(persist_update_verify(&d.io,TARGET_TEMP_PATH,workspace,sizeof workspace,&verify_len)!=PU_OK,
-                  seed,point,"partial temp never verifies as a real record");
-    }else{
-     unsigned char buf[TARGET_RECORD_LEN];
-     size_t got=0;
-     assert(read_optional(root,TARGET_TEMP_PATH,buf,sizeof buf,&got));
-     fuzz_require(got==TARGET_RECORD_LEN&&!memcmp(buf,full,sizeof full),seed,point,"complete temp is the full new record");
-     struct disk_update_io d;
-     init_io(&d,root);
-     size_t verify_len=0;
-     fuzz_require(persist_update_verify(&d.io,TARGET_TEMP_PATH,workspace,sizeof workspace,&verify_len)==PU_OK&&
-                  verify_len==PAYLOAD_LEN,seed,point,"complete temp verifies as the new record");
-    }
+    unsigned char buf[TARGET_RECORD_LEN];
+    size_t got=0;
+    assert(read_optional(root,TARGET_TEMP_PATH,buf,sizeof buf,&got));
+    fuzz_require(got==TARGET_RECORD_LEN&&!memcmp(buf,full,sizeof full),seed,point,"complete temp is the full new record");
+    struct disk_update_io d;
+    init_io(&d,root);
+    size_t verify_len=0;
+    fuzz_require(persist_update_verify(&d.io,TARGET_TEMP_PATH,workspace,sizeof workspace,&verify_len)==PU_OK&&
+                 verify_len==PAYLOAD_LEN,seed,point,"complete temp verifies as the new record");
    }
   }
   return;
  }
  if(phase==1){
-  if(plan->point==FUZZ_KILL_AFTER_REPORT){
-   expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_clean_names,2);
-   expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
-   expect_raw_target(root);
-   expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
-   expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
-   expect_absent(root,PERSIST_UPDATE_PREV_PATH);
-   expect_absent(root,TARGET_TEMP_PATH);
-  }else{
-   expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_recovery_names,4);
-   expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
-   expect_target_version(root,old_payload,2);
-   assert_marker_payload(root,old_payload,PAYLOAD_LEN);
-   assert_record_payload(root,PERSIST_UPDATE_PREV_PATH,old_payload,PAYLOAD_LEN);
-   expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
-   expect_absent(root,TARGET_TEMP_PATH);
-  }
-  return;
- }
- if(plan->point==FUZZ_KILL_AFTER_REPORT){
-  expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_clean_names,2);
-  expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
-  expect_raw_target(root);
-  expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
-  expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
-  expect_absent(root,PERSIST_UPDATE_PREV_PATH);
-  expect_absent(root,TARGET_TEMP_PATH);
- }else{
-  expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_final_names,3);
+  expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_recovery_names,4);
   expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
   expect_target_version(root,old_payload,2);
   assert_marker_payload(root,old_payload,PAYLOAD_LEN);
-  expect_absent(root,PERSIST_UPDATE_PREV_PATH);
+  assert_record_payload(root,PERSIST_UPDATE_PREV_PATH,old_payload,PAYLOAD_LEN);
   expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
   expect_absent(root,TARGET_TEMP_PATH);
+  return;
  }
+ expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_final_names,3);
+ expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
+ expect_target_version(root,old_payload,2);
+ assert_marker_payload(root,old_payload,PAYLOAD_LEN);
+ expect_absent(root,PERSIST_UPDATE_PREV_PATH);
+ expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
+ expect_absent(root,TARGET_TEMP_PATH);
+}
+static int target_record_matches(const char *root,const unsigned char *payload,unsigned char out_hash[32]){
+ struct disk_update_io d;
+ init_io(&d,root);
+ size_t verified=0;
+ if(persist_update_verify(&d.io,TARGET_PATH,workspace,sizeof workspace,&verified)!=PU_OK)return 0;
+ if(verified!=PAYLOAD_LEN)return 0;
+ if(get_le32_bytes(workspace+8)!=PERSIST_UPDATE_VERSION)return 0;
+ update_sha256(payload,PAYLOAD_LEN,out_hash);
+ return !memcmp(workspace+16,out_hash,32);
+}
+static int marker_record_matches(const char *root,const unsigned char hash[32]){
+ unsigned char buf[PERSIST_UPDATE_MARKER_SIZE];
+ size_t got=0;
+ if(!read_optional(root,PERSIST_UPDATE_MARKER_PATH,buf,sizeof buf,&got))return 0;
+ if(got!=PERSIST_UPDATE_MARKER_SIZE)return 0;
+ if(memcmp(buf,PERSIST_UPDATE_MARKER_MAGIC,8))return 0;
+ if(get_le32_bytes(buf+8)!=PERSIST_UPDATE_MARKER_VERSION)return 0;
+ return !memcmp(buf+12,hash,32);
+}
+static void fuzz_check_applied_invariant(const char *root,uint32_t seed,const char *point,
+ const struct persist_update_boot_entry *entries,size_t count){
+ unsigned char new_digest[32];
+ update_sha256(new_payload,PAYLOAD_LEN,new_digest);
+ int log_applied=0;
+ for(size_t i=0;i<count;i++){
+  if(entries[i].code==PU_OK&&!memcmp(entries[i].payload_hash,new_digest,8))
+   log_applied=1;
+ }
+ unsigned char target_hash[32]={0};
+ int target_new=target_record_matches(root,new_payload,target_hash);
+ unsigned char report[PERSIST_UPDATE_BOOT_REPORT_CAP+1024u];
+ size_t got=0;
+ int have_report=read_optional(root,PERSIST_UPDATE_BOOT_REPORT_PATH,report,sizeof report-1u,&got);
+ int report_ok=0;
+ if(have_report){
+  report[got]=0;
+  if(strstr((const char*)report,"status=PU_OK\n"))report_ok=1;
+ }
+ if(log_applied||(report_ok&&target_new)){
+  fuzz_require(target_new,seed,point,"applied claim has the matching target record");
+  fuzz_require(marker_record_matches(root,new_digest),seed,point,"applied claim has the matching APPLIED.MKR record");
+  fuzz_require(marker_record_matches(root,target_hash),seed,point,"APPLIED.MKR hash matches target record");
+ }
+ if(report_ok&&target_new)
+  fuzz_require(log_applied,seed,point,"BOOT.RPT applied claim has the matching BOOT.LOG PU_OK record");
 }
 static void fuzz_check_ok_and_target(const char *root,uint32_t seed,const char *point,
  const struct fuzz_plan *plan,int phase,
@@ -1391,13 +1419,21 @@ static void fuzz_check_ok_and_target(const char *root,uint32_t seed,const char *
   expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
   assert_record_payload(root,PERSIST_UPDATE_STAGING_PATH,new_payload,PAYLOAD_LEN);
  }
+ if(plan->point==FUZZ_KILL_AFTER_REPORT){
+  for(size_t i=0;i<count;i++){
+   if(entries[i].code==PU_OK)
+    fuzz_require(!memcmp(entries[i].payload_hash,new_hash,8),seed,point,"after-report PU_OK record hash is the applied new target");
+  }
+  fuzz_require(count>0&&entries[count-1].code==PU_OK,seed,point,"after-report latest log record is PU_OK");
+  return;
+ }
  for(size_t i=0;i<count;i++){
   if(entries[i].code==PU_OK){
-   fuzz_require(phase>=1&&plan->point!=FUZZ_KILL_AFTER_REPORT,seed,point,"PU_OK is reported only after recovery");
+   fuzz_require(phase>=1,seed,point,"PU_OK is reported only after recovery");
    fuzz_require(!memcmp(entries[i].payload_hash,old_hash,8),seed,point,"PU_OK record hash matches target record");
   }
  }
- if(phase>=1&&plan->point!=FUZZ_KILL_AFTER_REPORT){
+ if(phase>=1){
   unsigned char target[1024];
   size_t got=0;
   read_required(root,TARGET_PATH,target,sizeof target,&got);
@@ -1439,8 +1475,8 @@ static int child_boot_apply_fuzz(const char *root,unsigned point,size_t partial_
   d.kill_after_rename_to=TARGET_PATH;
   break;
  case FUZZ_KILL_AFTER_REPORT:
-  d.kill_after_rename_from=PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH;
-  d.kill_after_rename_to=PERSIST_UPDATE_BOOT_REPORT_PATH;
+  /* Arm only after apply completes, so the kill lands after the report that
+   * says the update was applied, not after the first boot report. */
   break;
  default:
   return 60;
@@ -1451,9 +1487,17 @@ static int child_boot_apply_fuzz(const char *root,unsigned point,size_t partial_
   return 61;
  if(persist_update_write(&d.io,PERSIST_UPDATE_STAGING_PATH,new_payload,sizeof new_payload,
                          workspace,sizeof workspace)!=PU_OK)return 62;
- (void)persist_update_apply(&d.io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
-                            workspace,sizeof workspace,&len);
- return 63;
+ enum persist_update_status applied=persist_update_apply(&d.io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                                                        workspace,sizeof workspace,&len);
+ if((enum fuzz_kill_point)point==FUZZ_KILL_AFTER_REPORT){
+  if(applied!=PU_APPLIED)return 63;
+  d.kill_after_rename_from=PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH;
+  d.kill_after_rename_to=PERSIST_UPDATE_BOOT_REPORT_PATH;
+  if(persist_update_boot_report(&d.io,TARGET_PATH,workspace,sizeof workspace,&len,&selfcheck)!=PU_OK)
+   return 64;
+  return 65;
+ }
+ return 66;
 }
 static int spawn_child_code(const char *subcommand,const char *root){
  pid_t pid=fork();
@@ -1490,6 +1534,24 @@ static void spawn_fuzz_killed_child(const char *root,unsigned point,size_t parti
  assert(WIFSIGNALED(status));
  assert(WTERMSIG(status)==SIGKILL);
 }
+static const char *fuzz_proof_for(unsigned point){
+ switch((enum fuzz_kill_point)point){
+ case FUZZ_KILL_BEFORE_TEMP:
+  return "apply-reached-before-temp;restored-prev;final-clean";
+ case FUZZ_KILL_PARTIAL_TEMP:
+  return "apply-reached-partial-temp-not-real;restored-prev;final-clean";
+ case FUZZ_KILL_AFTER_WRITE_BEFORE_FSYNC:
+  return "apply-reached-temp-written-unflushed;restored-prev;final-clean";
+ case FUZZ_KILL_AFTER_FSYNC_BEFORE_RENAME:
+  return "apply-reached-temp-fsynced-before-rename;restored-prev;final-clean";
+ case FUZZ_KILL_AFTER_RENAME:
+  return "apply-reached-target-renamed-unmarked;restored-prev;final-clean";
+ case FUZZ_KILL_AFTER_REPORT:
+  return "apply-reached-target+marker-durable;report-last;boot2-pu-ok-clean";
+ default:
+  return "MISS-never-reached-apply";
+ }
+}
 static void fuzz_run_seed(const struct fuzz_plan *plan){
  uint32_t seed=plan->seed;
  const char *point=fuzz_kill_names[plan->point];
@@ -1503,30 +1565,41 @@ static void fuzz_run_seed(const struct fuzz_plan *plan){
  struct expected_entry expected[PERSIST_UPDATE_BOOT_LOG_SLOTS];
  size_t expected_count=0;
  add_expected_seq(expected,&expected_count,1u,PU_NO_BACKUP,zero_hash,0);
+ if(plan->point==FUZZ_KILL_AFTER_REPORT){
+  add_expected_seq(expected,&expected_count,2u,PU_SC_REMOVED_ORPHAN_PST,new_hash,0);
+  add_expected_seq(expected,&expected_count,3u,PU_SC_REMOVED_PREV,new_hash,0);
+  add_expected_seq(expected,&expected_count,4u,PU_OK,new_hash,0);
+ }
  expect_boot_log(root,expected,expected_count);
  struct persist_update_boot_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
  size_t count=fuzz_validate_log(root,seed,point,entries);
- fuzz_expect_report(root,seed,point,entries,count,PU_NO_BACKUP,PU_SC_CLEAN);
+ if(plan->point==FUZZ_KILL_AFTER_REPORT)
+  fuzz_expect_report(root,seed,point,entries,count,PU_OK,PU_SC_REMOVED_PREV);
+ else
+  fuzz_expect_report(root,seed,point,entries,count,PU_NO_BACKUP,PU_SC_CLEAN);
  fuzz_check_contents(root,seed,point,plan,0);
  fuzz_check_ok_and_target(root,seed,point,plan,0,entries,count);
+ fuzz_check_applied_invariant(root,seed,point,entries,count);
  int st2=spawn_child_code("boot-code",root);
  int st3=0;
  if(plan->point==FUZZ_KILL_AFTER_REPORT){
-  fuzz_require(st2==(int)PU_NO_BACKUP,seed,point,"recovery boot after a report kill reports PU_NO_BACKUP");
-  add_expected_seq(expected,&expected_count,2u,PU_NO_BACKUP,zero_hash,0);
+  fuzz_require(st2==(int)PU_OK,seed,point,"boot 2 after a report kill finds the complete applied update and reports PU_OK");
+  add_expected_seq(expected,&expected_count,5u,PU_OK,new_hash,0);
   expect_boot_log(root,expected,expected_count);
   count=fuzz_validate_log(root,seed,point,entries);
-  fuzz_expect_report(root,seed,point,entries,count,PU_NO_BACKUP,PU_SC_CLEAN);
+  fuzz_expect_report(root,seed,point,entries,count,PU_OK,PU_SC_CLEAN);
   fuzz_check_contents(root,seed,point,plan,1);
   fuzz_check_ok_and_target(root,seed,point,plan,1,entries,count);
+  fuzz_check_applied_invariant(root,seed,point,entries,count);
   st3=spawn_child_code("boot-code",root);
-  fuzz_require(st3==(int)PU_NO_BACKUP,seed,point,"final boot after a report kill stays PU_NO_BACKUP");
-  add_expected_seq(expected,&expected_count,3u,PU_NO_BACKUP,zero_hash,0);
+  fuzz_require(st3==(int)PU_OK,seed,point,"boot 3 after a report kill stays PU_OK clean");
+  add_expected_seq(expected,&expected_count,6u,PU_OK,new_hash,0);
   expect_boot_log(root,expected,expected_count);
   count=fuzz_validate_log(root,seed,point,entries);
-  fuzz_expect_report(root,seed,point,entries,count,PU_NO_BACKUP,PU_SC_CLEAN);
+  fuzz_expect_report(root,seed,point,entries,count,PU_OK,PU_SC_CLEAN);
   fuzz_check_contents(root,seed,point,plan,2);
   fuzz_check_ok_and_target(root,seed,point,plan,2,entries,count);
+  fuzz_check_applied_invariant(root,seed,point,entries,count);
  }else{
   fuzz_require(st2==(int)PU_RESTORED_PREV,seed,point,"recovery boot reports PU_RESTORED_PREV");
   add_expected_seq(expected,&expected_count,2u,PU_SC_REMOVED_ORPHAN_PST,old_hash,0);
@@ -1537,6 +1610,7 @@ static void fuzz_run_seed(const struct fuzz_plan *plan){
   fuzz_expect_report(root,seed,point,entries,count,PU_RESTORED_PREV,PU_SC_KEPT_PREV_IN_USE);
   fuzz_check_contents(root,seed,point,plan,1);
   fuzz_check_ok_and_target(root,seed,point,plan,1,entries,count);
+  fuzz_check_applied_invariant(root,seed,point,entries,count);
   st3=spawn_child_code("boot-code",root);
   fuzz_require(st3==(int)PU_OK,seed,point,"final boot reports PU_OK");
   add_expected_seq(expected,&expected_count,5u,PU_SC_REMOVED_PREV,old_hash,0);
@@ -1546,6 +1620,7 @@ static void fuzz_run_seed(const struct fuzz_plan *plan){
   fuzz_expect_report(root,seed,point,entries,count,PU_OK,PU_SC_REMOVED_PREV);
   fuzz_check_contents(root,seed,point,plan,2);
   fuzz_check_ok_and_target(root,seed,point,plan,2,entries,count);
+  fuzz_check_applied_invariant(root,seed,point,entries,count);
  }
  char partial_buf[32];
  if(plan->point==FUZZ_KILL_PARTIAL_TEMP){
@@ -1554,9 +1629,10 @@ static void fuzz_run_seed(const struct fuzz_plan *plan){
  }else{
   strcpy(partial_buf,"-");
  }
- printf("seed=%u kill=%s partial=%s boot2=%s boot3=%s\n",seed,point,partial_buf,
+ printf("seed=%u kill=%s partial=%s boot2=%s boot3=%s proof=%s\n",seed,point,partial_buf,
         persist_update_status_code_name((enum persist_update_status)st2),
-        persist_update_status_code_name((enum persist_update_status)st3));
+        persist_update_status_code_name((enum persist_update_status)st3),
+        fuzz_proof_for(plan->point));
  fflush(stdout);
  remove_tree(root);
 }

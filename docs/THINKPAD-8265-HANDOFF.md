@@ -119,10 +119,15 @@ The apply path is crash-safe. Before touching the target, it copies the
 current valid target payload to `VORAMNIA/STAGING/PREV.BIN` with its own
 48-byte length and SHA-256 header, reads the backup back, and refuses to
 continue if that copy cannot be verified. It writes the new target record to
-`target_path + ".TMP"`, verifies the write, renames the temp record over the
-target only after the write verifies, and verifies the target again. Only
-after that read-back verify does it write the completion marker. A clean
-apply leaves no temp file.
+`target_path + ".TMP"`, flushes and verifies the write, renames the temp record
+over the target only after the write verifies, and verifies the target again.
+Only after that read-back verify does it write and flush the completion marker
+and read the marker back. The durable order is therefore: target record
+renamed and flushed, then `APPLIED.MKR` written and flushed, then any boot
+report. `BOOT.RPT` is written after the boot log slot and can report `PU_OK`
+only when the target record and its matching marker are already durable. A
+report that says an applied update exists therefore cannot appear before the
+applied record. A clean apply leaves no temp file.
 
 ### Completion marker
 
@@ -617,16 +622,31 @@ to `303` bytes. The fixed list and mapping are in
 one table line per seed:
 
 ```text
-seed=<n> kill=<point> partial=<bytes|-> boot2=<code> boot3=<code>
+seed=<n> kill=<point> partial=<bytes|-> boot2=<code> boot3=<code> proof=<what-this-seed-proved>
 ```
 
 Each run starts with the raw legacy target used by Scenario B. Child process
-boot 1 reports `PU_NO_BACKUP`, stages `BOOTX64.EFI.PST`, saves `PREV.BIN`, and
-starts the apply. The test-only disk callbacks raise `SIGKILL` at one of the
-six points: `before-temp-file`, `partway-temp-write`,
-`after-write-before-fsync`, `after-fsync-before-rename`, `after-rename`, or
-`after-report-written`. The parent then starts child process boot 2 and boot 3
-and checks these invariants after the kill, after boot 2, and after boot 3:
+boot 1 first reports `PU_NO_BACKUP`, stages `BOOTX64.EFI.PST`, saves
+`PREV.BIN`, and starts the apply. The test-only disk callbacks raise `SIGKILL`
+at one of the six points, placed where the name says:
+
+- `before-temp-file`: before the target `.TMP` file is created, after `PREV.BIN`
+  is saved.
+- `partway-temp-write`: after a partial target `.TMP` write, before fsync.
+- `after-write-before-fsync`: after the full target `.TMP` write, before fsync.
+- `after-fsync-before-rename`: after the target `.TMP` write is fsynced, before
+  the rename over the target starts.
+- `after-rename`: after the target rename and its parent-directory fsyncs,
+  before target read-back verify and marker write.
+- `after-report-written`: after apply returns `PU_APPLIED` (target renamed and
+  flushed, then `APPLIED.MKR` written, flushed, and verified), boot 1 runs
+  `persist_update_boot_report` again and the kill lands after the report rename
+  and fsync. This is after the report that says the update was applied, not
+  after the first `PU_NO_BACKUP` report. All 40 seeds reach the apply step; the
+  `proof=` column records what each seed proved.
+
+The parent then starts child process boot 2 and boot 3 and checks these
+invariants after the kill, after boot 2, and after boot 3:
 
 - The staging directory is one of the allowed states: only log and report;
   log, report, `.PST`, and `PREV.BIN`; log, report, marker, and `PREV.BIN` after
@@ -639,12 +659,14 @@ and checks these invariants after the kill, after boot 2, and after boot 3:
   `BOOT.LOG` records, and `BOOT.RPT.TMP` must be absent.
 - `BOOT.LOG` is 4096 bytes and holds only complete records in sequence order,
   with valid magic, version, checksum, process boot step, and zero padding.
-- `PU_OK` appears only after recovery and only when the target record verifies
-  with the recorded payload hash. After `after-rename`, the new target record
-  matches the staged `.PST` record hash; no `PU_OK` is recorded for it until a
-  later boot verifies the restored target.
+- If `BOOT.RPT` or `BOOT.LOG` says an update was applied (`PU_OK` with the new
+  target hash), the target record and `APPLIED.MKR` must both be present and
+  match that full hash. The harness fails and names the seed if either record
+  is absent, invalid, or has a different hash.
 - The five apply kill points recover with boot 2 `PU_RESTORED_PREV` and boot 3
-  `PU_OK`. `after-report-written` leaves boot 2 and boot 3 at `PU_NO_BACKUP`.
+  `PU_OK`. `after-report-written` leaves boot 2 and boot 3 at `PU_OK` with
+  `PU_SC_CLEAN`, proving the complete applied target and marker were durable
+  before the report existed.
 
 The normal harness stops at the first broken invariant and names the seed, for
 example:
