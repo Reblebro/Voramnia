@@ -438,7 +438,7 @@ restore, `.PST` payload hash wrong with no apply, missing target with marker
 present, stale rollback request staying a rollback refusal, mismatch blocking
 self-check removal, mismatch detail written to `BOOT.LOG` and `BOOT.RPT`, a
 clean set passing all checks with no code change, and a legacy target with a
-marker present.
+marker present. The host-only cross-process harness is described below.
 
 The Lab 43 network update screen calls boot recovery at entry and prints a
 distinct line when it restores `PREV.BIN`, reports a staging state mismatch,
@@ -458,6 +458,89 @@ before the restore marker and test-only boot checkpoint, and partway through
 or before restore rename. Every case asserts boot ends in one of: old target
 unchanged with `PU_OK`, `PREV.BIN` restored with `PU_RESTORED_PREV`, or
 `PU_NO_BACKUP` with corrupt target bytes untouched.
+
+### Cross-process staging sequence harness (host only)
+
+`tests/disk_update_io.c` and `tests/disk_update_io.h` provide a directory-backed
+`signed_update_io` for host tests only. It stores every file under a real temp
+directory, maps the production relative paths to that directory, rejects
+absolute paths and `..`, and uses real `open`, `read`, `write`, `mkdir`,
+`rename`, `unlink`, `opendir`, `statvfs`, and `fsync` calls on files and
+parent directories. It has no in-memory file table. Production builds do not
+compile these files or the harness.
+
+`tests/test_persist_update_process.c` builds one binary,
+`build/test_persist_update_process`. Running it with no arguments runs all
+four scenarios. Each boot step is a separate exec'd child process of the same
+binary, so no memory state survives between boots; the only shared state is the
+real files in the scenario temp directory. The internal subcommands, each
+performing one boot step on a temp root, are `boot <root>`, `boot-apply
+<root>`, `boot-apply-rollback-ready <root>`, and `boot-apply-crash <root>`.
+The parent checks child exit status; the crash step must end by signal
+`SIGKILL`. Each scenario uses a fresh `/tmp/voramnia-persist-process-<tag>-XXXXXX`
+directory and removes it after its assertions.
+
+Invocation:
+
+```sh
+cd Voramnia
+./build/test_persist_update_process
+```
+
+The normal full test build compiles and runs it by `make test` (the same
+flagged `test` command used for the rest of the suite), after the in-memory
+and fault-injection tests. To print the final Scenario B report and log dump,
+run `VORAMNIA_SHOW_SCENARIO_B=1 ./build/test_persist_update_process`. The
+harness is in the host `test` target only and is not part of `all`,
+`build/EFI/BOOT/BOOTX64.EFI`, or `build/voramnia.img`.
+
+The four scenarios:
+
+1. **A, clean apply.** Starts with an installed version `2` target and matching
+   marker. Boot 1 (`boot-apply`) stages the new payload in
+   `BOOTX64.EFI.PST`, applies it through the production apply path, then runs
+   `persist_update_boot_report` and reaches `PU_OK` with the existing self-check
+   removing the orphan `.PST` and old `PREV.BIN`. Boot 2 (`boot`) finds no work
+   and reports `PU_OK` with `PU_SC_CLEAN`.
+2. **B, power loss mid-apply.** Starts with a raw legacy target file and no
+   marker. Boot 1 (`boot-apply-crash`) first runs boot recovery and records
+   `PU_NO_BACKUP` with `PU_SC_CLEAN`, then stages the new payload and starts the
+   real apply. The disk `rename_file` callback raises `SIGKILL` after the target
+   temp record has been written and fsynced but before the rename. The parent
+   confirms the child died by `SIGKILL` and that the valid target temp record,
+   `PREV.BIN`, and `.PST` remain on disk while the raw target and absence of
+   the marker are unchanged. Boot 2 (`boot`) deletes the temp record, restores
+   `PREV.BIN`, writes its marker, and reports `PU_RESTORED_PREV`; the self-check
+   removes the orphan `.PST` and keeps `PREV.BIN` in use. Boot 3 (`boot`)
+   reports `PU_OK` and removes `PREV.BIN`.
+3. **C, rollback.** Starts with an installed version `2` target and matching
+   marker. Boot 1 (`boot-apply-rollback-ready`) reports the old installed target
+   as `PU_OK` with `PU_SC_CLEAN`, then stages and applies the new payload after
+   that report so `PREV.BIN`, the new marker, and `.PST` remain for the next
+   boot. The parent writes a real `ROLLBACK.REQ` naming the verified
+   `PREV.BIN` payload hash (the rollback target). Boot 2 (`boot`) reports
+   `PU_ROLLED_BACK`, removes the orphan `.PST`, and keeps `PREV.BIN`. Boot 3
+   (`boot`) reports `PU_OK` and removes `PREV.BIN`.
+4. **D, mismatch.** Starts with an installed version `2` target and matching
+   marker. Boot 1 (`boot-apply`) stages, applies, and reaches `PU_OK`, removing
+   the orphan `.PST` and old `PREV.BIN`. The parent reads the real target file,
+   flips one payload byte, and writes the file back with fsync. Boot 2 (`boot`)
+   reports `PU_STATE_MISMATCH` with `selfcheck=PU_STATE_MISMATCH` and
+   `mismatch=APPLIED.MKR stale (target invalid)`, changes no staging record,
+   and skips the self-check. Boot 3 (`boot`) reports the same mismatch again.
+   The harness snapshots the target bytes, marker bytes, and non-log staging
+   names before boot 2 and proves they are unchanged after boot 2 and boot 3;
+   `BOOT.LOG` and `BOOT.RPT` are rewritten as required for reporting.
+
+After every boot step the harness asserts the exact bytes of `BOOT.RPT` and
+the exact `persist_update_boot_log_dump` output for `BOOT.LOG`, including
+sequence numbers oldest to newest, status codes, payload hash prefixes, and
+mismatch detail. `BOOT.LOG` keeps its existing self-check event slots; in
+addition, each completed boot adds exactly one final boot-status record, and
+the harness asserts one such record per boot in order: Scenario A `PU_OK`,
+`PU_OK`; Scenario B `PU_NO_BACKUP`, `PU_RESTORED_PREV`, `PU_OK`; Scenario C
+`PU_OK`, `PU_ROLLED_BACK`, `PU_OK`; Scenario D `PU_OK`, `PU_STATE_MISMATCH`,
+`PU_STATE_MISMATCH`.
 
 Still unverified on real hardware: physical PCIe link and DMA completion,
 real firmware ALIVE and shutdown, hardware RX_POINTERS timing, RF-kill
