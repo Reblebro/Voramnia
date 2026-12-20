@@ -205,7 +205,76 @@ static enum persist_update_status restore_target_record(const struct signed_upda
  return PU_OK;
 }
 
-enum persist_update_status persist_update_boot(const struct signed_update_io*io,const char*target_path,
+static int boot_slot_decode(const unsigned char*slot,struct persist_update_boot_entry*out){
+ if(!slot||!out)return 0;
+ for(size_t i=0;i<8;i++)if(slot[i]!=(unsigned char)PERSIST_UPDATE_BOOT_LOG_MAGIC[i])return 0;
+ if(le32(slot+8)!=PERSIST_UPDATE_BOOT_LOG_VERSION)return 0;
+ uint32_t seq=le32(slot+12);
+ uint32_t code=le32(slot+16);
+ if(!seq||code>(uint32_t)PU_ROLLBACK_CURRENT)return 0;
+ uint32_t h=2166136261u;
+ for(size_t i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;i++){
+  unsigned char b=(i>=28u&&i<32u)?0:slot[i];
+  h^=b;h*=16777619u;
+ }
+ if(h!=le32(slot+28))return 0;
+ out->sequence=seq;out->code=(enum persist_update_status)code;
+ for(size_t i=0;i<8;i++)out->payload_hash[i]=slot[20+i];
+ return 1;
+}
+static void boot_slot_zero(unsigned char*p,size_t n){
+ for(size_t i=0;i<n;i++)p[i]=0;
+}
+static void boot_log_append(const struct signed_update_io*io,enum persist_update_status status,
+ const unsigned char hash8[8],unsigned char*workspace,size_t cap){
+ if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
+    !workspace||cap<PERSIST_UPDATE_BOOT_LOG_CAP)return;
+ (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+ size_t got=0;
+ int r=io->read_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_PATH,workspace,
+                     PERSIST_UPDATE_BOOT_LOG_CAP,&got);
+ if(r<0&&r!=-2)return;
+ if(r==1&&got<=PERSIST_UPDATE_BOOT_LOG_CAP){
+  for(size_t i=got;i<PERSIST_UPDATE_BOOT_LOG_CAP;i++)workspace[i]=0;
+ }else{
+  got=0;
+  boot_slot_zero(workspace,PERSIST_UPDATE_BOOT_LOG_CAP);
+ }
+ uint32_t max_seq=0;
+ size_t present=got/PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
+ if(present>PERSIST_UPDATE_BOOT_LOG_SLOTS)present=PERSIST_UPDATE_BOOT_LOG_SLOTS;
+ for(size_t i=0;i<present;i++){
+  struct persist_update_boot_entry e;
+  if(boot_slot_decode(workspace+i*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,&e)&&e.sequence>max_seq)
+   max_seq=e.sequence;
+ }
+ uint32_t next=max_seq+1u;
+ if(!next)next=1u;
+ size_t idx=(size_t)((next-1u)%PERSIST_UPDATE_BOOT_LOG_SLOTS);
+ unsigned char*slot=workspace+idx*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
+ boot_slot_zero(slot,PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE);
+ for(size_t i=0;i<8;i++)slot[i]=(unsigned char)PERSIST_UPDATE_BOOT_LOG_MAGIC[i];
+ put_le32(slot+8,PERSIST_UPDATE_BOOT_LOG_VERSION);
+ put_le32(slot+12,next);
+ put_le32(slot+16,(uint32_t)status);
+ for(size_t i=0;i<8;i++)slot[20+i]=hash8?hash8[i]:0;
+ uint32_t h=2166136261u;
+ for(size_t i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;i++){
+  unsigned char b=(i>=28u&&i<32u)?0:slot[i];
+  h^=b;h*=16777619u;
+ }
+ put_le32(slot+28,h);
+ if(!io->write_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH,workspace,
+                    PERSIST_UPDATE_BOOT_LOG_CAP)){
+  (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+  return;
+ }
+ if(!io->rename_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH,PERSIST_UPDATE_BOOT_LOG_PATH)){
+  (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+ }
+}
+
+static enum persist_update_status boot_internal(const struct signed_update_io*io,const char*target_path,
  unsigned char*workspace,size_t cap,size_t*payload_len){
  if(payload_len)*payload_len=0;
  if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
@@ -318,6 +387,111 @@ enum persist_update_status persist_update_boot(const struct signed_update_io*io,
  if(st!=PU_OK)return st;
  if(payload_len)*payload_len=prev_len;
  return PU_RESTORED_PREV;
+}
+
+enum persist_update_status persist_update_boot(const struct signed_update_io*io,const char*target_path,
+ unsigned char*workspace,size_t cap,size_t*payload_len){
+ if(payload_len)*payload_len=0;
+ if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
+    !target_path||!*target_path||!workspace)return PU_IO_ERROR;
+ size_t len=0;
+ enum persist_update_status st=boot_internal(io,target_path,workspace,cap,&len);
+ if(payload_len)*payload_len=len;
+ unsigned char hash8[8]={0};
+ if(cap>=PERSIST_UPDATE_HEADER_SIZE){
+  size_t got=0;
+  if(persist_update_verify(io,target_path,workspace,cap,&got)==PU_OK)
+   for(size_t i=0;i<8;i++)hash8[i]=workspace[16+i];
+ }
+ boot_log_append(io,st,hash8,workspace,cap);
+ return st;
+}
+
+size_t persist_update_boot_log_read(const struct signed_update_io*io,struct persist_update_boot_entry*out,
+ size_t max_entries,unsigned char*workspace,size_t cap){
+ if(!io||!io->read_file||!out||!max_entries||!workspace||cap<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE)return 0;
+ size_t read_cap=cap<PERSIST_UPDATE_BOOT_LOG_CAP?cap:PERSIST_UPDATE_BOOT_LOG_CAP;
+ size_t got=0;
+ int r=io->read_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_PATH,workspace,read_cap,&got);
+ if(r!=1||got<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE)return 0;
+ size_t present=got/PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
+ if(present>PERSIST_UPDATE_BOOT_LOG_SLOTS)present=PERSIST_UPDATE_BOOT_LOG_SLOTS;
+ struct persist_update_boot_entry found[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t count=0;
+ for(size_t i=0;i<present;i++){
+  struct persist_update_boot_entry e;
+  if(boot_slot_decode(workspace+i*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,&e))
+   found[count++]=e;
+ }
+ for(size_t i=1;i<count;i++){
+  struct persist_update_boot_entry key=found[i];
+  size_t j=i;
+  while(j>0&&found[j-1].sequence>key.sequence){found[j]=found[j-1];j--;}
+  found[j]=key;
+ }
+ size_t n=count<max_entries?count:max_entries;
+ for(size_t i=0;i<n;i++)out[i]=found[i];
+ return n;
+}
+static size_t log_put_text(char*out,size_t pos,size_t cap,const char*s){
+ while(*s&&pos+1<cap)out[pos++]=*s++;
+ out[pos]=0;return pos;
+}
+static size_t log_put_dec(char*out,size_t pos,size_t cap,uint32_t v){
+ char tmp[10];size_t n=0;
+ if(!v)tmp[n++]='0';
+ while(v){tmp[n++]=(char)('0'+v%10u);v/=10u;}
+ while(n&&pos+1<cap)out[pos++]=tmp[--n];
+ out[pos]=0;return pos;
+}
+static size_t log_put_hex8(char*out,size_t pos,size_t cap,const unsigned char*hash8){
+ static const char digits[]="0123456789abcdef";
+ for(size_t i=0;i<8&&pos+2<cap;i++){
+  out[pos++]=digits[hash8[i]>>4];out[pos++]=digits[hash8[i]&15u];
+ }
+ out[pos]=0;return pos;
+}
+void persist_update_boot_log_dump(const struct signed_update_io*io,void (*emit)(void*,const char*),void *emit_ctx,
+ unsigned char*workspace,size_t cap){
+ if(!emit)return;
+ struct persist_update_boot_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t count=persist_update_boot_log_read(io,entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,workspace,cap);
+ if(!count){emit(emit_ctx,"BOOT.LOG: no valid slots\n");return;}
+ for(size_t i=0;i<count;i++){
+  char line[128];size_t pos=0;line[0]=0;
+  pos=log_put_text(line,pos,sizeof line,"seq=");
+  pos=log_put_dec(line,pos,sizeof line,entries[i].sequence);
+  pos=log_put_text(line,pos,sizeof line," code=");
+  pos=log_put_text(line,pos,sizeof line,persist_update_status_code_name(entries[i].code));
+  pos=log_put_text(line,pos,sizeof line," hash=");
+  pos=log_put_hex8(line,pos,sizeof line,entries[i].payload_hash);
+  log_put_text(line,pos,sizeof line,"\n");
+  emit(emit_ctx,line);
+ }
+}
+
+const char *persist_update_status_code_name(enum persist_update_status status){
+ switch(status){
+ case PU_OK:return "PU_OK";
+ case PU_IO_ERROR:return "PU_IO_ERROR";
+ case PU_TOO_LARGE:return "PU_TOO_LARGE";
+ case PU_SHORT_WRITE:return "PU_SHORT_WRITE";
+ case PU_READBACK_MISMATCH:return "PU_READBACK_MISMATCH";
+ case PU_BAD_CHECKSUM:return "PU_BAD_CHECKSUM";
+ case PU_TRUNCATED:return "PU_TRUNCATED";
+ case PU_BAD_HEADER:return "PU_BAD_HEADER";
+ case PU_NOT_STAGED:return "PU_NOT_STAGED";
+ case PU_APPLIED:return "PU_APPLIED";
+ case PU_RESTORED_PREV:return "PU_RESTORED_PREV";
+ case PU_NO_BACKUP:return "PU_NO_BACKUP";
+ case PU_ROLLED_BACK:return "PU_ROLLED_BACK";
+ case PU_ROLLBACK_NO_BACKUP:return "PU_ROLLBACK_NO_BACKUP";
+ case PU_ROLLBACK_BACKUP_MISMATCH:return "PU_ROLLBACK_BACKUP_MISMATCH";
+ case PU_ROLLBACK_BAD_REQUEST:return "PU_ROLLBACK_BAD_REQUEST";
+ case PU_ROLLBACK_OLD_FORMAT:return "PU_ROLLBACK_OLD_FORMAT";
+ case PU_ROLLBACK_CURRENT:return "PU_ROLLBACK_CURRENT";
+ default:return "PU_UNKNOWN";
+ }
 }
 
 const char *persist_update_status_text(enum persist_update_status status){

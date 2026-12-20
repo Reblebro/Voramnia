@@ -185,14 +185,60 @@ removed after boot reports the refusal, so the same request does not repeat.
 An unreadable request returns `PU_IO_ERROR` and stays in place. A request with
 no backup reports `PU_ROLLBACK_NO_BACKUP` before the current-target check.
 
+### Boot log
+
+Path: `VORAMNIA/STAGING/BOOT.LOG`. The file is a fixed ring of **8 slots of
+512 bytes each**, with a hard file size cap of **4096 bytes** (it keeps the
+last 8 boots). It is written once for every `persist_update_boot` outcome that
+can report a status, including `PU_OK`, `PU_RESTORED_PREV`, `PU_NO_BACKUP`,
+`PU_ROLLED_BACK`, and all rollback refusal codes. Each slot is little-endian:
+
+- Bytes `0..7`: magic `VORABLG1`.
+- Bytes `8..11`: uint32 slot format version `1`.
+- Bytes `12..15`: uint32 sequence number, starting at `1` and increasing by
+  one per boot log write.
+- Bytes `16..19`: uint32 reported `persist_update_status` code.
+- Bytes `20..27`: first 8 bytes of the payload SHA-256. This is the SHA-256
+  of the valid target payload that boot ends with; if the target record does
+  not verify, these 8 bytes are zero.
+- Bytes `28..31`: FNV-1a 32-bit checksum over all 512 bytes of the slot with
+  bytes `28..31` treated as zero.
+- Bytes `32..511`: zero padding.
+
+The next sequence number is one more than the largest valid sequence already
+in the file. The new slot is written at index `(sequence - 1) % 8`; other
+existing slots are preserved. A boot write replaces only its own slot (the
+oldest slot after wrap), so a good record from the same boot log update is
+never rewritten. The complete 4096-byte image is written to
+`VORAMNIA/STAGING/BOOT.LOG.TMP` and then renamed to `BOOT.LOG`, so a torn temp
+write leaves the previous log intact. The log file is always exactly 4096
+bytes and never grows past that cap; an existing oversized or corrupt file is
+replaced with a fresh 4096-byte image.
+
+`persist_update_boot_log_read` scans all complete 512-byte slots, skips slots
+with bad magic, version, code, zero sequence, or checksum, skips a partial
+trailing slot, and returns the valid entries sorted oldest to newest by
+sequence number. A bad or torn slot never hides older good slots, and reading
+never writes or deletes anything. `persist_update_boot_log_dump` uses that
+read function only and emits one line per kept slot, oldest to newest, in the
+form `seq=<n> code=<PU_NAME> hash=<16 hex digits>`, or
+`BOOT.LOG: no valid slots` when none are valid. The emit callback keeps the
+routine usable both in tests and in a manual host run without adding stdio to
+the freestanding update code.
+
 `tests/test_persist_update.c` adds the earlier five crash-safe cases, marker
 tests (marker written only after target read-back verify, missing marker
 restores `PREV`, torn marker restores `PREV`, old format record boots
 normally, marker with wrong target checksum restores `PREV`, no double restore
-on the next boot), and rollback tests: good rollback, no backup, wrong
-checksum, torn request, request older than the named record format, request
-naming the current target, rollback then next boot `PU_OK`, and rollback after
-a rolled-back boot with no backup left.
+on the next boot), rollback tests (good rollback, no backup, wrong checksum,
+torn request, request older than the named record format, request naming the
+current target, rollback then next boot `PU_OK`, and rollback after a
+rolled-back boot with no backup left), and boot log tests: first boot writes
+one slot, three boots keep three slots in order, ring wrap keeps the newest
+and drops the oldest, torn slot skipped, partial trailing slot skipped, log
+full of garbage reads cleanly, log never grows past its cap, dump prints slots
+oldest to newest without changing state, failed apply logs `PU_NO_BACKUP`
+without touching the target, and rollback/refusal codes are logged.
 
 The Lab 43 network update screen calls boot recovery at entry and prints a
 distinct line when it restores `PREV.BIN`, completes a rollback request, or

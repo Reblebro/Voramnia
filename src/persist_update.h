@@ -27,6 +27,20 @@
  * PU_RESTORED_PREV. A restored target gets its own verified marker so the next
  * boot does not restore again.
  *
+ * Boot log VORAMNIA/STAGING/BOOT.LOG: fixed ring of 8 slots, 512 bytes each,
+ * 4096 bytes maximum. Each slot is little-endian:
+ *   0..7   magic "VORABLG1"
+ *   8..11  slot format version = 1
+ *   12..15 sequence number (starts at 1, increases each boot)
+ *   16..19 reported persist_update_status code
+ *   20..27 first 8 bytes of the payload SHA-256 (zeros if no valid target)
+ *   28..31 FNV-1a 32-bit checksum of all 512 bytes with bytes 28..31 zero
+ *   32..511 zero padding
+ * The boot path writes one slot per boot at index (sequence-1) % 8. Existing
+ * good slots are preserved; after 8 boots the oldest slot is replaced. A
+ * partial, torn, or checksum-bad slot is skipped on read and does not hide
+ * older good slots. Read and dump never change storage state.
+ *
  * Rollback request VORAMNIA/STAGING/ROLLBACK.REQ (48 bytes, little-endian):
  *   0..7   magic "VORARBQ1"
  *   8..11  request header version = 2
@@ -71,6 +85,13 @@
 #define PERSIST_UPDATE_ROLLBACK_MAGIC "VORARBQ1"
 #define PERSIST_UPDATE_ROLLBACK_VERSION 2u
 #define PERSIST_UPDATE_ROLLBACK_HEADER_SIZE 48u
+#define PERSIST_UPDATE_BOOT_LOG_PATH "VORAMNIA/STAGING/BOOT.LOG"
+#define PERSIST_UPDATE_BOOT_LOG_TEMP_PATH "VORAMNIA/STAGING/BOOT.LOG.TMP"
+#define PERSIST_UPDATE_BOOT_LOG_MAGIC "VORABLG1"
+#define PERSIST_UPDATE_BOOT_LOG_VERSION 1u
+#define PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE 512u
+#define PERSIST_UPDATE_BOOT_LOG_SLOTS 8u
+#define PERSIST_UPDATE_BOOT_LOG_CAP (PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE * PERSIST_UPDATE_BOOT_LOG_SLOTS)
 #define PERSIST_UPDATE_TEMP_SUFFIX ".TMP"
 
 enum persist_update_status {
@@ -100,7 +121,18 @@ enum persist_update_status persist_update_verify(const struct signed_update_io*,
  unsigned char *workspace,size_t cap,size_t *payload_len);
 enum persist_update_status persist_update_apply(const struct signed_update_io*,const char *staging_path,
  const char *target_path,unsigned char *workspace,size_t cap,size_t *applied_len);
+struct persist_update_boot_entry {
+ uint32_t sequence;
+ enum persist_update_status code;
+ unsigned char payload_hash[8];
+};
+
 enum persist_update_status persist_update_boot(const struct signed_update_io*,const char *target_path,
  unsigned char *workspace,size_t cap,size_t *payload_len);
+size_t persist_update_boot_log_read(const struct signed_update_io*,struct persist_update_boot_entry *out,
+ size_t max_entries,unsigned char *workspace,size_t cap);
+void persist_update_boot_log_dump(const struct signed_update_io*,void (*emit)(void*,const char*),void *emit_ctx,
+ unsigned char *workspace,size_t cap);
+const char *persist_update_status_code_name(enum persist_update_status);
 const char *persist_update_status_text(enum persist_update_status);
 #endif

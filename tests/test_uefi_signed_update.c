@@ -53,7 +53,7 @@ static const struct guid fs_info_id={0x09576e93,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,
 #define EFI_UNSUPPORTED 0x8000000000000003ULL
 #define ERR_STATUS (1ULL<<63)
 
-enum { MAX_NODES=96, MAX_PATH=128, MAX_DATA=512, MAX_HANDLES=32 };
+enum { MAX_NODES=96, MAX_PATH=128, MAX_DATA=8192, MAX_HANDLES=32 };
 struct node {
  int used,dir,readonly;
  uint16_t path[MAX_PATH];

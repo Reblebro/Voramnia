@@ -175,6 +175,20 @@ static void reset_io(struct signed_update_io*io){
  io->replace_file=0;io->free_bytes=fake_free;
  io->rename_file=fake_rename;io->delete_file=fake_delete;
 }
+struct log_capture { char text[1024]; size_t len; };
+static void log_capture_emit(void*ctx,const char*text){
+ struct log_capture*c=ctx;size_t n=strlen(text);
+ if(n>=sizeof c->text-c->len)n=sizeof c->text-1-c->len;
+ memcpy(c->text+c->len,text,n);c->len+=n;c->text[c->len]=0;
+}
+static void expect_log_hash(const struct persist_update_boot_entry*e,
+ const unsigned char*payload,size_t len){
+ unsigned char digest[32];update_sha256(payload,len,digest);
+ assert(!memcmp(e->payload_hash,digest,8));
+}
+static void expect_log_zero_hash(const struct persist_update_boot_entry*e){
+ for(unsigned i=0;i<8;i++)assert(e->payload_hash[i]==0);
+}
 
 int main(void){
  struct signed_update_io io;
@@ -664,6 +678,199 @@ int main(void){
  assert(!find(PERSIST_UPDATE_ROLLBACK_PATH));
  puts("PASS: persistent update rollback after rolled-back boot with no backup refused");
 
- puts("PASS: persistent staged update header length and SHA-256 checksum, crash-safe backup, completion marker, rollback request, temp rename, boot restore, refusal text, old blob preservation, and resumable overwrite");
+ /* Boot log 1: first boot writes one fixed slot with the reported code and hash prefix. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ size_t first_boot_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&first_boot_len)==PU_OK);
+ assert(first_boot_len==sizeof old_target);
+ struct file*first_log=find(PERSIST_UPDATE_BOOT_LOG_PATH);
+ assert(first_log);
+ assert(first_log->len==PERSIST_UPDATE_BOOT_LOG_CAP);
+ assert(!find(PERSIST_UPDATE_BOOT_LOG_TEMP_PATH));
+ struct persist_update_boot_entry log_entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                               workspace,sizeof workspace);
+ assert(log_count==1);
+ assert(log_entries[0].sequence==1);
+ assert(log_entries[0].code==PU_OK);
+ expect_log_hash(&log_entries[0],old_target,sizeof old_target);
+ puts("PASS: persistent update boot log first boot writes one slot");
+
+ /* Boot log 2: three boots keep three slots in order and preserve older slot bytes. */
+ reset_io(&io);
+ put_raw(TARGET_PATH,old_target,sizeof old_target);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_NO_BACKUP);
+ unsigned char first_slot_copy[PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE];
+ memcpy(first_slot_copy,find(PERSIST_UPDATE_BOOT_LOG_PATH)->data,sizeof first_slot_copy);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
+ struct file*three_log=find(PERSIST_UPDATE_BOOT_LOG_PATH);
+ assert(three_log);
+ assert(three_log->len==PERSIST_UPDATE_BOOT_LOG_CAP);
+ assert(!memcmp(three_log->data,first_slot_copy,sizeof first_slot_copy));
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==3);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_NO_BACKUP);
+ expect_log_zero_hash(&log_entries[0]);
+ assert(log_entries[1].sequence==2&&log_entries[1].code==PU_OK);
+ expect_log_hash(&log_entries[1],old_target,sizeof old_target);
+ assert(log_entries[2].sequence==3&&log_entries[2].code==PU_OK);
+ expect_log_hash(&log_entries[2],payload_a,sizeof payload_a);
+ puts("PASS: persistent update boot log three boots keep three slots in order");
+
+ /* Boot log 3: ring wrap keeps the newest eight boots and drops the oldest. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ for(unsigned i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOTS+1u;i++)
+  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==PERSIST_UPDATE_BOOT_LOG_SLOTS);
+ for(unsigned i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOTS;i++){
+  assert(log_entries[i].sequence==i+2u);
+  assert(log_entries[i].code==PU_OK);
+  expect_log_hash(&log_entries[i],old_target,sizeof old_target);
+ }
+ assert(find(PERSIST_UPDATE_BOOT_LOG_PATH)->len==PERSIST_UPDATE_BOOT_LOG_CAP);
+ puts("PASS: persistent update boot log ring wrap keeps newest and drops oldest");
+
+ /* Boot log 4: a torn slot is skipped and never hides the last good record. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ for(unsigned i=0;i<3;i++)
+  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
+ find(PERSIST_UPDATE_BOOT_LOG_PATH)->data[2u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+20u]^=0x40u;
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==2);
+ assert(log_entries[0].sequence==1&&log_entries[1].sequence==2);
+ assert(log_entries[0].code==PU_OK&&log_entries[1].code==PU_OK);
+ puts("PASS: persistent update boot log torn slot skipped, last good record kept");
+
+ /* Boot log 5: a partial trailing slot is skipped on read. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ for(unsigned i=0;i<3;i++)
+  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
+ find(PERSIST_UPDATE_BOOT_LOG_PATH)->len=2u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+100u;
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==2);
+ assert(log_entries[0].sequence==1&&log_entries[1].sequence==2);
+ puts("PASS: persistent update boot log partial trailing slot skipped");
+
+ /* Boot log 6: a log full of garbage reads cleanly, dump is read-only, and boot recovers. */
+ reset_io(&io);
+ unsigned char garbage[PERSIST_UPDATE_BOOT_LOG_CAP];
+ memset(garbage,0x5A,sizeof garbage);
+ put_raw(PERSIST_UPDATE_BOOT_LOG_PATH,garbage,sizeof garbage);
+ unsigned before_writes=fs.writes,before_deletes=fs.deletes,before_renames=fs.renames;
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==0);
+ struct log_capture empty_capture={0};
+ persist_update_boot_log_dump(&io,log_capture_emit,&empty_capture,workspace,sizeof workspace);
+ assert(strstr(empty_capture.text,"no valid slots")!=0);
+ assert(fs.writes==before_writes&&fs.deletes==before_deletes&&fs.renames==before_renames);
+ assert(raw_file_is(PERSIST_UPDATE_BOOT_LOG_PATH,garbage,sizeof garbage));
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==1);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_OK);
+ expect_log_hash(&log_entries[0],old_target,sizeof old_target);
+ puts("PASS: persistent update boot log full of garbage reads cleanly");
+
+ /* Boot log 7: the log never grows past its fixed 4096-byte cap. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ for(unsigned i=0;i<20;i++){
+  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
+  struct file*cap_log=find(PERSIST_UPDATE_BOOT_LOG_PATH);
+  assert(cap_log&&cap_log->len==PERSIST_UPDATE_BOOT_LOG_CAP);
+ }
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==PERSIST_UPDATE_BOOT_LOG_SLOTS);
+ assert(log_entries[0].sequence==13u&&log_entries[7].sequence==20u);
+ puts("PASS: persistent update boot log never grows past its cap");
+
+ /* Boot log 8: dump prints kept slots oldest to newest and changes no state. */
+ reset_io(&io);
+ put_raw(TARGET_PATH,old_target,sizeof old_target);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_NO_BACKUP);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ find(TARGET_PATH)->data[PERSIST_UPDATE_HEADER_SIZE+5]^=1u;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_RESTORED_PREV);
+ put_rollback_request(old_target,sizeof old_target);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_ROLLBACK_CURRENT);
+ unsigned char log_snapshot[PERSIST_UPDATE_BOOT_LOG_CAP];
+ struct file*dump_log=find(PERSIST_UPDATE_BOOT_LOG_PATH);
+ assert(dump_log&&dump_log->len==PERSIST_UPDATE_BOOT_LOG_CAP);
+ memcpy(log_snapshot,dump_log->data,sizeof log_snapshot);
+ before_writes=fs.writes;before_deletes=fs.deletes;before_renames=fs.renames;
+ struct log_capture dump_capture={0};
+ persist_update_boot_log_dump(&io,log_capture_emit,&dump_capture,workspace,sizeof workspace);
+ assert(fs.writes==before_writes&&fs.deletes==before_deletes&&fs.renames==before_renames);
+ assert(raw_file_is(PERSIST_UPDATE_BOOT_LOG_PATH,log_snapshot,sizeof log_snapshot));
+ assert(target_record_is(old_target,sizeof old_target));
+ char*p1=strstr(dump_capture.text,"seq=1 code=PU_NO_BACKUP hash=0000000000000000");
+ char*p2=strstr(dump_capture.text,"seq=2 code=PU_OK hash=");
+ char*p3=strstr(dump_capture.text,"seq=3 code=PU_RESTORED_PREV hash=");
+ char*p4=strstr(dump_capture.text,"seq=4 code=PU_ROLLBACK_CURRENT hash=");
+ assert(p1&&p2&&p3&&p4&&p1<p2&&p2<p3&&p3<p4);
+ puts("PASS: persistent update boot log dump prints slots oldest to newest without changing state");
+
+ /* Boot log 9: failed apply logs PU_NO_BACKUP without touching the target. */
+ reset_io(&io);
+ put_raw(TARGET_PATH,old_target,sizeof old_target);
+ put_record_raw(PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a);
+ fs.short_path=PERSIST_UPDATE_PREV_PATH;fs.short_bytes=16;
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_SHORT_WRITE);
+ assert(target_raw_is(old_target,sizeof old_target));
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_NO_BACKUP);
+ assert(target_raw_is(old_target,sizeof old_target));
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==1);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_NO_BACKUP);
+ expect_log_zero_hash(&log_entries[0]);
+ puts("PASS: persistent update failed apply logs PU_NO_BACKUP without touching target");
+
+ /* Boot log 10: rollback and refusal outcomes are logged with the target hash. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ put_rollback_request(old_target,sizeof old_target);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_ROLLED_BACK);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
+ put_rollback_request(old_target,sizeof old_target);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_ROLLBACK_NO_BACKUP);
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==3);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_ROLLED_BACK);
+ assert(log_entries[1].sequence==2&&log_entries[1].code==PU_OK);
+ assert(log_entries[2].sequence==3&&log_entries[2].code==PU_ROLLBACK_NO_BACKUP);
+ for(unsigned i=0;i<3;i++)expect_log_hash(&log_entries[i],old_target,sizeof old_target);
+ puts("PASS: persistent update boot log records rollback and refusal codes");
+
+ puts("PASS: persistent staged update header length and SHA-256 checksum, crash-safe backup, completion marker, rollback request, temp rename, boot restore, refusal text, old blob preservation, resumable overwrite, and crash-safe boot log ring");
  return 0;
 }
