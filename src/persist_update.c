@@ -271,15 +271,15 @@ static int selfcheck_has_name(const struct selfcheck_names*c,const char*name){
  for(unsigned i=0;i<c->count;i++)if(text_is(c->names[i],name))return 1;
  return 0;
 }
-static void boot_log_append(const struct signed_update_io*io,enum persist_update_status status,
+static uint32_t boot_log_append(const struct signed_update_io*io,enum persist_update_status status,
  const unsigned char hash8[8],unsigned char*workspace,size_t cap){
  if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
-    !workspace||cap<PERSIST_UPDATE_BOOT_LOG_CAP)return;
+    !workspace||cap<PERSIST_UPDATE_BOOT_LOG_CAP)return 0;
  (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
  size_t got=0;
  int r=io->read_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_PATH,workspace,
                      PERSIST_UPDATE_BOOT_LOG_CAP,&got);
- if(r<0&&r!=-2)return;
+ if(r<0&&r!=-2)return 0;
  if(r==1&&got<=PERSIST_UPDATE_BOOT_LOG_CAP){
   for(size_t i=got;i<PERSIST_UPDATE_BOOT_LOG_CAP;i++)workspace[i]=0;
  }else{
@@ -313,11 +313,12 @@ static void boot_log_append(const struct signed_update_io*io,enum persist_update
  if(!io->write_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH,workspace,
                     PERSIST_UPDATE_BOOT_LOG_CAP)){
   (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
-  return;
+  return next;
  }
  if(!io->rename_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH,PERSIST_UPDATE_BOOT_LOG_PATH)){
   (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
  }
+ return next;
 }
 
 static enum persist_update_status boot_internal(const struct signed_update_io*io,const char*target_path,
@@ -529,8 +530,8 @@ static enum persist_update_status selfcheck_run(const struct signed_update_io*io
  for(unsigned i=0;i<names.count;i++){
   const char*n=names.names[i];
   if(name_ends_with(n,".TMP"))continue;
-  if(text_is(n,"BOOT.LOG")||text_is(n,"APPLIED.MKR")||text_is(n,"PREV.BIN")||
-     text_is(n,"ROLLBACK.REQ")||text_is(n,"BOOTX64.EFI.PST"))continue;
+  if(text_is(n,"BOOT.LOG")||text_is(n,"BOOT.RPT")||text_is(n,"APPLIED.MKR")||
+     text_is(n,"PREV.BIN")||text_is(n,"ROLLBACK.REQ")||text_is(n,"BOOTX64.EFI.PST"))continue;
   boot_log_append(io,PU_SC_UNEXPECTED_FILE,hash8,workspace,cap);
   unexpected=1;
  }
@@ -538,6 +539,10 @@ static enum persist_update_status selfcheck_run(const struct signed_update_io*io
  if(unexpected)return PU_SC_UNEXPECTED_FILE;
  return last;
 }
+
+static void write_boot_report_file(const struct signed_update_io*io,uint32_t boot_sequence,
+ enum persist_update_status status,enum persist_update_status selfcheck,
+ unsigned char*workspace,size_t cap);
 
 enum persist_update_status persist_update_boot_report(const struct signed_update_io*io,const char*target_path,
  unsigned char*workspace,size_t cap,size_t*payload_len,enum persist_update_status*selfcheck_code){
@@ -558,7 +563,8 @@ enum persist_update_status persist_update_boot_report(const struct signed_update
  int prev_used=(st==PU_RESTORED_PREV||st==PU_ROLLED_BACK);
  enum persist_update_status sc=selfcheck_run(io,target_path,workspace,cap,prev_used,refused_request);
  if(selfcheck_code)*selfcheck_code=sc;
- boot_log_append(io,st,hash8,workspace,cap);
+ uint32_t boot_sequence=boot_log_append(io,st,hash8,workspace,cap);
+ write_boot_report_file(io,boot_sequence,st,sc,workspace,cap);
  return st;
 }
 
@@ -598,6 +604,73 @@ size_t persist_update_boot_log_read(const struct signed_update_io*io,struct pers
  for(size_t i=0;i<n;i++)out[i]=found[i];
  return n;
 }
+#define PERSIST_UPDATE_BOOT_REPORT_BUILD_CAP 1024u
+static size_t report_put_text(char*out,size_t pos,size_t cap,const char*s){
+ while(*s&&pos+1<cap)out[pos++]=*s++;
+ return pos;
+}
+static size_t report_put_dec(char*out,size_t pos,size_t cap,uint32_t v){
+ char tmp[10];size_t n=0;
+ if(!v)tmp[n++]='0';
+ while(v){tmp[n++]=(char)('0'+v%10u);v/=10u;}
+ while(n&&pos+1<cap)out[pos++]=tmp[--n];
+ return pos;
+}
+static size_t build_boot_report_text(char*out,size_t cap,uint32_t boot_sequence,
+ enum persist_update_status status,enum persist_update_status selfcheck,
+ const struct persist_update_boot_entry*entries,size_t first,size_t count){
+ size_t pos=0;
+ pos=report_put_text(out,pos,cap,"VORAMNIA BOOT REPORT\n");
+ pos=report_put_text(out,pos,cap,"format=1\n");
+ pos=report_put_text(out,pos,cap,"boot=");
+ pos=report_put_dec(out,pos,cap,boot_sequence);
+ pos=report_put_text(out,pos,cap,"\n");
+ pos=report_put_text(out,pos,cap,"status=");
+ pos=report_put_text(out,pos,cap,persist_update_status_code_name(status));
+ pos=report_put_text(out,pos,cap,"\n");
+ pos=report_put_text(out,pos,cap,"selfcheck=");
+ pos=report_put_text(out,pos,cap,persist_update_status_code_name(selfcheck));
+ pos=report_put_text(out,pos,cap,"\n");
+ size_t history=count-first;
+ pos=report_put_text(out,pos,cap,"history=");
+ pos=report_put_dec(out,pos,cap,(uint32_t)history);
+ pos=report_put_text(out,pos,cap,"\n");
+ for(size_t i=first;i<count;i++){
+  pos=report_put_text(out,pos,cap,"boot=");
+  pos=report_put_dec(out,pos,cap,entries[i].sequence);
+  pos=report_put_text(out,pos,cap," status=");
+  pos=report_put_text(out,pos,cap,persist_update_status_code_name(entries[i].code));
+  pos=report_put_text(out,pos,cap,"\n");
+ }
+ pos=report_put_text(out,pos,cap,"end\n");
+ return pos;
+}
+static void write_boot_report_file(const struct signed_update_io*io,uint32_t boot_sequence,
+ enum persist_update_status status,enum persist_update_status selfcheck,
+ unsigned char*workspace,size_t cap){
+ if(!io||!io->write_file||!io->rename_file||!io->delete_file)return;
+ struct persist_update_boot_entry entries[PERSIST_UPDATE_BOOT_REPORT_MAX_HISTORY];
+ size_t count=0;
+ if(workspace&&cap>=PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE)
+  count=persist_update_boot_log_read(io,entries,PERSIST_UPDATE_BOOT_REPORT_MAX_HISTORY,workspace,cap);
+ char text[PERSIST_UPDATE_BOOT_REPORT_BUILD_CAP];
+ size_t first=0,len=0;
+ for(;;){
+  len=build_boot_report_text(text,sizeof text,boot_sequence,status,selfcheck,entries,first,count);
+  if(len<=PERSIST_UPDATE_BOOT_REPORT_CAP||first>=count)break;
+  first++;
+ }
+ if(len>PERSIST_UPDATE_BOOT_REPORT_CAP)return;
+ if(!io->write_file(io->ctx,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH,
+                    (const unsigned char*)text,len)){
+  (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH);
+  return;
+ }
+ if(!io->rename_file(io->ctx,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH,PERSIST_UPDATE_BOOT_REPORT_PATH)){
+  (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH);
+ }
+}
+
 static size_t log_put_text(char*out,size_t pos,size_t cap,const char*s){
  while(*s&&pos+1<cap)out[pos++]=*s++;
  out[pos]=0;return pos;

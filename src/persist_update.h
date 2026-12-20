@@ -75,7 +75,13 @@
  * succeeded. PREV.BIN is never removed when the target is unverified or when
  * this boot restored/rolled back to it or refused a rollback request while
  * protecting it. Unexpected files are left alone and reported. Every removal
- * and refusal is logged to BOOT.LOG with its PU_SC_* code. */
+ * and refusal is logged to BOOT.LOG with its PU_SC_* code.
+ *
+ * After the final boot status slot is appended, boot rewrites
+ * VORAMNIA/STAGING/BOOT.RPT as ASCII lines through BOOT.RPT.TMP and rename.
+ * The report is at most 512 bytes; if the eight-line history from BOOT.LOG is
+ * too long, the oldest history lines are dropped first. A report write failure
+ * leaves the old report and boot result unchanged. */
 #define PERSIST_UPDATE_HEADER_SIZE 48u
 #define PERSIST_UPDATE_MAGIC "VORASTG1"
 #define PERSIST_UPDATE_VERSION 2u
@@ -99,6 +105,11 @@
 #define PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE 512u
 #define PERSIST_UPDATE_BOOT_LOG_SLOTS 8u
 #define PERSIST_UPDATE_BOOT_LOG_CAP (PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE * PERSIST_UPDATE_BOOT_LOG_SLOTS)
+#define PERSIST_UPDATE_BOOT_REPORT_PATH "VORAMNIA/STAGING/BOOT.RPT"
+#define PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH "VORAMNIA/STAGING/BOOT.RPT.TMP"
+#define PERSIST_UPDATE_BOOT_REPORT_FORMAT 1u
+#define PERSIST_UPDATE_BOOT_REPORT_CAP 512u
+#define PERSIST_UPDATE_BOOT_REPORT_MAX_HISTORY 8u
 #define PERSIST_UPDATE_TEMP_SUFFIX ".TMP"
 
 enum persist_update_status {

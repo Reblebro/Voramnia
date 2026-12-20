@@ -217,9 +217,11 @@ when every earlier step succeeded:
    unchanged, it is kept and logged as `PU_SC_KEPT_PREV_IN_USE`.
 
 Every direct file in the staging directory that is not one of the known
-records is left alone and logged as `PU_SC_UNEXPECTED_FILE`. The leading
-`.TMP` cleanup removes only `.TMP` names; unexpected files are not deleted.
-A directory scan failure logs `PU_SC_SCAN_FAILED` and removes nothing.
+records is left alone and logged as `PU_SC_UNEXPECTED_FILE`. The known files
+include `BOOT.LOG`, `BOOT.RPT`, `APPLIED.MKR`, `PREV.BIN`, `ROLLBACK.REQ`,
+and `BOOTX64.EFI.PST`. The leading `.TMP` cleanup removes only `.TMP` names;
+unexpected files are not deleted. A directory scan failure logs
+`PU_SC_SCAN_FAILED` and removes nothing.
 Summary code priority is scan failure, delete failure, unexpected file, then
 the last removal or refusal code, with `PU_SC_CLEAN` when nothing was found.
 
@@ -280,6 +282,45 @@ form `seq=<n> code=<PU_NAME> hash=<16 hex digits>`, or
 routine usable both in tests and in a manual host run without adding stdio to
 the freestanding update code.
 
+### Boot report
+
+Path: `VORAMNIA/STAGING/BOOT.RPT`. After each boot appends its final boot
+status slot, boot rewrites this file as plain ASCII with one fact per line.
+The exact layout is:
+
+```text
+VORAMNIA BOOT REPORT
+format=1
+boot=<sequence>
+status=<code>
+selfcheck=<code>
+history=N
+boot=<seq> status=<code>
+...
+end
+```
+
+The first line is exactly `VORAMNIA BOOT REPORT`. `format=1` is the report
+format number. `boot=<sequence>` is the same sequence number the final boot
+status slot used in `BOOT.LOG`. `status=<code>` is the final boot status code
+and `selfcheck=<code>` is the self-check code from that boot. `history=N` gives
+the number of history lines after it. Each history line has the form
+`boot=<seq> status=<code>`, oldest first, taken from the valid entries in the
+boot log ring. Up to 8 history lines are emitted; the current boot's final
+status slot is included (and is last). Self-check event slots in the ring also
+appear as history lines with their `PU_SC_*` codes. `end` is the last line.
+
+There are no binary fields. The report contains only these fixed words,
+numbers, and code names; it never contains secrets or file contents. The file
+is at most **512 bytes**. When emitting the full history would exceed 512
+bytes, the oldest history lines are dropped first and `history=N` is reduced
+to match. The report is rewritten fully on every boot through
+`VORAMNIA/STAGING/BOOT.RPT.TMP` and then renamed over `BOOT.RPT`, so a write
+failure leaves the old report intact. A failed report write, read-only store,
+or full staging area does not change the boot result; the partial temp file
+is removed when possible. Boot never reads `BOOT.RPT`; a torn or garbage
+report is ignored and replaced on the next boot.
+
 `tests/test_persist_update.c` adds the earlier five crash-safe cases, marker
 tests (marker written only after target read-back verify, missing marker
 restores `PREV`, torn marker restores `PREV`, old format record boots
@@ -298,7 +339,12 @@ orphaned `.PST` removed after target and marker match, `PREV.BIN` kept when
 the target is unverified, unexpected and malformed files left alone with
 their code, `PREV.BIN` never deleted when the same boot uses it, two boots in
 a row stable with the second finding nothing, delete failure stopping later
-steps, and directory scan failure reporting `PU_SC_SCAN_FAILED`.
+steps, and directory scan failure reporting `PU_SC_SCAN_FAILED`. Boot report
+tests cover the exact clean report, oldest-first history capped at 8, long
+history dropping the oldest lines to stay under 512 bytes, a torn report
+overwritten cleanly, failed report write keeping the old report and boot code,
+a rollback report showing `PU_ROLLED_BACK`, and two boots in a row giving the
+correct history.
 
 The Lab 43 network update screen calls boot recovery at entry and prints a
 distinct line when it restores `PREV.BIN`, completes a rollback request, or
