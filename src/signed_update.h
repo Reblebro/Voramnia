@@ -54,6 +54,11 @@ struct signed_update_io {
   * Returns 1 when the directory was listed (empty is allowed), 0 on error.
   * A missing directory is reported as an empty listing. */
  int (*list_dir)(void*,const char*,void (*visit)(void*,const char*),void*);
+ /* Optional. Returns 0 when writable or unknown, 1 when the store has no
+  * space, and 2 when the store or folder is read-only. Called before a
+  * boot/apply write sequence and after a failed write/rename/delete. */
+ int (*store_state)(void*,const char*);
+ int (*io_failure_reason)(void*,const char*);
 };
 
 struct signed_update_report {

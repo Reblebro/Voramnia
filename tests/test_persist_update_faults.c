@@ -151,7 +151,7 @@ static int fake_list(void*ctx,const char*path,void(*visit)(void*,const char*),vo
 static int fake_free(void*ctx,uint64_t*out){(void)ctx;*out=16u*1024u*1024u;return 1;}
 
 static struct signed_update_io make_io(void){
- struct signed_update_io io={&fs,fake_read,fake_write,0,fake_free,fake_rename,fake_delete,fake_list};
+ struct signed_update_io io={&fs,fake_read,fake_write,0,fake_free,fake_rename,fake_delete,fake_list,0,0};
  return io;
 }
 static void reset_fs(void){

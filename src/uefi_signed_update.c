@@ -52,6 +52,9 @@ enum { BS_HANDLE_PROTOCOL=16 };
 enum { MODE_READ=1, MODE_WRITE=2, ATTR_DIRECTORY=0x10, ATTR_ARCHIVE=0x20 };
 #define MODE_CREATE 0x8000000000000000ULL
 #define EFI_NOT_FOUND 0x800000000000000eULL
+#define EFI_WRITE_PROTECTED 0x8000000000000008ULL
+#define EFI_VOLUME_FULL 0x800000000000000bULL
+#define EFI_ACCESS_DENIED 0x800000000000000fULL
 static const struct guid loaded_id={0x5b1b31a1,0x9562,0x11d2,{0x8e,0x3f,0,0xa0,0xc9,0x69,0x72,0x3b}};
 static const struct guid fs_id={0x964e5b22,0x6459,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
 static const struct guid file_info_id={0x09576e92,0x6d3f,0x11d2,{0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b}};
@@ -66,6 +69,7 @@ _Static_assert(sizeof(struct efi_file_system_info)==40,"EFI file system info ABI
 struct efi_store {
  struct system_table*s;
  struct efi_file*root;
+ uint64_t last_status;
  struct signed_update_io io;
 };
 
@@ -96,8 +100,8 @@ static int parent_directories(struct efi_store*st,const uint16_t path[128]){
   status r=st->root->open(st->root,&d,parent,MODE_READ,0);
   if(!EFI_ERROR(r)&&d){if(d->close)d->close(d);continue;}
   d=0;r=st->root->open(st->root,&d,parent,MODE_READ|MODE_WRITE|MODE_CREATE,ATTR_DIRECTORY);
-  if(EFI_ERROR(r)||!d)return 0;
-  if(d->close&&EFI_ERROR(d->close(d)))return 0;
+  if(EFI_ERROR(r)||!d){if(EFI_ERROR(r))st->last_status=r;return 0;}
+  if(d->close){status c=d->close(d);if(EFI_ERROR(c)){st->last_status=c;return 0;}}
  }
  return 1;
 }
@@ -164,27 +168,31 @@ static int list_dir(void*context,const char*path,void(*visit)(void*,const char*)
 
 static int write_file(void*context,const char*path,const unsigned char*buf,size_t len){
  struct efi_store*st=context;uint16_t name[128];
- if(!st||!st->root||!path||(!buf&&len)||!ascii_path(path,name)||!parent_directories(st,name))return 0;
+ if(!st||!st->root||!path||(!buf&&len)||!ascii_path(path,name))return 0;
+ st->last_status=0;
+ if(!parent_directories(st,name))return 0;
  struct efi_file*file=0;
  status r=st->root->open(st->root,&file,name,MODE_READ|MODE_WRITE,0);
  if(!EFI_ERROR(r)&&file){
   status d=file->delete_file(file);
-  if(EFI_ERROR(d)){if(file->close)file->close(file);return 0;}
+  if(EFI_ERROR(d)){st->last_status=d;if(file->close)file->close(file);return 0;}
   file=0;
  }
  r=st->root->open(st->root,&file,name,MODE_READ|MODE_WRITE|MODE_CREATE,ATTR_ARCHIVE);
- if(EFI_ERROR(r)||!file)return 0;
+ if(EFI_ERROR(r)||!file){if(EFI_ERROR(r))st->last_status=r;return 0;}
  size_t offset=0;
  while(offset<len){
   size_t chunk=len-offset;
   status w=file->write(file,&chunk,(const unsigned char*)buf+offset);
   if(EFI_ERROR(w)||!chunk||chunk>len-offset){
+   if(EFI_ERROR(w))st->last_status=w;
    if(file->close)file->close(file);return 0;
   }
   offset+=chunk;
  }
- int ok=!file->flush||!EFI_ERROR(file->flush(file));
- if(file->close&&EFI_ERROR(file->close(file)))ok=0;
+ int ok=1;status f=0;
+ if(file->flush){f=file->flush(file);if(EFI_ERROR(f)){st->last_status=f;ok=0;}}
+ if(file->close){f=file->close(file);if(EFI_ERROR(f)){st->last_status=f;ok=0;}}
  return ok;
 }
 
@@ -198,10 +206,11 @@ static int sibling_path(const char*path,const char*suffix,char*out,size_t cap){
 static int delete_path(struct efi_store*st,const char*path){
  uint16_t name[128];struct efi_file*file=0;
  if(!st||!st->root||!path||!ascii_path(path,name))return 0;
+ st->last_status=0;
  status r=st->root->open(st->root,&file,name,MODE_READ|MODE_WRITE,0);
- if(EFI_ERROR(r)||!file)return r==EFI_NOT_FOUND?1:0;
+ if(EFI_ERROR(r)||!file){if(EFI_ERROR(r)&&r!=EFI_NOT_FOUND)st->last_status=r;return r==EFI_NOT_FOUND?1:0;}
  status d=file->delete_file(file);
- if(EFI_ERROR(d)){if(file->close)file->close(file);return 0;}
+ if(EFI_ERROR(d)){st->last_status=d;if(file->close)file->close(file);return 0;}
  return 1;
 }
 static int path_exists(struct efi_store*st,const char*path,int*exists){
@@ -216,8 +225,9 @@ static int path_exists(struct efi_store*st,const char*path,int*exists){
 static int rename_path(struct efi_store*st,const char*src_path,const char*dst_path){
  uint16_t src[128];struct efi_file*file=0;
  if(!st||!st->root||!src_path||!dst_path||!ascii_path(src_path,src))return 0;
+ st->last_status=0;
  status r=st->root->open(st->root,&file,src,MODE_READ|MODE_WRITE,0);
- if(EFI_ERROR(r)||!file)return 0;
+ if(EFI_ERROR(r)||!file){if(EFI_ERROR(r))st->last_status=r;return 0;}
  unsigned char info[512];size_t info_size=sizeof info;
  r=file->get_info(file,&file_info_id,&info_size,info);
  if(EFI_ERROR(r)||info_size<sizeof(struct efi_file_info_header)||info_size>sizeof info){
@@ -241,6 +251,7 @@ static int rename_path(struct efi_store*st,const char*src_path,const char*dst_pa
  unsigned char*dst=info+sizeof(struct efi_file_info_header);
  for(size_t i=0;i<=n;i++){dst[2*i]=(unsigned char)(name[i]&255);dst[2*i+1]=(unsigned char)(name[i]>>8);}
  r=file->set_info(file,&file_info_id,need,info);
+ if(EFI_ERROR(r))st->last_status=r;
  int closed=!file->close||!EFI_ERROR(file->close(file));
  return !EFI_ERROR(r)&&closed;
 }
@@ -313,6 +324,24 @@ static int free_bytes(void*context,uint64_t*out){
  struct efi_file_system_info*info=(struct efi_file_system_info*)buffer;
  *out=info->readonly?0:info->free_space;return 1;
 }
+static int store_state(void*context,const char*path){
+ struct efi_store*st=context;
+ (void)path;
+ if(!st||!st->root)return 0;
+ unsigned char buffer[512];size_t size=sizeof buffer;
+ status r=st->root->get_info(st->root,&fs_info_id,&size,buffer);
+ if(EFI_ERROR(r)||size<sizeof(struct efi_file_system_info))return 0;
+ struct efi_file_system_info*info=(struct efi_file_system_info*)buffer;
+ return info->readonly?2:0;
+}
+static int io_failure_reason(void*context,const char*path){
+ struct efi_store*st=context;
+ (void)path;
+ if(!st)return 0;
+ if(st->last_status==EFI_VOLUME_FULL)return 1;
+ if(st->last_status==EFI_WRITE_PROTECTED||st->last_status==EFI_ACCESS_DENIED)return 2;
+ return 0;
+}
 
 static int store_open(struct efi_store*st,handle image,struct system_table*s){
  if(!st||!image||!s||!s->boot)return 0;
@@ -330,8 +359,11 @@ static int store_open(struct efi_store*st,handle image,struct system_table*s){
  if(get(device,&fs_id,(void**)&fs)||!fs||!fs->root||fs->root(fs,&st->root)||!st->root)return 0;
  st->io.ctx=st;st->io.read_file=read_file;st->io.write_file=write_file;
  st->io.replace_file=replace_file;st->io.free_bytes=free_bytes;
- st->io.rename_file=rename_file_cb;st->io.delete_file=delete_file_cb;
+ st->io.rename_file=rename_file_cb; st->last_status=0;
+ st->io.delete_file=delete_file_cb;
  st->io.list_dir=list_dir;
+ st->io.store_state=store_state;
+ st->io.io_failure_reason=io_failure_reason;
  return 1;
 }
 static void store_close(struct efi_store*st){
@@ -527,6 +559,8 @@ static enum signed_update_status persist_failure_status(enum persist_update_stat
  case PU_BAD_HEADER:return SU_STAGE_BAD_HEADER;
  case PU_NOT_STAGED:return SU_NOT_STAGED;
  case PU_IO_ERROR:return SU_IO_ERROR;
+ case PU_NO_SPACE:return SU_NO_SPACE;
+ case PU_STAGING_READ_ONLY:return SU_IO_ERROR;
  default:return SU_IO_ERROR;
  }
 }
@@ -602,6 +636,8 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
   workspace,PERSIST_UPDATE_WORKSPACE_SIZE,&boot_len,&selfcheck_st);
  if(boot_st==PU_RESTORED_PREV)say(s,L"PREVIOUS UPDATE RESTORED AFTER TARGET CHECK FAILED.\r\n");
  else if(boot_st==PU_STATE_MISMATCH)say(s,L"STAGING STATE MISMATCH - TARGET AND BACKUP UNCHANGED.\r\n");
+ else if(boot_st==PU_NO_SPACE)say(s,L"STAGING STORE FULL - TARGET AND BACKUP UNCHANGED.\r\n");
+ else if(boot_st==PU_STAGING_READ_ONLY)say(s,L"STAGING READ-ONLY - CURRENT TARGET UNCHANGED.\r\n");
  else if(boot_st==PU_ROLLED_BACK)say(s,L"ROLLBACK REQUEST COMPLETED - PREVIOUS UPDATE RESTORED.\r\n");
  else if(boot_st==PU_ROLLBACK_NO_BACKUP||boot_st==PU_ROLLBACK_BACKUP_MISMATCH||
          boot_st==PU_ROLLBACK_BAD_REQUEST||boot_st==PU_ROLLBACK_OLD_FORMAT||

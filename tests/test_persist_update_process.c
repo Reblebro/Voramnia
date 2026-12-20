@@ -248,6 +248,7 @@ static int child_boot_apply_crash_partial(const char *root){
  return 52;
 }
 
+static int spawn_child_code(const char *subcommand,const char *root);
 static void spawn_child(const char *subcommand,const char *root){
  pid_t pid=fork();
  assert(pid>=0);
@@ -1978,6 +1979,215 @@ static void case_untrusted_all_invalid(void){
  puts("PASS: all-invalid log boots with unreadable said once and history=0, log bytes unchanged");
 }
 
+static void run_out_of_space_sub(const char *label,const char *tag,const char *child_cmd,
+ const char *expected_path){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,tag);
+ unsigned char target_record[TARGET_RECORD_LEN],prev_record[TARGET_RECORD_LEN];
+ build_target_record_prefix(new_payload,PAYLOAD_LEN,target_record,sizeof target_record);
+ build_target_record_prefix(old_payload,PAYLOAD_LEN,prev_record,sizeof prev_record);
+ write_hand_file(root,TARGET_PATH,target_record,sizeof target_record);
+ write_hand_file(root,PERSIST_UPDATE_PREV_PATH,prev_record,sizeof prev_record);
+ unsigned char before_target[TARGET_RECORD_LEN],before_prev[TARGET_RECORD_LEN];
+ size_t got=0;
+ read_required(root,TARGET_PATH,before_target,sizeof before_target,&got);
+ assert(got==sizeof before_target);
+ read_required(root,PERSIST_UPDATE_PREV_PATH,before_prev,sizeof before_prev,&got);
+ assert(got==sizeof before_prev);
+ int rc=spawn_child_code(child_cmd,root);
+ assert(rc==(int)PU_NO_SPACE);
+ char expected[PERSIST_UPDATE_BOOT_REPORT_CAP+512u];
+ int n=snprintf(expected,sizeof expected,
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=1\n"
+  "record=2\n"
+  "status=PU_NO_SPACE\n"
+  "selfcheck=PU_SC_KEPT_PREV_UNVERIFIED\n"
+  "no-space=%s\n"
+  "history=2\n"
+  "boot=1 record=1 status=PU_SC_KEPT_PREV_UNVERIFIED\n"
+  "boot=1 record=2 status=PU_NO_SPACE\n"
+  "end\n",expected_path);
+ assert(n>0&&(size_t)n<sizeof expected&&(size_t)n<=PERSIST_UPDATE_BOOT_REPORT_CAP);
+ expect_report(root,expected);
+ struct expected_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t count=0;
+ add_expected(entries,&count,PU_SC_KEPT_PREV_UNVERIFIED,new_hash,0);
+ add_expected(entries,&count,PU_NO_SPACE,new_hash,0);
+ expect_boot_log(root,entries,count);
+ expect_file_bytes(root,TARGET_PATH,before_target,sizeof before_target);
+ expect_file_bytes(root,PERSIST_UPDATE_PREV_PATH,before_prev,sizeof before_prev);
+ expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
+ expect_absent(root,TARGET_TEMP_PATH);
+ dump_scenario(label,root,expected_path);
+ remove_tree(root);
+}
+
+static void case_out_of_space_before_replace(void){
+ run_out_of_space_sub("Case 21a out of space target write","ns1","boot-nospace-target",TARGET_PATH);
+ run_out_of_space_sub("Case 21b out of space temp file","ns2","boot-nospace-temp",TARGET_TEMP_PATH);
+ run_out_of_space_sub("Case 21c out of space marker","ns3","boot-nospace-marker",
+  PERSIST_UPDATE_MARKER_PATH);
+ puts("PASS: out of space on target/temp/marker stops before replace, names the file once, target and PREV stay byte-identical");
+}
+
+static void case_staging_read_only(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"ro");
+ prepare_installed(root);
+ spawn_child("boot",root);
+ static const char baseline_report[]=
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=1\n"
+  "record=1\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "history=1\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "end\n";
+ expect_report(root,baseline_report);
+ struct record_snapshot snap;
+ snapshot_records(root,&snap);
+ unsigned char log_before[PERSIST_UPDATE_BOOT_LOG_CAP+1024u];
+ size_t log_len=0;
+ read_required(root,PERSIST_UPDATE_BOOT_LOG_PATH,log_before,sizeof log_before,&log_len);
+ assert(log_len==PERSIST_UPDATE_BOOT_LOG_CAP);
+ unsigned char report_before[PERSIST_UPDATE_BOOT_REPORT_CAP+1024u];
+ size_t report_len=0;
+ read_required(root,PERSIST_UPDATE_BOOT_REPORT_PATH,report_before,sizeof report_before,&report_len);
+ assert(report_len==strlen(baseline_report));
+ int rc=spawn_child_code("boot-readonly",root);
+ assert(rc==(int)PU_STAGING_READ_ONLY);
+ expect_report(root,baseline_report);
+ expect_file_bytes(root,PERSIST_UPDATE_BOOT_REPORT_PATH,report_before,report_len);
+ expect_file_bytes(root,PERSIST_UPDATE_BOOT_LOG_PATH,log_before,log_len);
+ expect_snapshot_unchanged(root,&snap);
+ expect_absent(root,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+ expect_absent(root,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH);
+ expect_absent(root,TARGET_TEMP_PATH);
+ struct expected_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t count=0;
+ add_expected(entries,&count,PU_OK,old_hash,0);
+ expect_boot_log(root,entries,count);
+ printf("=== Case 22 read-only staging: child code=PU_STAGING_READ_ONLY; BOOT.RPT bytes unchanged ===\n");
+ dump_scenario("Case 22 read-only staging",root,"1 read-only child; PU_STAGING_READ_ONLY once, no file changed");
+ remove_tree(root);
+ puts("PASS: read-only staging returns PU_STAGING_READ_ONLY once without modifying anything and keeps current target");
+}
+
+static void case_marker_failure_after_target(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"mk");
+ prepare_installed(root);
+ spawn_child("boot",root);
+ static const char before_report[]=
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=1\n"
+  "record=1\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "history=1\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "end\n";
+ expect_report(root,before_report);
+ unsigned char new_record[TARGET_RECORD_LEN],old_record[TARGET_RECORD_LEN];
+ build_target_record_prefix(new_payload,PAYLOAD_LEN,new_record,sizeof new_record);
+ build_target_record_prefix(old_payload,PAYLOAD_LEN,old_record,sizeof old_record);
+ write_hand_file(root,PERSIST_UPDATE_STAGING_PATH,new_record,sizeof new_record);
+ int rc=spawn_child_code("apply-marker-fail",root);
+ assert(rc==(int)PU_SHORT_WRITE);
+ expect_file_bytes(root,TARGET_PATH,new_record,sizeof new_record);
+ assert_record_payload(root,PERSIST_UPDATE_PREV_PATH,old_payload,PAYLOAD_LEN);
+ expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
+ expect_report(root,before_report);
+ spawn_child("boot",root);
+ static const char after_report[]=
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=2\n"
+  "record=4\n"
+  "status=PU_RESTORED_PREV\n"
+  "selfcheck=PU_SC_KEPT_PREV_IN_USE\n"
+  "history=4\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=2 record=3 status=PU_SC_KEPT_PREV_IN_USE\n"
+  "boot=2 record=4 status=PU_RESTORED_PREV\n"
+  "end\n";
+ expect_report(root,after_report);
+ struct expected_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t count=0;
+ add_expected(entries,&count,PU_OK,old_hash,0);
+ add_expected(entries,&count,PU_SC_REMOVED_ORPHAN_PST,old_hash,0);
+ add_expected(entries,&count,PU_SC_KEPT_PREV_IN_USE,old_hash,0);
+ add_expected(entries,&count,PU_RESTORED_PREV,old_hash,0);
+ expect_boot_log(root,entries,count);
+ expect_file_bytes(root,TARGET_PATH,old_record,sizeof old_record);
+ assert_marker_payload(root,old_payload,PAYLOAD_LEN);
+ expect_file_bytes(root,PERSIST_UPDATE_PREV_PATH,old_record,sizeof old_record);
+ expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
+ expect_absent(root,TARGET_TEMP_PATH);
+ dump_scenario("Case 23 marker failure after good target",root,
+  "forced apply marker failure -> next boot restores PREV with PU_RESTORED_PREV");
+ remove_tree(root);
+ puts("PASS: forced marker failure after target rename restores PREV and reports PU_RESTORED_PREV");
+}
+
+static void run_report_failure_case(const char *label,const char *tag,const char *child_cmd){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,tag);
+ unsigned char target_record[TARGET_RECORD_LEN],marker[PERSIST_UPDATE_MARKER_SIZE];
+ build_target_record_prefix(new_payload,PAYLOAD_LEN,target_record,sizeof target_record);
+ build_marker(marker,new_payload,PAYLOAD_LEN);
+ write_hand_file(root,TARGET_PATH,target_record,sizeof target_record);
+ write_hand_file(root,PERSIST_UPDATE_MARKER_PATH,marker,sizeof marker);
+ static const char old_report[]=
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=7\n"
+  "record=7\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "history=0\n"
+  "end\n";
+ write_hand_file(root,PERSIST_UPDATE_BOOT_REPORT_PATH,old_report,sizeof old_report-1u);
+ unsigned char before_target[TARGET_RECORD_LEN],before_marker[PERSIST_UPDATE_MARKER_SIZE];
+ size_t got=0;
+ read_required(root,TARGET_PATH,before_target,sizeof before_target,&got);
+ assert(got==sizeof before_target);
+ read_required(root,PERSIST_UPDATE_MARKER_PATH,before_marker,sizeof before_marker,&got);
+ assert(got==sizeof before_marker);
+ int rc=spawn_child_code(child_cmd,root);
+ assert(rc==(int)PU_OK);
+ expect_report(root,old_report);
+ struct expected_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t count=0;
+ add_expected(entries,&count,PU_OK,new_hash,"report=BOOT.RPT write failed");
+ expect_boot_log(root,entries,count);
+ expect_file_bytes(root,TARGET_PATH,before_target,sizeof before_target);
+ expect_file_bytes(root,PERSIST_UPDATE_MARKER_PATH,before_marker,sizeof before_marker);
+ assert_record_payload(root,TARGET_PATH,new_payload,PAYLOAD_LEN);
+ assert_marker_payload(root,new_payload,PAYLOAD_LEN);
+ expect_absent(root,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH);
+ expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
+ expect_absent(root,PERSIST_UPDATE_PREV_PATH);
+ dump_scenario(label,root,"BOOT.RPT unchanged; BOOT.LOG records report failure; applied target and marker intact");
+ remove_tree(root);
+}
+
+static void case_report_write_failure(void){
+ run_report_failure_case("Case 24 report write failure","rw","boot-report-write-fail");
+ puts("PASS: report write failure keeps old BOOT.RPT, logs report failure, applied target and marker intact");
+}
+
+static void case_report_rename_failure(void){
+ run_report_failure_case("Case 25 report rename failure","rr","boot-report-rename-fail");
+ puts("PASS: report rename failure removes temp, keeps old BOOT.RPT, logs report failure, applied target intact");
+}
+
 #define FUZZ_RUN_COUNT 40u
 enum fuzz_kill_point {
  FUZZ_KILL_BEFORE_TEMP=0,
@@ -2359,6 +2569,61 @@ static int child_boot_code(const char *root){
  enum persist_update_status selfcheck=PU_SC_CLEAN;
  return (int)persist_update_boot_report(&d.io,TARGET_PATH,workspace,sizeof workspace,&len,&selfcheck);
 }
+static int child_boot_nospace(const char *root,const char *mode){
+ struct disk_update_io d;
+ init_io(&d,root);
+ if(!strcmp(mode,"target")){
+  d.fail_rename_from=TARGET_TEMP_PATH;
+  d.fail_rename_to=TARGET_PATH;
+  d.fail_rename_reason=1;
+ }else if(!strcmp(mode,"temp")){
+  d.has_free_bytes=1;
+  d.set_free_bytes=TARGET_RECORD_LEN-1u;
+ }else if(!strcmp(mode,"marker")){
+  d.has_free_bytes=1;
+  d.set_free_bytes=TARGET_RECORD_LEN;
+ }else return 90;
+ size_t len=0;
+ enum persist_update_status selfcheck=PU_SC_CLEAN;
+ return (int)persist_update_boot_report(&d.io,TARGET_PATH,workspace,sizeof workspace,&len,&selfcheck);
+}
+static int child_boot_readonly(const char *root){
+ struct disk_update_io d;
+ init_io(&d,root);
+ d.read_only=1;
+ size_t len=0;
+ enum persist_update_status selfcheck=PU_SC_CLEAN;
+ enum persist_update_status st=persist_update_boot_report(&d.io,TARGET_PATH,workspace,
+  sizeof workspace,&len,&selfcheck);
+ if(st!=PU_STAGING_READ_ONLY||selfcheck!=PU_STAGING_READ_ONLY)return 91;
+ size_t verified=0;
+ if(persist_update_verify(&d.io,TARGET_PATH,workspace,sizeof workspace,&verified)!=PU_OK)return 92;
+ return (int)st;
+}
+static int child_apply_marker_fail(const char *root){
+ struct disk_update_io d;
+ init_io(&d,root);
+ d.fail_write_path=PERSIST_UPDATE_MARKER_PATH;
+ d.fail_write_reason=0;
+ size_t len=0;
+ return (int)persist_update_apply(&d.io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+  workspace,sizeof workspace,&len);
+}
+static int child_boot_report_fail(const char *root,int rename_fail){
+ struct disk_update_io d;
+ init_io(&d,root);
+ if(rename_fail){
+  d.fail_rename_from=PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH;
+  d.fail_rename_to=PERSIST_UPDATE_BOOT_REPORT_PATH;
+  d.fail_rename_reason=0;
+ }else{
+  d.fail_write_path=PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH;
+  d.fail_write_reason=0;
+ }
+ size_t len=0;
+ enum persist_update_status selfcheck=PU_SC_CLEAN;
+ return (int)persist_update_boot_report(&d.io,TARGET_PATH,workspace,sizeof workspace,&len,&selfcheck);
+}
 static int child_boot_apply_fuzz(const char *root,unsigned point,size_t partial_bytes){
  struct disk_update_io d;
  init_io(&d,root);
@@ -2644,13 +2909,25 @@ int main(int argc,char **argv){
   case_untrusted_reorder_repeat();
   case_untrusted_future_no_overwrite();
   case_untrusted_all_invalid();
+  case_out_of_space_before_replace();
+  case_staging_read_only();
+  case_marker_failure_after_target();
+  case_report_write_failure();
+  case_report_rename_failure();
   if(!crash_fuzz())return 1;
-  puts("PASS: persistent process harness proves four staging scenarios, five torn-write cases, five report-upgrade cases, four cap-pressure cases, five untrusted-slot cases, and the 40-seed crash fuzz using real directory-backed files and separate child processes");
+  puts("PASS: persistent process harness proves four staging scenarios, five torn-write cases, five report-upgrade cases, four cap-pressure cases, five untrusted-slot cases, five unwritable-staging cases, and the 40-seed crash fuzz using real directory-backed files and separate child processes");
   return 0;
  }
  if(argc==3){
   if(!strcmp(argv[1],"boot"))return child_boot(argv[2]);
   if(!strcmp(argv[1],"boot-code"))return child_boot_code(argv[2]);
+  if(!strcmp(argv[1],"boot-nospace-target"))return child_boot_nospace(argv[2],"target");
+  if(!strcmp(argv[1],"boot-nospace-temp"))return child_boot_nospace(argv[2],"temp");
+  if(!strcmp(argv[1],"boot-nospace-marker"))return child_boot_nospace(argv[2],"marker");
+  if(!strcmp(argv[1],"boot-readonly"))return child_boot_readonly(argv[2]);
+  if(!strcmp(argv[1],"apply-marker-fail"))return child_apply_marker_fail(argv[2]);
+  if(!strcmp(argv[1],"boot-report-write-fail"))return child_boot_report_fail(argv[2],0);
+  if(!strcmp(argv[1],"boot-report-rename-fail"))return child_boot_report_fail(argv[2],1);
   if(!strcmp(argv[1],"boot-apply"))return child_boot_apply(argv[2]);
   if(!strcmp(argv[1],"boot-apply-rollback-ready"))return child_boot_apply_rollback_ready(argv[2]);
   if(!strcmp(argv[1],"boot-apply-crash"))return child_boot_apply_crash(argv[2]);
@@ -2667,6 +2944,6 @@ int main(int argc,char **argv){
   if(errno||!end||*end||!partial_bytes||partial_bytes>=TARGET_RECORD_LEN)return 65;
   return child_boot_apply_fuzz(argv[2],(unsigned)point,(size_t)partial_bytes);
  }
- fprintf(stderr,"usage: %s [boot|boot-code|boot-apply|boot-apply-crash|boot-apply-crash-partial|boot-apply-rollback-ready <root> | boot-apply-fuzz <root> <point> <partial-bytes>]\n",argv[0]);
+ fprintf(stderr,"usage: %s [boot|boot-code|boot-nospace-target|boot-nospace-temp|boot-nospace-marker|boot-readonly|apply-marker-fail|boot-report-write-fail|boot-report-rename-fail|boot-apply|boot-apply-crash|boot-apply-crash-partial|boot-apply-rollback-ready <root> | boot-apply-fuzz <root> <point> <partial-bytes>]\n",argv[0]);
  return 2;
 }

@@ -200,6 +200,7 @@ static void reset_io(struct signed_update_io*io){
  io->ctx=&fs;io->read_file=fake_read;io->write_file=fake_write;
  io->replace_file=0;io->free_bytes=fake_free;
  io->rename_file=fake_rename;io->delete_file=fake_delete;io->list_dir=fake_list;
+ io->store_state=0;io->io_failure_reason=0;
 }
 struct log_capture { char text[1024]; size_t len; };
 static void log_capture_emit(void*ctx,const char*text){

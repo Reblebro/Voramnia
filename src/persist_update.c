@@ -38,6 +38,28 @@ static int temp_path(const char*path,char*out,size_t cap){
  out[n]=0;
  return 1;
 }
+static void set_failure_path(char*out,size_t cap,const char*path){
+ if(!out||!cap)return;
+ size_t i=0;
+ while(path&&path[i]&&i+1u<cap){out[i]=path[i];i++;}
+ out[i]=0;
+}
+static int staging_read_only(const struct signed_update_io*io){
+ if(!io||!io->store_state)return 0;
+ return io->store_state(io->ctx,PERSIST_UPDATE_STAGING_DIR)==2;
+}
+static enum persist_update_status io_failure_status(const struct signed_update_io*io,const char*path){
+ int reason=io&&io->io_failure_reason?io->io_failure_reason(io->ctx,path):0;
+ if(reason==1)return PU_NO_SPACE;
+ if(reason==2)return PU_STAGING_READ_ONLY;
+ return PU_SHORT_WRITE;
+}
+static int free_space_known(const struct signed_update_io*io,uint64_t*out){
+ uint64_t free=0;
+ if(!io||!io->free_bytes||!io->free_bytes(io->ctx,&free))return 0;
+ if(out)*out=free;
+ return 1;
+}
 static int marker_matches(const struct signed_update_io*io,const unsigned char target_hash[32],
  unsigned char*workspace,size_t cap){
  if(!io->read_file||cap<PERSIST_UPDATE_MARKER_SIZE)return 0;
@@ -56,7 +78,7 @@ static enum persist_update_status write_marker(const struct signed_update_io*io,
  put_le32(workspace+8,PERSIST_UPDATE_MARKER_VERSION);
  for(size_t i=0;i<32;i++)workspace[12+i]=target_hash[i];
  if(!io->write_file(io->ctx,PERSIST_UPDATE_MARKER_PATH,workspace,PERSIST_UPDATE_MARKER_SIZE))
-  return PU_SHORT_WRITE;
+  return io_failure_status(io,PERSIST_UPDATE_MARKER_PATH);
  size_t got=0;
  int r=io->read_file(io->ctx,PERSIST_UPDATE_MARKER_PATH,workspace,cap,&got);
  if(r==-2)return PU_READBACK_MISMATCH;
@@ -86,7 +108,8 @@ enum persist_update_status persist_update_write(const struct signed_update_io*io
  put_le32(workspace+12,(uint32_t)len);
  for(size_t i=0;i<32;i++)workspace[16+i]=expected[i];
  for(size_t i=0;i<len;i++)workspace[PERSIST_UPDATE_HEADER_SIZE+i]=payload[i];
- if(!io->write_file(io->ctx,staging_path,workspace,total))return PU_SHORT_WRITE;
+ if(!io->write_file(io->ctx,staging_path,workspace,total))
+  return io_failure_status(io,staging_path);
  size_t got=0;
  int r=io->read_file(io->ctx,staging_path,workspace,cap,&got);
  if(r==-2)return PU_READBACK_MISMATCH;
@@ -137,6 +160,7 @@ enum persist_update_status persist_update_apply(const struct signed_update_io*io
  if(applied_len)*applied_len=0;
  if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
     !staging_path||!*staging_path||!target_path||!*target_path||!workspace)return PU_IO_ERROR;
+ if(staging_read_only(io))return PU_STAGING_READ_ONLY;
  char temp[PERSIST_UPDATE_PATH_CAP];
  if(!temp_path(target_path,temp,sizeof temp))return PU_IO_ERROR;
  (void)io->delete_file(io->ctx,temp);
@@ -160,6 +184,10 @@ enum persist_update_status persist_update_apply(const struct signed_update_io*io
    old_len=got;
    move_up(workspace+PERSIST_UPDATE_HEADER_SIZE,workspace,old_len);
   }
+  uint64_t free=0;
+  if(free_space_known(io,&free)&&
+     free<(uint64_t)PERSIST_UPDATE_HEADER_SIZE+(uint64_t)old_len)
+   return PU_NO_SPACE;
   st=persist_update_write(io,PERSIST_UPDATE_PREV_PATH,workspace+PERSIST_UPDATE_HEADER_SIZE,
                           old_len,workspace,cap);
   if(st!=PU_OK)return st;
@@ -171,13 +199,19 @@ enum persist_update_status persist_update_apply(const struct signed_update_io*io
  if(st!=PU_OK)return st;
  unsigned char new_hash[32];
  for(size_t i=0;i<32;i++)new_hash[i]=workspace[16+i];
+ uint64_t free=0;
+ if(free_space_known(io,&free)){
+  uint64_t temp_total=(uint64_t)PERSIST_UPDATE_HEADER_SIZE+(uint64_t)new_len;
+  if(free<temp_total)return PU_NO_SPACE;
+  if(free-temp_total<PERSIST_UPDATE_MARKER_SIZE)return PU_NO_SPACE;
+ }
  /* Write the new target record to the temp path and verify the write before
   * renaming it over the target. */
  st=persist_update_write(io,temp,workspace+PERSIST_UPDATE_HEADER_SIZE,new_len,workspace,cap);
  if(st!=PU_OK){(void)io->delete_file(io->ctx,temp);return st;}
  if(!io->rename_file(io->ctx,temp,target_path)){
   (void)io->delete_file(io->ctx,temp);
-  return PU_SHORT_WRITE;
+  return io_failure_status(io,target_path);
  }
  size_t got_len=0;
  st=persist_update_verify(io,target_path,workspace,cap,&got_len);
@@ -194,13 +228,31 @@ enum persist_update_status persist_update_apply(const struct signed_update_io*io
 
 static enum persist_update_status restore_target_record(const struct signed_update_io*io,
  const char*target_path,char*temp,unsigned char*workspace,size_t cap,
- size_t prev_len,const unsigned char prev_hash[32]){
+ size_t prev_len,const unsigned char prev_hash[32],char*fail_path,size_t fail_cap){
+ if(staging_read_only(io))return PU_STAGING_READ_ONLY;
+ uint64_t free=0;
+ if(free_space_known(io,&free)){
+  uint64_t temp_total=(uint64_t)PERSIST_UPDATE_HEADER_SIZE+(uint64_t)prev_len;
+  if(free<temp_total){
+   set_failure_path(fail_path,fail_cap,temp);
+   return PU_NO_SPACE;
+  }
+  if(free-temp_total<PERSIST_UPDATE_MARKER_SIZE){
+   set_failure_path(fail_path,fail_cap,PERSIST_UPDATE_MARKER_PATH);
+   return PU_NO_SPACE;
+  }
+ }
  enum persist_update_status st=persist_update_write(io,temp,
   workspace+PERSIST_UPDATE_HEADER_SIZE,prev_len,workspace,cap);
- if(st!=PU_OK){(void)io->delete_file(io->ctx,temp);return st;}
+ if(st!=PU_OK){
+  if(st==PU_NO_SPACE||st==PU_STAGING_READ_ONLY)set_failure_path(fail_path,fail_cap,temp);
+  (void)io->delete_file(io->ctx,temp);return st;
+ }
  if(!io->rename_file(io->ctx,temp,target_path)){
+  enum persist_update_status rf=io_failure_status(io,target_path);
+  if(rf==PU_NO_SPACE||rf==PU_STAGING_READ_ONLY)set_failure_path(fail_path,fail_cap,target_path);
   (void)io->delete_file(io->ctx,temp);
-  return PU_SHORT_WRITE;
+  return rf;
  }
  size_t got_len=0;
  st=persist_update_verify(io,target_path,workspace,cap,&got_len);
@@ -218,7 +270,7 @@ static int boot_slot_decode(const unsigned char*slot,struct persist_update_boot_
  if(le32(slot+8)!=PERSIST_UPDATE_BOOT_LOG_VERSION)return 0;
  uint32_t seq=le32(slot+12);
  uint32_t code=le32(slot+16);
- if(!seq||code>(uint32_t)PU_STATE_MISMATCH)return 0;
+ if(!seq||code>(uint32_t)PU_STAGING_READ_ONLY)return 0;
  uint32_t h=2166136261u;
  for(size_t i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;i++){
   unsigned char b=(i>=28u&&i<32u)?0:slot[i];
@@ -596,10 +648,11 @@ static enum persist_update_status check_staging_consistency(const struct signed_
 
 static enum persist_update_status boot_internal(const struct signed_update_io*io,const char*target_path,
  unsigned char*workspace,size_t cap,size_t*payload_len,int*refused_request,
- char*mismatch,size_t mismatch_cap){
+ char*mismatch,size_t mismatch_cap,char*no_space,size_t no_space_cap){
  if(payload_len)*payload_len=0;
  if(refused_request)*refused_request=0;
  if(mismatch&&mismatch_cap)mismatch[0]=0;
+ if(no_space&&no_space_cap)no_space[0]=0;
  if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
     !target_path||!*target_path||!workspace)return PU_IO_ERROR;
  enum persist_update_status consistency=check_staging_consistency(io,target_path,workspace,cap,
@@ -671,12 +724,16 @@ static enum persist_update_status boot_internal(const struct signed_update_io*io
    return PU_ROLLBACK_BACKUP_MISMATCH;
   }
   enum persist_update_status st=restore_target_record(io,target_path,temp,workspace,cap,
-   prev_len,prev_hash);
+   prev_len,prev_hash,no_space,no_space_cap);
   if(st!=PU_OK)return st;
   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
   (void)io->delete_file(io->ctx,PERSIST_UPDATE_MARKER_PATH);
   st=write_marker(io,prev_hash,workspace,cap);
-  if(st!=PU_OK)return st;
+  if(st!=PU_OK){
+   if(st==PU_NO_SPACE||st==PU_STAGING_READ_ONLY)
+    set_failure_path(no_space,no_space_cap,PERSIST_UPDATE_MARKER_PATH);
+   return st;
+  }
   if(payload_len)*payload_len=prev_len;
   return PU_ROLLED_BACK;
  }
@@ -705,10 +762,15 @@ static enum persist_update_status boot_internal(const struct signed_update_io*io
  if(bst!=PU_OK)return PU_NO_BACKUP;
  unsigned char prev_hash[32];
  for(size_t i=0;i<32;i++)prev_hash[i]=workspace[16+i];
- st=restore_target_record(io,target_path,temp,workspace,cap,prev_len,prev_hash);
+ st=restore_target_record(io,target_path,temp,workspace,cap,prev_len,prev_hash,
+  no_space,no_space_cap);
  if(st!=PU_OK)return st;
  st=write_marker(io,prev_hash,workspace,cap);
- if(st!=PU_OK)return st;
+ if(st!=PU_OK){
+  if(st==PU_NO_SPACE||st==PU_STAGING_READ_ONLY)
+   set_failure_path(no_space,no_space_cap,PERSIST_UPDATE_MARKER_PATH);
+  return st;
+ }
  if(payload_len)*payload_len=prev_len;
  return PU_RESTORED_PREV;
 }
@@ -856,7 +918,7 @@ static int report_parse_dec(const char*s,size_t len,uint32_t*out){
  return 1;
 }
 static int report_status_from_name(const char*s,size_t len,enum persist_update_status*out){
- for(int i=(int)PU_OK;i<=(int)PU_STATE_MISMATCH;i++){
+ for(int i=(int)PU_OK;i<=(int)PU_STAGING_READ_ONLY;i++){
   const char*name=persist_update_status_code_name((enum persist_update_status)i);
   size_t n=0;
   while(name&&name[n])n++;
@@ -924,7 +986,8 @@ static void parse_boot_report_legacy(const unsigned char*buf,size_t got,size_t p
   }
   if((len>=7u&&equal((const unsigned char*)line,(const unsigned char*)"status=",7))||
      (len>=10u&&equal((const unsigned char*)line,(const unsigned char*)"selfcheck=",10))||
-     (len>=9u&&equal((const unsigned char*)line,(const unsigned char*)"mismatch=",9)))continue;
+     (len>=9u&&equal((const unsigned char*)line,(const unsigned char*)"mismatch=",9))||
+     (len>=9u&&equal((const unsigned char*)line,(const unsigned char*)"no-space=",9)))continue;
   bad=1;
   break;
  }
@@ -988,9 +1051,63 @@ static void log_detail_cat(char*out,size_t cap,const char*s){
  out[n]=0;
 }
 
-static void write_boot_report_file(const struct signed_update_io*io,uint32_t boot_step,uint32_t boot_sequence,
+static void boot_log_note_report_failure(const struct signed_update_io*io,uint32_t sequence,
+ unsigned char*workspace,size_t cap){
+ if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
+    !workspace||cap<PERSIST_UPDATE_BOOT_LOG_CAP+PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP)return;
+ size_t got=0;
+ int r=io->read_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_PATH,workspace,
+                     PERSIST_UPDATE_BOOT_LOG_CAP,&got);
+ if(r!=1||got!=PERSIST_UPDATE_BOOT_LOG_CAP)return;
+ const char*note="report=BOOT.RPT write failed";
+ size_t note_len=0;while(note[note_len])note_len++;
+ int found=0;
+ for(size_t i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOTS;i++){
+  unsigned char*slot=workspace+i*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
+  struct persist_update_boot_entry e;
+  if(!boot_slot_decode(slot,&e)||e.sequence!=sequence)continue;
+  char*detail=(char*)workspace+PERSIST_UPDATE_BOOT_LOG_CAP;
+  size_t existing=0;
+  while(existing+1u<PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP&&e.detail[existing]){
+   detail[existing]=e.detail[existing];existing++;
+  }
+  size_t room=PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP-1u-note_len;
+  if(existing&&room>=2u){
+   room-=2u;
+   if(existing>room)existing=room;
+  }else if(existing){
+   existing=0;
+  }
+  size_t p=0;
+  for(size_t j=0;j<existing;j++)detail[p++]=e.detail[j];
+  if(existing){detail[p++]=';';detail[p++]=' ';}
+  for(size_t j=0;j<note_len&&p+1u<PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP;j++)detail[p++]=note[j];
+  detail[p]=0;
+  for(size_t j=0;j<PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP;j++)slot[PERSIST_UPDATE_BOOT_LOG_DETAIL_OFFSET+j]=0;
+  for(size_t j=0;j<p;j++)slot[PERSIST_UPDATE_BOOT_LOG_DETAIL_OFFSET+j]=(unsigned char)detail[j];
+  uint32_t h=2166136261u;
+  for(size_t j=0;j<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;j++){
+   unsigned char b=(j>=28u&&j<32u)?0:slot[j];
+   h^=b;h*=16777619u;
+  }
+  put_le32(slot+28,h);
+  found=1;
+  break;
+ }
+ if(!found)return;
+ (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+ if(!io->write_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH,workspace,
+                    PERSIST_UPDATE_BOOT_LOG_CAP)){
+  (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+  return;
+ }
+ if(!io->rename_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH,PERSIST_UPDATE_BOOT_LOG_PATH))
+  (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+}
+
+static int write_boot_report_file(const struct signed_update_io*io,uint32_t boot_step,uint32_t boot_sequence,
  enum persist_update_status status,enum persist_update_status selfcheck,
- const char*mismatch,int log_wrapped,const struct boot_log_meta*log_meta,
+ const char*mismatch,const char*no_space,int log_wrapped,const struct boot_log_meta*log_meta,
  const struct boot_report_old*old_report,unsigned char*workspace,size_t cap);
 
 enum persist_update_status persist_update_boot_report(const struct signed_update_io*io,const char*target_path,
@@ -999,6 +1116,14 @@ enum persist_update_status persist_update_boot_report(const struct signed_update
  if(payload_len)*payload_len=0;
  if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
     !target_path||!*target_path||!workspace)return PU_IO_ERROR;
+ if(staging_read_only(io)){
+  if(payload_len&&cap>=PERSIST_UPDATE_HEADER_SIZE){
+   size_t got=0;
+   if(persist_update_verify(io,target_path,workspace,cap,&got)==PU_OK)*payload_len=got;
+  }
+  if(selfcheck_code)*selfcheck_code=PU_STAGING_READ_ONLY;
+  return PU_STAGING_READ_ONLY;
+ }
  struct boot_log_meta log_meta;
  boot_log_meta_scan(io,workspace,cap,&log_meta);
  struct boot_report_old old_report;
@@ -1006,11 +1131,19 @@ enum persist_update_status persist_update_boot_report(const struct signed_update
  int refused_request=0;
  uint32_t boot_step=boot_log_next_step(io,workspace,cap);
  size_t len=0;
- char mismatch[PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP];
- mismatch[0]=0;
+ char detail_buf[PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP];
+ detail_buf[0]=0;
  enum persist_update_status st=boot_internal(io,target_path,workspace,cap,&len,&refused_request,
-  mismatch,sizeof mismatch);
+  detail_buf,sizeof detail_buf,detail_buf,sizeof detail_buf);
  if(payload_len)*payload_len=len;
+ if(st==PU_STAGING_READ_ONLY){
+  if(payload_len&&cap>=PERSIST_UPDATE_HEADER_SIZE){
+   size_t got=0;
+   if(persist_update_verify(io,target_path,workspace,cap,&got)==PU_OK)*payload_len=got;
+  }
+  if(selfcheck_code)*selfcheck_code=PU_STAGING_READ_ONLY;
+  return st;
+ }
  unsigned char hash8[8]={0};
  if(cap>=PERSIST_UPDATE_HEADER_SIZE){
   size_t got=0;
@@ -1029,14 +1162,17 @@ enum persist_update_status persist_update_boot_report(const struct signed_update
   sc=selfcheck_run(io,target_path,workspace,cap,prev_used,refused_request,boot_step,preserve_prev,&log_wrapped);
  }
  if(selfcheck_code)*selfcheck_code=sc;
- const char*detail=(st==PU_STATE_MISMATCH)?mismatch:0;
+ const char*detail=(st==PU_STATE_MISMATCH)?detail_buf:0;
+ const char*no_space=(st==PU_NO_SPACE&&detail_buf[0])?detail_buf:0;
  char log_detail[PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP];
  log_detail[0]=0;
  if(detail)log_detail_cat(log_detail,sizeof log_detail,detail);
  if(old_report.notice[0])log_detail_cat(log_detail,sizeof log_detail,old_report.notice);
  uint32_t boot_sequence=boot_log_append_detail(io,st,hash8,log_detail[0]?log_detail:0,
   workspace,cap,boot_step,&log_wrapped);
- write_boot_report_file(io,boot_step,boot_sequence,st,sc,detail,log_wrapped,&log_meta,&old_report,workspace,cap);
+ if(!write_boot_report_file(io,boot_step,boot_sequence,st,sc,detail,no_space,log_wrapped,
+                            &log_meta,&old_report,workspace,cap))
+  boot_log_note_report_failure(io,boot_sequence,workspace,cap);
  return st;
 }
 
@@ -1047,6 +1183,7 @@ enum persist_update_status persist_update_boot(const struct signed_update_io*io,
 
 enum persist_update_status persist_update_staging_selfcheck(const struct signed_update_io*io,const char*target_path,
  unsigned char*workspace,size_t cap){
+ if(staging_read_only(io))return PU_STAGING_READ_ONLY;
  char mismatch[PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP];
  enum persist_update_status st=check_staging_consistency(io,target_path,workspace,cap,
   mismatch,sizeof mismatch);
@@ -1154,7 +1291,7 @@ static size_t report_put_untrusted_notices(char*out,size_t pos,size_t cap,
 }
 static size_t build_boot_report_text(char*out,size_t cap,uint32_t boot_step,uint32_t boot_sequence,
  enum persist_update_status status,enum persist_update_status selfcheck,const char*mismatch,
- int log_wrapped,const struct boot_log_meta*log_meta,
+ const char*no_space,int log_wrapped,const struct boot_log_meta*log_meta,
  const struct persist_update_boot_entry*entries,size_t first,size_t count,
  size_t entry_limit){
  size_t pos=0;
@@ -1175,6 +1312,11 @@ static size_t build_boot_report_text(char*out,size_t cap,uint32_t boot_step,uint
  pos=report_put_untrusted_notices(out,pos,cap,log_meta);
  if(mismatch&&*mismatch){
   pos=report_put_text(out,pos,cap,mismatch);
+  pos=report_put_text(out,pos,cap,"\n");
+ }
+ if(no_space&&*no_space){
+  pos=report_put_text(out,pos,cap,"no-space=");
+  pos=report_put_text(out,pos,cap,no_space);
   pos=report_put_text(out,pos,cap,"\n");
  }
  size_t history=count>first?count-first:0;
@@ -1240,14 +1382,14 @@ static int preserve_unknown_report(const struct signed_update_io*io){
  if(!io->rename_file(io->ctx,old0,old1))return 0;
  return io->rename_file(io->ctx,PERSIST_UPDATE_BOOT_REPORT_PATH,old0);
 }
-static void write_boot_report_file(const struct signed_update_io*io,uint32_t boot_step,uint32_t boot_sequence,
+static int write_boot_report_file(const struct signed_update_io*io,uint32_t boot_step,uint32_t boot_sequence,
  enum persist_update_status status,enum persist_update_status selfcheck,const char*mismatch,
- int log_wrapped,const struct boot_log_meta*log_meta,const struct boot_report_old*old_report,
- unsigned char*workspace,size_t cap){
- if(!io||!io->write_file||!io->rename_file||!io->delete_file)return;
+ const char*no_space,int log_wrapped,const struct boot_log_meta*log_meta,
+ const struct boot_report_old*old_report,unsigned char*workspace,size_t cap){
+ if(!io||!io->write_file||!io->rename_file||!io->delete_file)return 0;
  if(old_report&&old_report->kind==BOOT_REPORT_OLD_UNKNOWN){
   /* Keep the unknown report byte-for-byte before a new report can exist. */
-  if(!preserve_unknown_report(io))return;
+  if(!preserve_unknown_report(io))return 0;
  }
  int legacy=old_report&&old_report->kind==BOOT_REPORT_OLD_LEGACY;
  struct persist_update_boot_entry entries[PERSIST_UPDATE_BOOT_REPORT_UPGRADE_HISTORY];
@@ -1304,30 +1446,32 @@ static void write_boot_report_file(const struct signed_update_io*io,uint32_t boo
  size_t entry_limit=boot_report_entry_max_override();
  for(;;){
   len=build_boot_report_text(text,sizeof text,boot_step,boot_sequence,status,selfcheck,mismatch,
-   log_wrapped,log_meta,entries,first,count,entry_limit);
+   no_space,log_wrapped,log_meta,entries,first,count,entry_limit);
   if(len<=cap_limit)break;
   if(first+1u<count){first++;continue;}
   if(first<count){
    size_t base_len=build_boot_report_text(text,sizeof text,boot_step,boot_sequence,status,selfcheck,
-    mismatch,log_wrapped,log_meta,entries,count,count,0);
-   if(base_len>=cap_limit)return;
+    mismatch,no_space,log_wrapped,log_meta,entries,count,count,0);
+   if(base_len>=cap_limit)return 0;
    size_t budget=cap_limit-base_len;
    if(entry_limit&&entry_limit<budget)budget=entry_limit;
-   if(budget<5u)return;
+   if(budget<5u)return 0;
    len=build_boot_report_text(text,sizeof text,boot_step,boot_sequence,status,selfcheck,mismatch,
-    log_wrapped,log_meta,entries,first,count,budget);
+    no_space,log_wrapped,log_meta,entries,first,count,budget);
   }
   break;
  }
- if(len>cap_limit)return;
+ if(len>cap_limit)return 0;
  if(!io->write_file(io->ctx,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH,
                     (const unsigned char*)text,len)){
   (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH);
-  return;
+  return 0;
  }
  if(!io->rename_file(io->ctx,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH,PERSIST_UPDATE_BOOT_REPORT_PATH)){
   (void)io->delete_file(io->ctx,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH);
+  return 0;
  }
+ return 1;
 }
 
 static size_t log_put_text(char*out,size_t pos,size_t cap,const char*s){
@@ -1402,6 +1546,8 @@ const char *persist_update_status_code_name(enum persist_update_status status){
  case PU_SC_DELETE_FAILED:return "PU_SC_DELETE_FAILED";
  case PU_SC_SCAN_FAILED:return "PU_SC_SCAN_FAILED";
  case PU_STATE_MISMATCH:return "PU_STATE_MISMATCH";
+ case PU_NO_SPACE:return "PU_NO_SPACE";
+ case PU_STAGING_READ_ONLY:return "PU_STAGING_READ_ONLY";
  default:return "PU_UNKNOWN";
  }
 }
@@ -1437,6 +1583,8 @@ const char *persist_update_status_text(enum persist_update_status status){
  case PU_SC_DELETE_FAILED:return "STAGING SELF-CHECK REMOVAL FAILED - STOPPED";
  case PU_SC_SCAN_FAILED:return "STAGING SELF-CHECK SCAN FAILED - NOTHING REMOVED";
  case PU_STATE_MISMATCH:return "STAGING STATE MISMATCH - NO APPLY, RESTORE, OR DELETE";
+ case PU_NO_SPACE:return "STAGING STORE FULL - TARGET AND BACKUP UNCHANGED";
+ case PU_STAGING_READ_ONLY:return "STAGING STORE READ-ONLY - NOTHING CHANGED";
  default:return "UNKNOWN STAGED UPDATE STATUS";
  }
 }

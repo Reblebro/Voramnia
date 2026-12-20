@@ -213,6 +213,54 @@ mismatch=<record> stale (<reason>)
 `BOOT.LOG` stores this message in the mismatch slot detail bytes and
 `BOOT.RPT` prints it once after `selfcheck=`.
 
+### Unwritable staging storage
+
+Two status codes cover a full or read-only staging store. Each has a one-line
+meaning:
+
+- `PU_NO_SPACE`: The update store is full; boot stops before replacing the current target and names the file that ran out in `no-space=<path>`.
+- `PU_STAGING_READ_ONLY`: The staging folder is read-only; boot reports it once, changes nothing, and still boots the current target.
+
+The optional `store_state` and `io_failure_reason` callbacks at the end of
+`struct signed_update_io` report `0` (writable/unknown), `1` (full), or `2`
+(read-only). The UEFI store maps `EFI_VOLUME_FULL` to full and
+`EFI_WRITE_PROTECTED`/`EFI_ACCESS_DENIED` to read-only; host and fault fakes
+leave the callbacks null and keep their previous behavior.
+
+A write sequence that needs more space than `free_bytes` reports stops with
+`PU_NO_SPACE` before it replaces the target or writes the temp record. The
+failing path is carried to the boot report and printed once as
+`no-space=<path>` after `selfcheck=` and before `history=`. A target rename
+failure, a temp-record failure, and a marker reservation failure therefore
+name `VORAMNIA/INCOMING/BOOTX64.EFI`, `VORAMNIA/INCOMING/BOOTX64.EFI.TMP`,
+or `VORAMNIA/STAGING/APPLIED.MKR` respectively. The current target stays
+byte-identical, `PREV.BIN` stays intact, and the boot log records
+`PU_NO_SPACE` with the target hash. Direct `persist_update_apply` and
+`persist_update_write` also return `PU_NO_SPACE` when a write is classified
+full.
+
+When `store_state` reports the staging folder read-only, or a write returns
+`PU_STAGING_READ_ONLY`, boot performs no write, delete, or rename, leaves
+`BOOT.LOG` and `BOOT.RPT` byte-for-byte unchanged, verifies the current target,
+returns `PU_STAGING_READ_ONLY` once, and sets the self-check out code to the
+same value. The Lab 43 screen prints `STAGING READ-ONLY - CURRENT TARGET
+UNCHANGED.` and the `STAGING SELF-CHECK: PU_STAGING_READ_ONLY` line once. A
+read-only folder cannot rewrite `BOOT.RPT`, so the persistent report file is
+left unchanged rather than falsified.
+
+If a target already renamed into place but its `APPLIED.MKR` write fails, the
+target is valid but unmarked and `PREV.BIN` remains. The next boot detects the
+unmarked version 2 target, restores `PREV.BIN` through the verified temp
+record and rename, writes the restored marker, and reports `PU_RESTORED_PREV`.
+A forced marker write failure proves this path without needing a full store.
+
+When `BOOT.RPT` cannot be written or renamed, boot still returns the same
+success status, removes the report temp file when possible, leaves the old
+report unchanged, and appends `report=BOOT.RPT write failed` to the detail
+bytes of its final `BOOT.LOG` status slot. The applied target and marker stay
+correct on disk; no boot record or update state is lost because the report
+failed.
+
 ### Owner rollback request
 
 Path: `VORAMNIA/STAGING/ROLLBACK.REQ`. Size: 48 bytes, little-endian:
@@ -327,9 +375,10 @@ codes, and `PU_STATE_MISMATCH`. Each slot is little-endian:
 - Bytes `28..31`: FNV-1a 32-bit checksum over all 512 bytes of the slot with
   bytes `28..31` treated as zero.
 - Bytes `32..127`: ASCII mismatch detail for a `PU_STATE_MISMATCH` slot,
-  or the report-upgrade notice on the final boot status slot of a format=1
-  truncation or unknown-format upgrade boot; zero-filled when the slot has no
-  detail.
+  the report-upgrade notice on the final boot status slot of a format=1
+  truncation or unknown-format upgrade boot, or `report=BOOT.RPT write failed`
+  appended on the final boot status slot when `BOOT.RPT` cannot be written;
+  zero-filled when the slot has no detail.
 - Bytes `128..131`: uint32 process boot step. This is `1` for the first
   process boot and increases once per boot status record. Self-check event
   records share the process boot step of the boot that wrote them.
@@ -340,7 +389,10 @@ For a mismatch boot, the detail bytes hold the exact message
 report boot logs `report=format 1 truncated; kept readable history` once on
 its final status slot. An unknown report format boot logs
 `report=unknown format <value>; preserved as BOOT.RPT.OLD` once on its final
-status slot. Other slots leave these bytes zero. If a mismatch and a report
+status slot. A boot whose `BOOT.RPT` write or rename fails appends
+`report=BOOT.RPT write failed` to its final status slot detail (after any
+mismatch or report notice, separated by `; `). Other slots leave these bytes
+zero. If a mismatch and a report
 notice occur in the same boot, the final log slot carries the mismatch first,
 followed by `; ` and the notice; the report `mismatch=` line stays exact.
 
@@ -409,6 +461,7 @@ status=<code>
 selfcheck=<code>
 log=wrapped
 mismatch=<record> stale (<reason>)
+no-space=<path>
 history=N
 boot=<step> record=<log-record> status=<code>
 ...
@@ -420,8 +473,9 @@ valid `BOOT.LOG` slot, and appears once. Untrusted log lines appear there when
 applicable: `log=unreadable`, `log-slot=<n> skipped (bad magic)`,
 `log-slot=<n> unread (newer firmware wrote it)`, and
 `log-record=<n> repeated; dropped`, each once. The `mismatch=` line is present
-only when `status=PU_STATE_MISMATCH`; other reports omit it and keep the fixed
-layout above without that line. The mismatch report shows
+only when `status=PU_STATE_MISMATCH`; the `no-space=<path>` line is present
+only when `status=PU_NO_SPACE`, naming the file that ran out once; other
+reports omit both optional lines and keep the fixed layout above without them. The mismatch report shows
 `selfcheck=PU_STATE_MISMATCH` and carries the same exact message stored in
 `BOOT.LOG`. Example mismatch report:
 
@@ -466,8 +520,12 @@ shortened in place with a visible `...` marker and still ends with a newline;
 the report stays complete ASCII ending in `end`. The report is rewritten fully
 on every boot through `VORAMNIA/STAGING/BOOT.RPT.TMP` and then renamed over
 `BOOT.RPT`, so a write failure leaves the old report intact. A failed report
-write, read-only store, or full staging area does not change the boot result;
-the partial temp file is removed when possible.
+write or read-only store does not change the boot result. On a report write
+or rename failure, the report temp file is removed when possible, the old
+`BOOT.RPT` stays unchanged, and the final `BOOT.LOG` status slot records
+`report=BOOT.RPT write failed`; the applied target and marker stay correct.
+On read-only staging, nothing is written and the returned code is
+`PU_STAGING_READ_ONLY` once.
 
 **Cap rules**
 
@@ -575,12 +633,17 @@ and two unknown-format rotations preserving both `BOOT.RPT.OLD` and
 `BOOT.RPT.OLD.1`, plus five untrusted-slot cases for wrong magic, a future
 version, backwards/repeated record numbers, future-version bytes unchanged on
 a full log, and an all-invalid log booting with `history=0` and one
-`log=unreadable` line. The host-only cross-process harness is described below.
+`log=unreadable` line, plus five unwritable-staging cases for out-of-space
+target/temp/marker write stops, read-only staging, forced marker failure
+restore, and report temp-write and rename failures. The host-only
+cross-process harness is described below.
 
 The Lab 43 network update screen calls boot recovery at entry and prints a
 distinct line when it restores `PREV.BIN`, reports a staging state mismatch,
-completes a rollback request, or refuses a rollback request, followed by
-`STAGING SELF-CHECK: <code>`.
+reports `PU_NO_SPACE` or `PU_STAGING_READ_ONLY`, completes a rollback request,
+or refuses a rollback request, followed by `STAGING SELF-CHECK: <code>`.
+A read-only staging boot prints `STAGING READ-ONLY - CURRENT TARGET
+UNCHANGED.` and `STAGING SELF-CHECK: PU_STAGING_READ_ONLY` once.
 
 `tests/test_persist_update_faults.c` is a test-only fault-injection harness
 using a fake filesystem and the production `persist_update` functions. It
@@ -609,12 +672,14 @@ compile these files or the harness.
 `tests/test_persist_update_process.c` builds one binary,
 `build/test_persist_update_process`. Running it with no arguments runs all
 four scenarios, the five torn-write cases, the five report-upgrade cases, the
-four cap-pressure cases, the five untrusted-slot cases, and the 40-seed crash
-fuzz below.
+four cap-pressure cases, the five untrusted-slot cases, the five
+unwritable-staging cases, and the 40-seed crash fuzz below.
 Each boot step is a separate exec'd child process of the same binary, so no
 memory state survives between boots; the only shared state is the real files
 in the scenario temp directory. The internal subcommands, each performing one
-boot step on a temp root, are `boot <root>`, `boot-code <root>`, `boot-apply
+boot step on a temp root, are `boot <root>`, `boot-code <root>`, `boot-nospace-target|temp|marker <root>`,
+`boot-readonly <root>`, `apply-marker-fail <root>`,
+`boot-report-write-fail|boot-report-rename-fail <root>`, `boot-apply
 <root>`, `boot-apply-rollback-ready <root>`, `boot-apply-crash <root>`,
 `boot-apply-crash-partial <root>`, and `boot-apply-fuzz <root> <point>
 <partial-bytes>`. The parent checks child exit status; the crash steps must
@@ -852,6 +917,48 @@ the exact report and log dump after the boot:
     checksums. Boot still completes `PU_OK` with `PU_SC_CLEAN`, writes no new
     slot, leaves all 4096 log bytes unchanged, reports `log=unreadable` once
     and `history=0`, and the exact log dump is `BOOT.LOG: no valid slots`.
+
+The five unwritable-staging cases also use the child-process harness and
+assert the exact report, code, log, and byte-identical files:
+
+21. **Out of space before replace.** Start with an unmarked version 2 target
+    record and a valid `PREV.BIN`, then run three child boots that force a
+    full-store stop on the target rename, the target temp record, and the
+    marker reservation respectively. Each child returns `PU_NO_SPACE`; the
+    exact report has `status=PU_NO_SPACE`, `selfcheck=PU_SC_KEPT_PREV_UNVERIFIED`,
+    one `no-space=<path>` line naming `VORAMNIA/INCOMING/BOOTX64.EFI`,
+    `VORAMNIA/INCOMING/BOOTX64.EFI.TMP`, or
+    `VORAMNIA/STAGING/APPLIED.MKR`, and the normal two-entry history. The
+    target bytes and `PREV.BIN` bytes are read before and proved byte-identical
+    after; no marker or temp remains.
+22. **Read-only staging.** A clean baseline boot writes the exact `PU_OK`
+    report. The next child runs with the staging store read-only: it returns
+    `PU_STAGING_READ_ONLY` once (self-check out code same), verifies the
+    current target, changes no file, and the exact old `BOOT.RPT`, `BOOT.LOG`,
+    target, marker, and staging names stay byte-for-byte unchanged. Because a
+    read-only folder cannot rewrite `BOOT.RPT`, the exact report stays the
+    baseline report; the code is returned once and the UI prints it once.
+23. **Marker failure after a good target.** A clean first boot writes the
+    exact `PU_OK` report. The next child stages a new record and applies it
+    with a forced marker write failure; the apply returns `PU_SHORT_WRITE`,
+    the new target record is in place, `PREV.BIN` is intact, and no marker
+    exists. The next boot detects the unmarked target, restores `PREV.BIN`,
+    and writes the exact report with `status=PU_RESTORED_PREV`,
+    `selfcheck=PU_SC_KEPT_PREV_IN_USE`, and four history entries including
+    `PU_SC_REMOVED_ORPHAN_PST` and `PU_SC_KEPT_PREV_IN_USE`; target, marker,
+    and `PREV.BIN` are byte-identical old records and the staging `.PST` is
+    gone.
+24. **Report temp write failure.** Start with a valid applied version 2
+    target and matching marker plus an old format=2 `BOOT.RPT`. A child boot
+    forces the report temp write to fail. Boot still returns `PU_OK`; the old
+    report stays byte-identical, `BOOT.RPT.TMP` is absent, the target and
+    marker bytes stay identical and verify, and the exact `BOOT.LOG` dump is
+    `seq=1 code=PU_OK hash=<new> detail=report=BOOT.RPT write failed`.
+25. **Report rename failure.** Same applied setup, but the child forces the
+    final `BOOT.RPT.TMP` to `BOOT.RPT` rename to fail. Boot still returns
+    `PU_OK`, removes the report temp, leaves the old report byte-identical,
+    keeps the applied target and marker correct, and the exact `BOOT.LOG`
+    dump records `detail=report=BOOT.RPT write failed` on its status slot.
 
 ### 40-seed crash fuzz (host only)
 

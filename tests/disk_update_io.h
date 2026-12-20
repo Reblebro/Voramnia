@@ -20,6 +20,17 @@ struct disk_update_io {
  /* Test-only crash hook: raise SIGKILL after this rename completes. */
  const char *kill_after_rename_from;
  const char *kill_after_rename_to;
+ /* Test-only write-failure hooks. reason 1 is no space, 2 is read-only. */
+ int read_only;
+ int has_free_bytes;
+ uint64_t set_free_bytes;
+ const char *fail_write_path;
+ int fail_write_reason;
+ const char *fail_rename_from;
+ const char *fail_rename_to;
+ int fail_rename_reason;
+ const char *fail_delete_path;
+ int fail_delete_reason;
  struct signed_update_io io;
 };
 

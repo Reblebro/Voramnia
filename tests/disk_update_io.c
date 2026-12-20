@@ -129,6 +129,13 @@ static int disk_write(void *ctx,const char *path,const unsigned char *buf,size_t
  struct disk_update_io *d=ctx;
  char full[DISK_UPDATE_IO_PATH_CAP];
  if(!d||(!buf&&len)||!join_rel(d->root,path,full,sizeof full))return 0;
+ if(d->read_only)return 0;
+ if(d->fail_write_path&&!strcmp(d->fail_write_path,path)){
+  /* Simulate an existing destination being removed before the forced create
+   * failure, matching the UEFI delete-then-create write path. */
+  if(unlink(full)!=0&&errno!=ENOENT)return 0;
+  return 0;
+ }
  if(d->kill_before_write_path&&!strcmp(path,d->kill_before_write_path)){
   raise(SIGKILL);
   return 0;
@@ -181,6 +188,8 @@ static int disk_write(void *ctx,const char *path,const unsigned char *buf,size_t
 static int disk_free(void *ctx,uint64_t *out){
  struct disk_update_io *d=ctx;
  if(!d||!out)return 0;
+ if(d->has_free_bytes){*out=d->set_free_bytes;return 1;}
+ if(d->read_only){*out=0;return 1;}
  struct statvfs st;
  if(statvfs(d->root,&st)!=0)return 0;
  uint64_t blocks=(uint64_t)st.f_bavail;
@@ -194,6 +203,9 @@ static int disk_rename(void *ctx,const char *from,const char *to){
  struct disk_update_io *d=ctx;
  char src[DISK_UPDATE_IO_PATH_CAP],dst[DISK_UPDATE_IO_PATH_CAP];
  if(!d||!join_rel(d->root,from,src,sizeof src)||!join_rel(d->root,to,dst,sizeof dst))return 0;
+ if(d->read_only)return 0;
+ if(d->fail_rename_to&&!strcmp(d->fail_rename_to,to)&&
+    (!d->fail_rename_from||!strcmp(d->fail_rename_from,from)))return 0;
  if(d->kill_before_rename_to&&!strcmp(to,d->kill_before_rename_to)&&
     (!d->kill_before_rename_from||!strcmp(from,d->kill_before_rename_from))){
   raise(SIGKILL);
@@ -215,6 +227,8 @@ static int disk_delete(void *ctx,const char *path){
  struct disk_update_io *d=ctx;
  char full[DISK_UPDATE_IO_PATH_CAP];
  if(!d||!join_rel(d->root,path,full,sizeof full))return 0;
+ if(d->read_only)return 0;
+ if(d->fail_delete_path&&!strcmp(d->fail_delete_path,path))return 0;
  if(unlink(full)!=0)return errno==ENOENT?1:0;
  return fsync_parent(full);
 }
@@ -240,6 +254,21 @@ static int disk_list(void *ctx,const char *path,void (*visit)(void*,const char*)
  return ok;
 }
 
+static int disk_store_state(void *ctx,const char *path){
+ struct disk_update_io *d=ctx;
+ (void)path;
+ return d&&d->read_only?2:0;
+}
+static int disk_failure_reason(void *ctx,const char *path){
+ struct disk_update_io *d=ctx;
+ if(!d||!path)return 0;
+ if(d->read_only)return 2;
+ if(d->fail_write_path&&!strcmp(d->fail_write_path,path))return d->fail_write_reason;
+ if(d->fail_rename_to&&!strcmp(d->fail_rename_to,path))return d->fail_rename_reason;
+ if(d->fail_delete_path&&!strcmp(d->fail_delete_path,path))return d->fail_delete_reason;
+ return 0;
+}
+
 int disk_update_io_init(struct disk_update_io *d,const char *root){
  if(!d||!root||!*root)return 0;
  memset(d,0,sizeof *d);
@@ -256,5 +285,7 @@ int disk_update_io_init(struct disk_update_io *d,const char *root){
  d->io.rename_file=disk_rename;
  d->io.delete_file=disk_delete;
  d->io.list_dir=disk_list;
+ d->io.store_state=disk_store_state;
+ d->io.io_failure_reason=disk_failure_reason;
  return 1;
 }

@@ -130,7 +130,12 @@
  * kept. Report `boot` numbers are process boot steps; `record` keeps the
  * BOOT.LOG sequence number. A mismatch report has one extra line
  * `mismatch=<record> stale (<reason>)` after the log lines. A report write
- * failure leaves the old report and boot result unchanged. */
+ * failure leaves the old report and boot result unchanged and logs
+ * `report=BOOT.RPT write failed` on the final boot status slot. A full
+ * store returns PU_NO_SPACE with `no-space=<path>` in the report before
+ * replacing the target. A read-only staging folder returns
+ * PU_STAGING_READ_ONLY once, changes nothing, and leaves the current target
+ * bootable. */
 #define PERSIST_UPDATE_HEADER_SIZE 48u
 #define PERSIST_UPDATE_MAGIC "VORASTG1"
 #define PERSIST_UPDATE_VERSION 2u
@@ -195,7 +200,9 @@ enum persist_update_status {
  PU_SC_KEPT_PREV_IN_USE,
  PU_SC_DELETE_FAILED,
  PU_SC_SCAN_FAILED,
- PU_STATE_MISMATCH
+ PU_STATE_MISMATCH,
+ PU_NO_SPACE,
+ PU_STAGING_READ_ONLY
 };
 
 enum persist_update_status persist_update_write(const struct signed_update_io*,const char *staging_path,

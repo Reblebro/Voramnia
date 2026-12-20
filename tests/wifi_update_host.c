@@ -110,13 +110,13 @@ static int stage_cb(void*ctx,const unsigned char*manifest,size_t manifest_len,
  if(payload_len>SIGNED_UPDATE_PAYLOAD_LIMIT)return SU_BAD_SIZE;
  if(!write_file(h,"VORAMNIA/INCOMING/manifest.bin",manifest,manifest_len))return SU_IO_ERROR;
  if(!write_file(h,"VORAMNIA/INCOMING/manifest.sig",sig,sig_len))return SU_IO_ERROR;
- struct signed_update_io io={h,read_file,write_file,write_file,free_bytes,rename_file,delete_file,0};
+ struct signed_update_io io={h,read_file,write_file,write_file,free_bytes,rename_file,delete_file,0,0,0};
  enum persist_update_status ps=persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,
   payload,payload_len,workspace,PERSIST_UPDATE_WORKSPACE_SIZE);
- if(ps!=PU_OK)return SU_IO_ERROR;
+ if(ps!=PU_OK)return ps==PU_NO_SPACE?SU_NO_SPACE:SU_IO_ERROR;
  ps=persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"VORAMNIA/INCOMING/BOOTX64.EFI",
   workspace,PERSIST_UPDATE_WORKSPACE_SIZE,0);
- if(ps!=PU_APPLIED)return SU_IO_ERROR;
+ if(ps!=PU_APPLIED)return ps==PU_NO_SPACE?SU_NO_SPACE:SU_IO_ERROR;
  return (int)signed_update_stage(&io,workspace,PERSIST_UPDATE_WORKSPACE_SIZE,report);
 }
 
