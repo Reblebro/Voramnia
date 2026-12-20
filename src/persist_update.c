@@ -185,6 +185,26 @@ enum persist_update_status persist_update_apply(const struct signed_update_io*io
  return PU_APPLIED;
 }
 
+static enum persist_update_status restore_target_record(const struct signed_update_io*io,
+ const char*target_path,char*temp,unsigned char*workspace,size_t cap,
+ size_t prev_len,const unsigned char prev_hash[32]){
+ enum persist_update_status st=persist_update_write(io,temp,
+  workspace+PERSIST_UPDATE_HEADER_SIZE,prev_len,workspace,cap);
+ if(st!=PU_OK){(void)io->delete_file(io->ctx,temp);return st;}
+ if(!io->rename_file(io->ctx,temp,target_path)){
+  (void)io->delete_file(io->ctx,temp);
+  return PU_SHORT_WRITE;
+ }
+ size_t got_len=0;
+ st=persist_update_verify(io,target_path,workspace,cap,&got_len);
+ if(st!=PU_OK)return st;
+ if(got_len!=prev_len)return PU_READBACK_MISMATCH;
+ unsigned char actual[32];
+ update_sha256(workspace+PERSIST_UPDATE_HEADER_SIZE,got_len,actual);
+ if(!equal(actual,prev_hash,32))return PU_READBACK_MISMATCH;
+ return PU_OK;
+}
+
 enum persist_update_status persist_update_boot(const struct signed_update_io*io,const char*target_path,
  unsigned char*workspace,size_t cap,size_t*payload_len){
  if(payload_len)*payload_len=0;
@@ -193,6 +213,78 @@ enum persist_update_status persist_update_boot(const struct signed_update_io*io,
  char temp[PERSIST_UPDATE_PATH_CAP];
  if(!temp_path(target_path,temp,sizeof temp))return PU_IO_ERROR;
  (void)io->delete_file(io->ctx,temp);
+ int have_request=0;
+ unsigned char request_hash[32];
+ size_t req_got=0;
+ int req_r=io->read_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH,workspace,cap,&req_got);
+ if(req_r!=0){
+  if(req_r==-2){
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   return PU_ROLLBACK_BAD_REQUEST;
+  }
+  if(req_r<0)return PU_IO_ERROR;
+  have_request=1;
+  if(req_got!=PERSIST_UPDATE_ROLLBACK_HEADER_SIZE){
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   return PU_ROLLBACK_BAD_REQUEST;
+  }
+  for(size_t i=0;i<8;i++)if(workspace[i]!=(unsigned char)PERSIST_UPDATE_ROLLBACK_MAGIC[i]){
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   return PU_ROLLBACK_BAD_REQUEST;
+  }
+  uint32_t req_ver=le32(workspace+8);
+  uint32_t named_ver=le32(workspace+12);
+  if(req_ver<named_ver){
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   return PU_ROLLBACK_OLD_FORMAT;
+  }
+  if(req_ver!=PERSIST_UPDATE_ROLLBACK_VERSION||named_ver!=PERSIST_UPDATE_VERSION){
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   return PU_ROLLBACK_BAD_REQUEST;
+  }
+  for(size_t i=0;i<32;i++)request_hash[i]=workspace[16+i];
+ }
+ if(have_request){
+  unsigned char current_hash[32];
+  int current_valid=0;
+  size_t current_len=0;
+  enum persist_update_status cur_st=persist_update_verify(io,target_path,workspace,cap,&current_len);
+  if(cur_st==PU_OK){
+   for(size_t i=0;i<32;i++)current_hash[i]=workspace[16+i];
+   current_valid=1;
+  }
+  size_t prev_len=0;
+  enum persist_update_status bst=persist_update_verify(io,PERSIST_UPDATE_PREV_PATH,
+   workspace,cap,&prev_len);
+  if(bst==PU_NOT_STAGED){
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   return PU_ROLLBACK_NO_BACKUP;
+  }
+  if(bst!=PU_OK){
+   if(bst==PU_IO_ERROR)return PU_IO_ERROR;
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   return PU_ROLLBACK_BACKUP_MISMATCH;
+  }
+  unsigned char prev_hash[32];
+  for(size_t i=0;i<32;i++)prev_hash[i]=workspace[16+i];
+  if(current_valid&&equal(current_hash,request_hash,32)){
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   return PU_ROLLBACK_CURRENT;
+  }
+  if(!equal(prev_hash,request_hash,32)){
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   return PU_ROLLBACK_BACKUP_MISMATCH;
+  }
+  enum persist_update_status st=restore_target_record(io,target_path,temp,workspace,cap,
+   prev_len,prev_hash);
+  if(st!=PU_OK)return st;
+  (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+  (void)io->delete_file(io->ctx,PERSIST_UPDATE_MARKER_PATH);
+  st=write_marker(io,prev_hash,workspace,cap);
+  if(st!=PU_OK)return st;
+  if(payload_len)*payload_len=prev_len;
+  return PU_ROLLED_BACK;
+ }
  size_t len=0;
  enum persist_update_status st=persist_update_verify(io,target_path,workspace,cap,&len);
  if(st==PU_OK){
@@ -220,20 +312,9 @@ enum persist_update_status persist_update_boot(const struct signed_update_io*io,
  if(bst!=PU_OK)return PU_NO_BACKUP;
  unsigned char prev_hash[32];
  for(size_t i=0;i<32;i++)prev_hash[i]=workspace[16+i];
- st=persist_update_write(io,temp,workspace+PERSIST_UPDATE_HEADER_SIZE,prev_len,workspace,cap);
- if(st!=PU_OK){(void)io->delete_file(io->ctx,temp);return st;}
- if(!io->rename_file(io->ctx,temp,target_path)){
-  (void)io->delete_file(io->ctx,temp);
-  return PU_SHORT_WRITE;
- }
- size_t got_len=0;
- st=persist_update_verify(io,target_path,workspace,cap,&got_len);
+ st=restore_target_record(io,target_path,temp,workspace,cap,prev_len,prev_hash);
  if(st!=PU_OK)return st;
- if(got_len!=prev_len)return PU_READBACK_MISMATCH;
- unsigned char actual[32];
- update_sha256(workspace+PERSIST_UPDATE_HEADER_SIZE,got_len,actual);
- if(!equal(actual,prev_hash,32))return PU_READBACK_MISMATCH;
- st=write_marker(io,actual,workspace,cap);
+ st=write_marker(io,prev_hash,workspace,cap);
  if(st!=PU_OK)return st;
  if(payload_len)*payload_len=prev_len;
  return PU_RESTORED_PREV;
@@ -253,6 +334,12 @@ const char *persist_update_status_text(enum persist_update_status status){
  case PU_APPLIED:return "STAGED UPDATE APPLIED AND VERIFIED";
  case PU_RESTORED_PREV:return "PREVIOUS UPDATE RESTORED AFTER FAILED CHECK";
  case PU_NO_BACKUP:return "TARGET INVALID AND NO VERIFIED BACKUP - TARGET NOT CHANGED";
+ case PU_ROLLED_BACK:return "ROLLBACK REQUEST APPLIED - PREVIOUS UPDATE RESTORED";
+ case PU_ROLLBACK_NO_BACKUP:return "ROLLBACK REFUSED - NO PREVIOUS BACKUP";
+ case PU_ROLLBACK_BACKUP_MISMATCH:return "ROLLBACK REFUSED - BACKUP CHECKSUM DOES NOT MATCH REQUEST";
+ case PU_ROLLBACK_BAD_REQUEST:return "ROLLBACK REFUSED - REQUEST MALFORMED OR TORN";
+ case PU_ROLLBACK_OLD_FORMAT:return "ROLLBACK REFUSED - REQUEST OLDER THAN NAMED RECORD FORMAT";
+ case PU_ROLLBACK_CURRENT:return "ROLLBACK REFUSED - REQUEST NAMES CURRENT TARGET";
  default:return "UNKNOWN STAGED UPDATE STATUS";
  }
 }

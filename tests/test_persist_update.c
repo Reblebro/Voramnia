@@ -139,6 +139,23 @@ static void check_marker(const unsigned char*payload,size_t len){
  unsigned char digest[32];update_sha256(payload,len,digest);
  assert(!memcmp(f->data+12,digest,32));
 }
+static void put_rollback_request_version(const unsigned char*payload,size_t len,
+ uint32_t request_version,uint32_t named_version){
+ unsigned char digest[32];update_sha256(payload,len,digest);
+ struct file*f=find(PERSIST_UPDATE_ROLLBACK_PATH);
+ if(!f){for(unsigned i=0;i<MAX_FILES;i++)if(!fs.files[i].used){f=&fs.files[i];break;}}
+ assert(f);memset(f,0,sizeof *f);strcpy(f->path,PERSIST_UPDATE_ROLLBACK_PATH);
+ memcpy(f->data,PERSIST_UPDATE_ROLLBACK_MAGIC,8);
+ f->data[8]=(unsigned char)request_version;f->data[9]=(unsigned char)(request_version>>8);
+ f->data[10]=(unsigned char)(request_version>>16);f->data[11]=(unsigned char)(request_version>>24);
+ f->data[12]=(unsigned char)named_version;f->data[13]=(unsigned char)(named_version>>8);
+ f->data[14]=(unsigned char)(named_version>>16);f->data[15]=(unsigned char)(named_version>>24);
+ memcpy(f->data+16,digest,32);
+ f->len=PERSIST_UPDATE_ROLLBACK_HEADER_SIZE;f->used=1;
+}
+static void put_rollback_request(const unsigned char*payload,size_t len){
+ put_rollback_request_version(payload,len,PERSIST_UPDATE_ROLLBACK_VERSION,PERSIST_UPDATE_VERSION);
+}
 static int raw_file_is(const char*path,const unsigned char*expected,size_t len){
  struct file*f=find(path);
  return f&&f->len==len&&!memcmp(f->data,expected,len);
@@ -501,6 +518,152 @@ int main(void){
  assert(!find(PERSIST_UPDATE_PREV_PATH));
  puts("PASS: persistent update restored target does not restore PREV again on next boot");
 
- puts("PASS: persistent staged update header length and SHA-256 checksum, crash-safe backup, completion marker, temp rename, boot restore, refusal text, old blob preservation, and resumable overwrite");
+ /* Rollback request 1: good rollback restores PREV.BIN with PU_ROLLED_BACK. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ put_rollback_request(old_target,sizeof old_target);
+ size_t rolled_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&rolled_len)==PU_ROLLED_BACK);
+ assert(rolled_len==sizeof old_target);
+ assert(target_record_is(old_target,sizeof old_target));
+ assert(!find(PERSIST_UPDATE_ROLLBACK_PATH));
+ check_marker(old_target,sizeof old_target);
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ assert(strstr(persist_update_status_text(PU_ROLLED_BACK),"ROLLBACK")!=0);
+ puts("PASS: persistent update good rollback restores PREV with PU_ROLLED_BACK");
+
+ /* Rollback request 2: no PREV.BIN refusal leaves target and marker untouched. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ find(PERSIST_UPDATE_PREV_PATH)->used=0;
+ put_rollback_request(old_target,sizeof old_target);
+ size_t rollback_no_backup_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&rollback_no_backup_len)==PU_ROLLBACK_NO_BACKUP);
+ assert(rollback_no_backup_len==0);
+ assert(target_record_is(payload_a,sizeof payload_a));
+ check_marker(payload_a,sizeof payload_a);
+ assert(!find(PERSIST_UPDATE_PREV_PATH));
+ assert(!find(PERSIST_UPDATE_ROLLBACK_PATH));
+ assert(strstr(persist_update_status_text(PU_ROLLBACK_NO_BACKUP),"NO PREVIOUS BACKUP")!=0);
+ puts("PASS: persistent update rollback without backup refused with PU_ROLLBACK_NO_BACKUP");
+
+ /* Rollback request 3: backup payload does not match the request checksum. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ put_rollback_request(payload_b,sizeof payload_b);
+ size_t rollback_mismatch_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&rollback_mismatch_len)==PU_ROLLBACK_BACKUP_MISMATCH);
+ assert(rollback_mismatch_len==0);
+ assert(target_record_is(payload_a,sizeof payload_a));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ check_marker(payload_a,sizeof payload_a);
+ assert(!find(PERSIST_UPDATE_ROLLBACK_PATH));
+ assert(strstr(persist_update_status_text(PU_ROLLBACK_BACKUP_MISMATCH),"DOES NOT MATCH")!=0);
+ puts("PASS: persistent update rollback backup checksum mismatch refused with PU_ROLLBACK_BACKUP_MISMATCH");
+
+ /* Rollback request 4: torn request is refused and deleted. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ put_rollback_request(old_target,sizeof old_target);
+ find(PERSIST_UPDATE_ROLLBACK_PATH)->len=20;
+ size_t rollback_torn_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&rollback_torn_len)==PU_ROLLBACK_BAD_REQUEST);
+ assert(rollback_torn_len==0);
+ assert(target_record_is(payload_a,sizeof payload_a));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ check_marker(payload_a,sizeof payload_a);
+ assert(!find(PERSIST_UPDATE_ROLLBACK_PATH));
+ assert(strstr(persist_update_status_text(PU_ROLLBACK_BAD_REQUEST),"MALFORMED")!=0);
+ puts("PASS: persistent update torn rollback request refused with PU_ROLLBACK_BAD_REQUEST");
+
+ /* Rollback request 5: request older than the record format it names. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ put_rollback_request_version(old_target,sizeof old_target,
+                              PERSIST_UPDATE_LEGACY_VERSION,PERSIST_UPDATE_VERSION);
+ size_t rollback_old_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&rollback_old_len)==PU_ROLLBACK_OLD_FORMAT);
+ assert(rollback_old_len==0);
+ assert(target_record_is(payload_a,sizeof payload_a));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ check_marker(payload_a,sizeof payload_a);
+ assert(!find(PERSIST_UPDATE_ROLLBACK_PATH));
+ assert(strstr(persist_update_status_text(PU_ROLLBACK_OLD_FORMAT),"OLDER")!=0);
+ puts("PASS: persistent update rollback request older than named record format refused with PU_ROLLBACK_OLD_FORMAT");
+
+ /* Rollback request 6: request naming the current target is refused separately. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ put_rollback_request(payload_a,sizeof payload_a);
+ size_t rollback_current_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&rollback_current_len)==PU_ROLLBACK_CURRENT);
+ assert(rollback_current_len==0);
+ assert(target_record_is(payload_a,sizeof payload_a));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ check_marker(payload_a,sizeof payload_a);
+ assert(!find(PERSIST_UPDATE_ROLLBACK_PATH));
+ assert(strstr(persist_update_status_text(PU_ROLLBACK_CURRENT),"CURRENT TARGET")!=0);
+ puts("PASS: persistent update rollback naming current target refused with PU_ROLLBACK_CURRENT");
+
+ /* Rollback request 7: rollback followed by a clean PU_OK boot. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ put_rollback_request(old_target,sizeof old_target);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_ROLLED_BACK);
+ assert(target_record_is(old_target,sizeof old_target));
+ check_marker(old_target,sizeof old_target);
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ size_t after_rollback_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&after_rollback_len)==PU_OK);
+ assert(after_rollback_len==sizeof old_target);
+ assert(target_record_is(old_target,sizeof old_target));
+ check_marker(old_target,sizeof old_target);
+ assert(!find(PERSIST_UPDATE_PREV_PATH));
+ assert(!find(PERSIST_UPDATE_ROLLBACK_PATH));
+ puts("PASS: persistent update rollback then next boot returns PU_OK");
+
+ /* Rollback request 8: after rollback and clean boot, no backup remains. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ put_rollback_request(old_target,sizeof old_target);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_ROLLED_BACK);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
+ assert(!find(PERSIST_UPDATE_PREV_PATH));
+ assert(target_record_is(old_target,sizeof old_target));
+ put_rollback_request(old_target,sizeof old_target);
+ size_t after_clean_rollback_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&after_clean_rollback_len)==PU_ROLLBACK_NO_BACKUP);
+ assert(after_clean_rollback_len==0);
+ assert(target_record_is(old_target,sizeof old_target));
+ check_marker(old_target,sizeof old_target);
+ assert(!find(PERSIST_UPDATE_PREV_PATH));
+ assert(!find(PERSIST_UPDATE_ROLLBACK_PATH));
+ puts("PASS: persistent update rollback after rolled-back boot with no backup refused");
+
+ puts("PASS: persistent staged update header length and SHA-256 checksum, crash-safe backup, completion marker, rollback request, temp rename, boot restore, refusal text, old blob preservation, and resumable overwrite");
  return 0;
 }

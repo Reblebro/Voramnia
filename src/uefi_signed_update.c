@@ -561,6 +561,11 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
  const enum persist_update_status boot_st=persist_update_boot(&store.io,"VORAMNIA/INCOMING/BOOTX64.EFI",
   workspace,PERSIST_UPDATE_WORKSPACE_SIZE,&boot_len);
  if(boot_st==PU_RESTORED_PREV)say(s,L"PREVIOUS UPDATE RESTORED AFTER TARGET CHECK FAILED.\r\n");
+ else if(boot_st==PU_ROLLED_BACK)say(s,L"ROLLBACK REQUEST COMPLETED - PREVIOUS UPDATE RESTORED.\r\n");
+ else if(boot_st==PU_ROLLBACK_NO_BACKUP||boot_st==PU_ROLLBACK_BACKUP_MISMATCH||
+         boot_st==PU_ROLLBACK_BAD_REQUEST||boot_st==PU_ROLLBACK_OLD_FORMAT||
+         boot_st==PU_ROLLBACK_CURRENT)
+  say(s,L"ROLLBACK REQUEST REFUSED - TARGET AND BACKUP UNCHANGED.\r\n");
  static _Alignas(16) unsigned char preboot_map[262144];
  int changed=0,have_key=0;
  struct input_key key={0,0};

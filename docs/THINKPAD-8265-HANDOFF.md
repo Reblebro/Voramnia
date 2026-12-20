@@ -152,12 +152,51 @@ treated as finished without requiring a marker; new version `2` records
 require the matching `APPLIED.MKR` marker. A legacy version `1` target boots
 normally with `PU_OK` and removes `PREV.BIN`.
 
+### Owner rollback request
+
+Path: `VORAMNIA/STAGING/ROLLBACK.REQ`. Size: 48 bytes, little-endian:
+
+- Bytes `0..7`: magic `VORARBQ1`.
+- Bytes `8..11`: uint32 request header version `2`.
+- Bytes `12..15`: uint32 record format version named by the request `2`.
+- Bytes `16..47`: the 32-byte SHA-256 of the `PREV.BIN` payload the request
+  expects to restore.
+
+At boot, a valid request restores the verified `PREV.BIN` payload through a
+verified temp record and rename, deletes the request and old marker, writes a
+verified marker for the restored target, and returns `PU_ROLLED_BACK`.
+`PREV.BIN` stays after that boot; the next boot sees the matching marker,
+returns `PU_OK`, and removes `PREV.BIN`. A later request then has no backup.
+
+Refusal codes and rules:
+
+- `PU_ROLLBACK_NO_BACKUP`: `PREV.BIN` is absent. No backup was changed.
+- `PU_ROLLBACK_BACKUP_MISMATCH`: `PREV.BIN` is invalid or its payload SHA-256
+  does not match the request.
+- `PU_ROLLBACK_BAD_REQUEST`: the request is malformed, torn, or not a supported
+  request version/header.
+- `PU_ROLLBACK_OLD_FORMAT`: the request header version is older than the record
+  format version it names.
+- `PU_ROLLBACK_CURRENT`: the request names the payload already in the current
+  valid target; rollback does not run.
+
+A refused request leaves the target, backup, and marker untouched and is
+removed after boot reports the refusal, so the same request does not repeat.
+An unreadable request returns `PU_IO_ERROR` and stays in place. A request with
+no backup reports `PU_ROLLBACK_NO_BACKUP` before the current-target check.
+
+`tests/test_persist_update.c` adds the earlier five crash-safe cases, marker
+tests (marker written only after target read-back verify, missing marker
+restores `PREV`, torn marker restores `PREV`, old format record boots
+normally, marker with wrong target checksum restores `PREV`, no double restore
+on the next boot), and rollback tests: good rollback, no backup, wrong
+checksum, torn request, request older than the named record format, request
+naming the current target, rollback then next boot `PU_OK`, and rollback after
+a rolled-back boot with no backup left.
+
 The Lab 43 network update screen calls boot recovery at entry and prints a
-distinct line when it restores `PREV.BIN`. `tests/test_persist_update.c` adds
-the earlier five crash-safe cases plus marker tests: marker written only
-after target read-back verify, missing marker restores `PREV`, torn marker
-restores `PREV`, old format record boots normally, marker with wrong target
-checksum restores `PREV`, and no double restore on the next boot.
+distinct line when it restores `PREV.BIN`, completes a rollback request, or
+refuses a rollback request.
 
 `tests/test_persist_update_faults.c` is a test-only fault-injection harness
 using a fake filesystem and the production `persist_update` functions. It

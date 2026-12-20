@@ -27,6 +27,22 @@
  * PU_RESTORED_PREV. A restored target gets its own verified marker so the next
  * boot does not restore again.
  *
+ * Rollback request VORAMNIA/STAGING/ROLLBACK.REQ (48 bytes, little-endian):
+ *   0..7   magic "VORARBQ1"
+ *   8..11  request header version = 2
+ *   12..15 record format version named by the request = 2
+ *   16..47 SHA-256 of the PREV.BIN payload the request expects
+ * A request older than the record format it names returns PU_ROLLBACK_OLD_FORMAT.
+ * Malformed, torn, or unsupported requests return PU_ROLLBACK_BAD_REQUEST.
+ * Missing PREV.BIN returns PU_ROLLBACK_NO_BACKUP. A present backup that does
+ * not verify or whose payload SHA-256 differs from the request returns
+ * PU_ROLLBACK_BACKUP_MISMATCH. A request naming the current target payload
+ * returns PU_ROLLBACK_CURRENT. A valid request restores PREV.BIN, deletes the
+ * request and old marker, writes a verified marker for the restored target,
+ * and returns PU_ROLLED_BACK. A refused request is deleted after boot reports
+ * the refusal and leaves the target, backup, and marker untouched; an
+ * unreadable request returns PU_IO_ERROR and is left in place.
+ *
  * write replaces the record path from the start (never appends), reads it
  * back and compares it before returning PU_OK. apply first saves the current
  * valid target payload to VORAMNIA/STAGING/PREV.BIN with its own header and
@@ -51,6 +67,10 @@
 #define PERSIST_UPDATE_MARKER_MAGIC "VORAMRK1"
 #define PERSIST_UPDATE_MARKER_VERSION 1u
 #define PERSIST_UPDATE_MARKER_SIZE 44u
+#define PERSIST_UPDATE_ROLLBACK_PATH "VORAMNIA/STAGING/ROLLBACK.REQ"
+#define PERSIST_UPDATE_ROLLBACK_MAGIC "VORARBQ1"
+#define PERSIST_UPDATE_ROLLBACK_VERSION 2u
+#define PERSIST_UPDATE_ROLLBACK_HEADER_SIZE 48u
 #define PERSIST_UPDATE_TEMP_SUFFIX ".TMP"
 
 enum persist_update_status {
@@ -65,7 +85,13 @@ enum persist_update_status {
  PU_NOT_STAGED,
  PU_APPLIED,
  PU_RESTORED_PREV,
- PU_NO_BACKUP
+ PU_NO_BACKUP,
+ PU_ROLLED_BACK,
+ PU_ROLLBACK_NO_BACKUP,
+ PU_ROLLBACK_BACKUP_MISMATCH,
+ PU_ROLLBACK_BAD_REQUEST,
+ PU_ROLLBACK_OLD_FORMAT,
+ PU_ROLLBACK_CURRENT
 };
 
 enum persist_update_status persist_update_write(const struct signed_update_io*,const char *staging_path,
