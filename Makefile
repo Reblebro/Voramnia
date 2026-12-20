@@ -456,6 +456,8 @@ test: all build/test_iwl8265_cmd_hw build/test_iwl8265_model build/test_iwl8265_
 	./build/test_signed_update
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_persist_update.c src/persist_update.c src/update_manifest.c -o build/test_persist_update
 	./build/test_persist_update
+	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc tests/test_persist_update_faults.c src/persist_update.c src/update_manifest.c -o build/test_persist_update_faults
+	./build/test_persist_update_faults
 	./build/test_uefi_signed_update
 	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional tests/signed_update_host.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o build/signed_update_host
 	python3 tests/test_signed_update_install.py

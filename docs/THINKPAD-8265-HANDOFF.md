@@ -132,6 +132,21 @@ reporting `PU_NO_BACKUP` without touching the target, a second apply over a
 restored target replacing one backup record, and a verified backup followed by
 a new payload checksum failure that changes neither target nor backup.
 
+`tests/test_persist_update_faults.c` is a test-only fault-injection harness
+using a fake filesystem and the production `persist_update` functions. It
+injects backup short write and bad checksum, temp payload short write, failed
+rename, post-rename read-back checksum failure, transient read-back I/O error,
+corrupt target with corrupt backup (`PU_NO_BACKUP`), and power cuts partway
+through each write and at each step boundary: after backup write before
+read-back verify, after backup before payload, after temp write before
+read-back verify, after temp verify before rename, after rename before verify
+(with both intact new record and torn target), after restore rename before the
+test-only completion marker, and partway through or before restore rename.
+Every case asserts boot handles the state: old target unchanged with `PU_OK`,
+`PREV.BIN` restored with `PU_RESTORED_PREV`, `PU_NO_BACKUP` with corrupt target
+bytes untouched, or a clean boot verification of the new target with `PU_OK`
+for the post-rename-before-verify window. No production behavior changed.
+
 Still unverified on real hardware: physical PCIe link and DMA completion,
 real firmware ALIVE and shutdown, hardware RX_POINTERS timing, RF-kill
 straps, interrupt delivery, actual join/TX/RX with an access point, real UEFI
