@@ -48,6 +48,8 @@ struct signed_update_io {
  int (*write_file)(void*,const char*,const unsigned char*,size_t);
  int (*replace_file)(void*,const char*,const unsigned char*,size_t);
  int (*free_bytes)(void*,uint64_t*);
+ int (*rename_file)(void*,const char*,const char*);
+ int (*delete_file)(void*,const char*);
 };
 
 struct signed_update_report {

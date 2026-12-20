@@ -1,6 +1,8 @@
 #include "persist_update.h"
 #include "update_manifest.h"
 
+#define PERSIST_UPDATE_PATH_CAP 256u
+
 static uint32_t le32(const unsigned char*p){
  return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;
 }
@@ -10,6 +12,23 @@ static void put_le32(unsigned char*p,uint32_t v){
 }
 static int equal(const unsigned char*a,const unsigned char*b,size_t n){
  for(size_t i=0;i<n;i++)if(a[i]!=b[i])return 0;
+ return 1;
+}
+static void move_up(unsigned char*d,const unsigned char*s,size_t n){
+ for(size_t i=n;i>0;i--)d[i-1]=s[i-1];
+}
+static int temp_path(const char*path,char*out,size_t cap){
+ if(!path||!*path||!out||!cap)return 0;
+ size_t n=0;
+ while(path[n]){
+  if(n+1>=cap)return 0;
+  out[n]=path[n];n++;
+ }
+ for(size_t i=0;PERSIST_UPDATE_TEMP_SUFFIX[i];i++){
+  if(n+1>=cap)return 0;
+  out[n++]=PERSIST_UPDATE_TEMP_SUFFIX[i];
+ }
+ out[n]=0;
  return 1;
 }
 
@@ -77,23 +96,97 @@ enum persist_update_status persist_update_verify(const struct signed_update_io*i
 enum persist_update_status persist_update_apply(const struct signed_update_io*io,const char*staging_path,
  const char*target_path,unsigned char*workspace,size_t cap,size_t*applied_len){
  if(applied_len)*applied_len=0;
- if(!io||!io->read_file||!io->replace_file||!staging_path||!*staging_path||
-    !target_path||!*target_path||!workspace)return PU_IO_ERROR;
- size_t len=0;
- enum persist_update_status st=persist_update_verify(io,staging_path,workspace,cap,&len);
- if(st!=PU_OK)return st;
- unsigned char expected[32];
- for(size_t i=0;i<32;i++)expected[i]=workspace[16+i];
- if(!io->replace_file(io->ctx,target_path,workspace+PERSIST_UPDATE_HEADER_SIZE,len))
-  return PU_SHORT_WRITE;
+ if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
+    !staging_path||!*staging_path||!target_path||!*target_path||!workspace)return PU_IO_ERROR;
+ char temp[PERSIST_UPDATE_PATH_CAP];
+ if(!temp_path(target_path,temp,sizeof temp))return PU_IO_ERROR;
+ (void)io->delete_file(io->ctx,temp);
+ /* Back up the current valid target with its own length and SHA-256 header
+  * before doing anything that can touch the target or temp path. */
  size_t got=0;
  int r=io->read_file(io->ctx,target_path,workspace,cap,&got);
- if(r!=1||got!=len)return PU_READBACK_MISMATCH;
+ if(r==-2)return PU_TOO_LARGE;
+ if(r<0)return PU_IO_ERROR;
+ if(r==1){
+  size_t old_len=0;
+  enum persist_update_status st=PU_OK;
+  if(got>=8&&equal(workspace,(const unsigned char*)PERSIST_UPDATE_MAGIC,8)){
+   st=persist_update_verify(io,target_path,workspace,cap,&old_len);
+   if(st!=PU_OK)return st;
+   /* persist_update_verify leaves the old payload at workspace + header. */
+  }else{
+   /* Accept a raw legacy target as the old payload and wrap it in a record. */
+   if(!got)return PU_BAD_HEADER;
+   if(got>SIGNED_UPDATE_PAYLOAD_LIMIT)return PU_TOO_LARGE;
+   old_len=got;
+   move_up(workspace+PERSIST_UPDATE_HEADER_SIZE,workspace,old_len);
+  }
+  st=persist_update_write(io,PERSIST_UPDATE_PREV_PATH,workspace+PERSIST_UPDATE_HEADER_SIZE,
+                          old_len,workspace,cap);
+  if(st!=PU_OK)return st;
+ }
+ /* Verify the staged record only after the backup is written and verified.
+  * A bad payload checksum refuses here and leaves the old target and backup. */
+ size_t new_len=0;
+ enum persist_update_status st=persist_update_verify(io,staging_path,workspace,cap,&new_len);
+ if(st!=PU_OK)return st;
+ unsigned char new_hash[32];
+ for(size_t i=0;i<32;i++)new_hash[i]=workspace[16+i];
+ /* Write the new target record to the temp path and verify the write before
+  * renaming it over the target. */
+ st=persist_update_write(io,temp,workspace+PERSIST_UPDATE_HEADER_SIZE,new_len,workspace,cap);
+ if(st!=PU_OK){(void)io->delete_file(io->ctx,temp);return st;}
+ if(!io->rename_file(io->ctx,temp,target_path)){
+  (void)io->delete_file(io->ctx,temp);
+  return PU_SHORT_WRITE;
+ }
+ size_t got_len=0;
+ st=persist_update_verify(io,target_path,workspace,cap,&got_len);
+ if(st!=PU_OK)return st;
+ if(got_len!=new_len)return PU_READBACK_MISMATCH;
  unsigned char actual[32];
- update_sha256(workspace,len,actual);
- if(!equal(actual,expected,32))return PU_BAD_CHECKSUM;
- if(applied_len)*applied_len=len;
+ update_sha256(workspace+PERSIST_UPDATE_HEADER_SIZE,got_len,actual);
+ if(!equal(actual,new_hash,32))return PU_READBACK_MISMATCH;
+ if(applied_len)*applied_len=new_len;
  return PU_APPLIED;
+}
+
+enum persist_update_status persist_update_boot(const struct signed_update_io*io,const char*target_path,
+ unsigned char*workspace,size_t cap,size_t*payload_len){
+ if(payload_len)*payload_len=0;
+ if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
+    !target_path||!*target_path||!workspace)return PU_IO_ERROR;
+ char temp[PERSIST_UPDATE_PATH_CAP];
+ if(!temp_path(target_path,temp,sizeof temp))return PU_IO_ERROR;
+ (void)io->delete_file(io->ctx,temp);
+ size_t len=0;
+ enum persist_update_status st=persist_update_verify(io,target_path,workspace,cap,&len);
+ if(st==PU_OK){
+  /* The target reads back clean on this start. PREV.BIN is no longer needed. */
+  (void)io->delete_file(io->ctx,PERSIST_UPDATE_PREV_PATH);
+  if(payload_len)*payload_len=len;
+  return PU_OK;
+ }
+ size_t prev_len=0;
+ enum persist_update_status bst=persist_update_verify(io,PERSIST_UPDATE_PREV_PATH,workspace,cap,&prev_len);
+ if(bst!=PU_OK)return PU_NO_BACKUP;
+ unsigned char prev_hash[32];
+ for(size_t i=0;i<32;i++)prev_hash[i]=workspace[16+i];
+ st=persist_update_write(io,temp,workspace+PERSIST_UPDATE_HEADER_SIZE,prev_len,workspace,cap);
+ if(st!=PU_OK){(void)io->delete_file(io->ctx,temp);return st;}
+ if(!io->rename_file(io->ctx,temp,target_path)){
+  (void)io->delete_file(io->ctx,temp);
+  return PU_SHORT_WRITE;
+ }
+ size_t got_len=0;
+ st=persist_update_verify(io,target_path,workspace,cap,&got_len);
+ if(st!=PU_OK)return st;
+ if(got_len!=prev_len)return PU_READBACK_MISMATCH;
+ unsigned char actual[32];
+ update_sha256(workspace+PERSIST_UPDATE_HEADER_SIZE,got_len,actual);
+ if(!equal(actual,prev_hash,32))return PU_READBACK_MISMATCH;
+ if(payload_len)*payload_len=prev_len;
+ return PU_RESTORED_PREV;
 }
 
 const char *persist_update_status_text(enum persist_update_status status){
@@ -108,6 +201,8 @@ const char *persist_update_status_text(enum persist_update_status status){
  case PU_BAD_HEADER:return "STAGING HEADER INVALID - NOT APPLIED";
  case PU_NOT_STAGED:return "NO VERIFIED STAGED UPDATE - APPLY REFUSED";
  case PU_APPLIED:return "STAGED UPDATE APPLIED AND VERIFIED";
+ case PU_RESTORED_PREV:return "PREVIOUS UPDATE RESTORED AFTER FAILED CHECK";
+ case PU_NO_BACKUP:return "TARGET INVALID AND NO VERIFIED BACKUP - TARGET NOT CHANGED";
  default:return "UNKNOWN STAGED UPDATE STATUS";
  }
 }

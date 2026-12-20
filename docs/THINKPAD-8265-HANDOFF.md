@@ -113,6 +113,25 @@ write/read-back, short write, corrupted middle byte, over-limit length,
 truncated leftover, second run, read-back mismatch, and failed target write
 cases. Real UEFI USB writes still remain unverified on hardware.
 
+The apply path is now crash-safe. Before touching the target, it copies the
+current valid target payload to `VORAMNIA/STAGING/PREV.BIN` with its own
+48-byte length and SHA-256 header, reads the backup back, and refuses to
+continue if that copy cannot be verified. It writes the new target record to
+`target_path + ".TMP"`, verifies the write, and renames the temp record over
+the target only after the write verifies. A clean apply leaves no temp file.
+`persist_update_boot` verifies the target record at boot: if the target is
+missing or bad and `PREV.BIN` verifies, boot restores the backup through a
+verified temp record and rename and returns `PU_RESTORED_PREV`; if the backup
+is also bad, it returns `PU_NO_BACKUP` and leaves the target untouched.
+`PREV.BIN` is deleted only when the target record verifies clean on a later
+boot. The Lab 43 network update screen calls boot recovery at entry and prints
+a distinct line when it restores `PREV.BIN`. `tests/test_persist_update.c` adds
+five crash-safe cases: interrupted apply before rename, target corruption
+restoring `PREV.BIN` with `PU_RESTORED_PREV`, target and backup corruption
+reporting `PU_NO_BACKUP` without touching the target, a second apply over a
+restored target replacing one backup record, and a verified backup followed by
+a new payload checksum failure that changes neither target nor backup.
+
 Still unverified on real hardware: physical PCIe link and DMA completion,
 real firmware ALIVE and shutdown, hardware RX_POINTERS timing, RF-kill
 straps, interrupt delivery, actual join/TX/RX with an access point, real UEFI

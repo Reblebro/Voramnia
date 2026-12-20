@@ -245,6 +245,27 @@ static int replace_file(void*context,const char*path,const unsigned char*buf,siz
   (void)delete_path(st,backup); /* Activation is already verified; cleanup is best effort. */
  return 1;
 }
+static int rename_record(struct efi_store*st,const char*from,const char*to){
+ if(!st||!st->root||!from||!*from||!to||!*to)return 0;
+ char old[180];
+ if(!sibling_path(to,".OLD",old,sizeof old))return 0;
+ int existed=0;
+ if(!path_exists(st,to,&existed))return 0;
+ if(!delete_path(st,old))return 0;
+ if(existed&&!rename_path(st,to,old))return 0;
+ if(!rename_path(st,from,to)){
+  if(existed)rename_path(st,old,to);
+  return 0;
+ }
+ if(existed&&!delete_path(st,old))(void)delete_path(st,old);
+ return 1;
+}
+static int delete_file_cb(void*context,const char*path){
+ return delete_path((struct efi_store*)context,path);
+}
+static int rename_file_cb(void*context,const char*from,const char*to){
+ return rename_record((struct efi_store*)context,from,to);
+}
 
 static int free_bytes(void*context,uint64_t*out){
  struct efi_store*st=context;if(!st||!st->root||!out)return 0;
@@ -271,6 +292,7 @@ static int store_open(struct efi_store*st,handle image,struct system_table*s){
  if(get(device,&fs_id,(void**)&fs)||!fs||!fs->root||fs->root(fs,&st->root)||!st->root)return 0;
  st->io.ctx=st;st->io.read_file=read_file;st->io.write_file=write_file;
  st->io.replace_file=replace_file;st->io.free_bytes=free_bytes;
+ st->io.rename_file=rename_file_cb;st->io.delete_file=delete_file_cb;
  return 1;
 }
 static void store_close(struct efi_store*st){
@@ -535,12 +557,16 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
   say(s,L"UPDATE WORKSPACE UNAVAILABLE. NOTHING WRITTEN.\r\n");
   store_close(&store);return 0;
  }
+ size_t boot_len=0;
+ const enum persist_update_status boot_st=persist_update_boot(&store.io,"VORAMNIA/INCOMING/BOOTX64.EFI",
+  workspace,PERSIST_UPDATE_WORKSPACE_SIZE,&boot_len);
+ if(boot_st==PU_RESTORED_PREV)say(s,L"PREVIOUS UPDATE RESTORED AFTER TARGET CHECK FAILED.\r\n");
  static _Alignas(16) unsigned char preboot_map[262144];
  int changed=0,have_key=0;
  struct input_key key={0,0};
  for(;;){
   struct signed_update_report report;
-  signed_update_inspect(&store.io,workspace,SIGNED_UPDATE_WORKSPACE_SIZE,&report);
+  signed_update_inspect(&store.io,workspace,PERSIST_UPDATE_WORKSPACE_SIZE,&report);
   if(!have_key){
    say(s,L"\r\n");
    say_report(s,&report);
@@ -636,7 +662,7 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
    if(!wait_key(s,&confirm)||confirm.scan||(confirm.unicode!='y'&&confirm.unicode!='Y')){
     say(s,L"Apply canceled. Nothing changed.\r\n");continue;
    }
-   const enum signed_update_status st=signed_update_apply(&store.io,sha,workspace,SIGNED_UPDATE_WORKSPACE_SIZE,&report);
+      const enum signed_update_status st=signed_update_apply(&store.io,sha,workspace,PERSIST_UPDATE_WORKSPACE_SIZE,&report);
    say_ascii(s,signed_update_status_text(st));
    if(st==SU_APPLIED){say(s,L"SIGNED UPDATE APPLIED. POWER OFF TO BOOT IT.\r\n");changed=1;break;}
   }else if(ch=='R'){

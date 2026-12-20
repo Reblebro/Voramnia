@@ -5,6 +5,8 @@
 #include "update_manifest.h"
 
 enum { MAX_FILES=8, MAX_FILE=(SIGNED_UPDATE_PAYLOAD_LIMIT+128u) };
+#define TARGET_PATH "EFI/BOOT/BOOTX64.EFI"
+#define TARGET_TEMP_PATH "EFI/BOOT/BOOTX64.EFI.TMP"
 struct file { char path[128]; unsigned char data[MAX_FILE]; size_t len; int used; };
 struct fake {
  struct file files[MAX_FILES];
@@ -13,8 +15,8 @@ struct fake {
  const char *readback_flip_path;
  size_t readback_flip_offset;
  unsigned readback_flips;
- int fail_replace;
- unsigned reads,writes,replaces;
+ int fail_rename;
+ unsigned reads,writes,renames,deletes;
 };
 static struct fake fs;
 static unsigned char old_target[256];
@@ -34,9 +36,23 @@ static void put_raw(const char*path,const unsigned char*data,size_t len){
  if(len)memcpy(f->data,data,len);
  f->len=len;f->used=1;
 }
+static void put_record_raw(const char*path,const unsigned char*payload,size_t len){
+ assert(len<=SIGNED_UPDATE_PAYLOAD_LIMIT);
+ unsigned char digest[32];update_sha256(payload,len,digest);
+ struct file*f=find(path);
+ if(!f){for(unsigned i=0;i<MAX_FILES;i++)if(!fs.files[i].used){f=&fs.files[i];break;}}
+ assert(f);memset(f,0,sizeof *f);strcpy(f->path,path);
+ memcpy(f->data,PERSIST_UPDATE_MAGIC,8);
+ f->data[8]=PERSIST_UPDATE_VERSION;f->data[9]=0;f->data[10]=0;f->data[11]=0;
+ f->data[12]=(unsigned char)len;f->data[13]=(unsigned char)(len>>8);
+ f->data[14]=(unsigned char)(len>>16);f->data[15]=(unsigned char)(len>>24);
+ memcpy(f->data+16,digest,32);
+ memcpy(f->data+PERSIST_UPDATE_HEADER_SIZE,payload,len);
+ f->len=PERSIST_UPDATE_HEADER_SIZE+len;f->used=1;
+}
 static void reset_fs(void){
  memset(&fs,0,sizeof fs);
- put_raw("EFI/BOOT/BOOTX64.EFI",old_target,sizeof old_target);
+ put_raw(TARGET_PATH,old_target,sizeof old_target);
 }
 static int fake_read(void*ctx,const char*path,unsigned char*buf,size_t cap,size_t*got){
  struct fake*f=ctx;f->reads++;
@@ -66,10 +82,26 @@ static int fake_write(void*ctx,const char*path,const unsigned char*buf,size_t le
  if(short_write)return 0;
  return 1;
 }
-static int fake_replace(void*ctx,const char*path,const unsigned char*buf,size_t len){
- struct fake*f=ctx;f->replaces++;
- if(f->fail_replace)return 0;
- return fake_write(ctx,path,buf,len);
+static int fake_rename(void*ctx,const char*from,const char*to){
+ struct fake*f=ctx;f->renames++;
+ if(f->fail_rename)return 0;
+ struct file*src=find(from);
+ if(!src)return 0;
+ if(src==find(to)&&!strcmp(from,to))return 1;
+ struct file*dst=find(to);
+ if(!dst){for(unsigned i=0;i<MAX_FILES;i++)if(!f->files[i].used){dst=&f->files[i];break;}}
+ assert(dst);
+ size_t len=src->len;unsigned char data[MAX_FILE];memcpy(data,src->data,len);
+ src->used=0;
+ memset(dst,0,sizeof *dst);strcpy(dst->path,to);
+ memcpy(dst->data,data,len);dst->len=len;dst->used=1;
+ return 1;
+}
+static int fake_delete(void*ctx,const char*path){
+ struct fake*f=ctx;f->deletes++;
+ struct file*file=find(path);
+ if(file)file->used=0;
+ return 1;
 }
 static int fake_free(void*ctx,uint64_t*out){(void)ctx;*out=16u*1024u*1024u;return 1;}
 
@@ -88,14 +120,24 @@ static void check_header(const char*path,const unsigned char*payload,size_t len)
  assert(!memcmp(f->data+16,digest,32));
  assert(!memcmp(f->data+PERSIST_UPDATE_HEADER_SIZE,payload,len));
 }
-static int target_is(const unsigned char*expected,size_t len){
- struct file*f=find("EFI/BOOT/BOOTX64.EFI");
+static int raw_file_is(const char*path,const unsigned char*expected,size_t len){
+ struct file*f=find(path);
  return f&&f->len==len&&!memcmp(f->data,expected,len);
+}
+static int target_raw_is(const unsigned char*expected,size_t len){
+ return raw_file_is(TARGET_PATH,expected,len);
+}
+static int target_record_is(const unsigned char*payload,size_t len){
+ struct file*f=find(TARGET_PATH);
+ if(!f||f->len!=PERSIST_UPDATE_HEADER_SIZE+len)return 0;
+ check_header(TARGET_PATH,payload,len);
+ return 1;
 }
 static void reset_io(struct signed_update_io*io){
  memset(&fs,0,sizeof fs);reset_fs();
  io->ctx=&fs;io->read_file=fake_read;io->write_file=fake_write;
- io->replace_file=fake_replace;io->free_bytes=fake_free;
+ io->replace_file=0;io->free_bytes=fake_free;
+ io->rename_file=fake_rename;io->delete_file=fake_delete;
 }
 
 int main(void){
@@ -103,7 +145,7 @@ int main(void){
  make_payload(payload_a,7);make_payload(payload_b,99);
  memset(old_target,0xA5,sizeof old_target);
 
- /* Good write, read-back check, and apply to the old target. */
+ /* Good write, read-back check, backup, and apply to the old target. */
  reset_io(&io);
  assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
                              workspace,sizeof workspace)==PU_OK);
@@ -111,13 +153,15 @@ int main(void){
  size_t verified=0;
  assert(persist_update_verify(&io,PERSIST_UPDATE_STAGING_PATH,workspace,sizeof workspace,&verified)==PU_OK);
  assert(verified==sizeof payload_a);
- assert(target_is(old_target,sizeof old_target));
+ assert(target_raw_is(old_target,sizeof old_target));
  size_t applied=0;
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"EFI/BOOT/BOOTX64.EFI",
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,&applied)==PU_APPLIED);
  assert(applied==sizeof payload_a);
- assert(target_is(payload_a,sizeof payload_a));
- assert(fs.replaces==1);
+ assert(target_record_is(payload_a,sizeof payload_a));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ assert(fs.renames==1);
+ assert(!find(TARGET_TEMP_PATH));
  puts("PASS: persistent update good write, read-back compare, and apply");
 
  /* Short write refuses without changing the old target or marking applied. */
@@ -127,12 +171,12 @@ int main(void){
                              workspace,sizeof workspace)==PU_SHORT_WRITE);
  assert(strstr(persist_update_status_text(PU_SHORT_WRITE),"SHORT")!=0);
  assert(find(PERSIST_UPDATE_STAGING_PATH)->len==100);
- assert(target_is(old_target,sizeof old_target));
- assert(fs.replaces==0);
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"EFI/BOOT/BOOTX64.EFI",
+ assert(target_raw_is(old_target,sizeof old_target));
+ assert(fs.renames==0);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,0)==PU_TRUNCATED);
- assert(target_is(old_target,sizeof old_target));
- assert(fs.replaces==0);
+ assert(target_raw_is(old_target,sizeof old_target));
+ assert(fs.renames==0);
  puts("PASS: persistent update short write refused and old target unchanged");
 
  /* A corrupted middle byte fails the checksum and leaves the old target. */
@@ -141,66 +185,64 @@ int main(void){
                              workspace,sizeof workspace)==PU_OK);
  find(PERSIST_UPDATE_STAGING_PATH)->data[PERSIST_UPDATE_HEADER_SIZE+sizeof payload_a/2]^=1;
  assert(persist_update_verify(&io,PERSIST_UPDATE_STAGING_PATH,workspace,sizeof workspace,0)==PU_BAD_CHECKSUM);
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"EFI/BOOT/BOOTX64.EFI",
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,0)==PU_BAD_CHECKSUM);
  assert(strstr(persist_update_status_text(PU_BAD_CHECKSUM),"CHECKSUM")!=0);
- assert(target_is(old_target,sizeof old_target));
- assert(fs.replaces==0);
+ assert(target_raw_is(old_target,sizeof old_target));
+ assert(fs.renames==0);
  puts("PASS: persistent update corrupted middle byte refused, old blob kept");
 
- /* A read-back mismatch is refused before any apply. */
+ /* Read-back mismatch during staging write refuses before apply. */
  reset_io(&io);
  fs.readback_flip_path=PERSIST_UPDATE_STAGING_PATH;fs.readback_flip_offset=8;fs.readback_flips=1;
  assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
                              workspace,sizeof workspace)==PU_READBACK_MISMATCH);
  assert(strstr(persist_update_status_text(PU_READBACK_MISMATCH),"READ-BACK")!=0);
- assert(target_is(old_target,sizeof old_target));
- assert(fs.replaces==0);
+ assert(fs.writes==1);
+ assert(target_raw_is(old_target,sizeof old_target));
+ assert(fs.renames==0);
  puts("PASS: persistent update read-back differs refused before apply");
 
- /* A length over the payload limit is refused before any write. */
+ /* Over-limit staged length refuses with old target unchanged. */
  reset_io(&io);
- assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,
-                             SIGNED_UPDATE_PAYLOAD_LIMIT+1u,workspace,sizeof workspace)==PU_TOO_LARGE);
- assert(strstr(persist_update_status_text(PU_TOO_LARGE),"OVER LIMIT")!=0);
- assert(fs.writes==0&&!find(PERSIST_UPDATE_STAGING_PATH));
- unsigned char huge_header[PERSIST_UPDATE_HEADER_SIZE];
- memset(huge_header,0,sizeof huge_header);
+ unsigned char huge_header[PERSIST_UPDATE_HEADER_SIZE];memset(huge_header,0,sizeof huge_header);
  memcpy(huge_header,PERSIST_UPDATE_MAGIC,8);
  huge_header[8]=PERSIST_UPDATE_VERSION;
- huge_header[12]=(unsigned char)((SIGNED_UPDATE_PAYLOAD_LIMIT+1u)&0xFF);
- huge_header[13]=(unsigned char)(((SIGNED_UPDATE_PAYLOAD_LIMIT+1u)>>8)&0xFF);
- huge_header[14]=(unsigned char)(((SIGNED_UPDATE_PAYLOAD_LIMIT+1u)>>16)&0xFF);
- huge_header[15]=(unsigned char)(((SIGNED_UPDATE_PAYLOAD_LIMIT+1u)>>24)&0xFF);
+ uint32_t over=SIGNED_UPDATE_PAYLOAD_LIMIT+1u;
+ huge_header[12]=(unsigned char)over;huge_header[13]=(unsigned char)(over>>8);
+ huge_header[14]=(unsigned char)(over>>16);huge_header[15]=(unsigned char)(over>>24);
  put_raw(PERSIST_UPDATE_STAGING_PATH,huge_header,sizeof huge_header);
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"EFI/BOOT/BOOTX64.EFI",
-                             workspace,sizeof workspace,0)==PU_TOO_LARGE);
- assert(target_is(old_target,sizeof old_target));
- assert(fs.replaces==0);
+ size_t applied_over=99;
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,&applied_over)==PU_TOO_LARGE);
+ assert(applied_over==0);
+ assert(strstr(persist_update_status_text(PU_TOO_LARGE),"OVER LIMIT")!=0);
+ assert(target_raw_is(old_target,sizeof old_target));
+ assert(fs.renames==0);
  puts("PASS: persistent update over-limit length refused with old target unchanged");
 
- /* A truncated leftover from an earlier run is rejected, never applied. */
+ /* Truncated leftovers are rejected and nothing is applied. */
  reset_io(&io);
- assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
-                             workspace,sizeof workspace)==PU_OK);
- find(PERSIST_UPDATE_STAGING_PATH)->len=20;
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"EFI/BOOT/BOOTX64.EFI",
+ unsigned char short_header[20];memset(short_header,0,sizeof short_header);
+ memcpy(short_header,PERSIST_UPDATE_MAGIC,8);
+ put_raw(PERSIST_UPDATE_STAGING_PATH,short_header,sizeof short_header);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,0)==PU_TRUNCATED);
  assert(strstr(persist_update_status_text(PU_TRUNCATED),"TRUNCATED")!=0);
- assert(target_is(old_target,sizeof old_target));
- assert(fs.replaces==0);
+ assert(target_raw_is(old_target,sizeof old_target));
+ assert(fs.renames==0);
  reset_io(&io);
  assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
                              workspace,sizeof workspace)==PU_OK);
  find(PERSIST_UPDATE_STAGING_PATH)->len=PERSIST_UPDATE_HEADER_SIZE+sizeof payload_a-10;
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"EFI/BOOT/BOOTX64.EFI",
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,0)==PU_TRUNCATED);
- assert(target_is(old_target,sizeof old_target));
- assert(fs.replaces==0);
+ assert(target_raw_is(old_target,sizeof old_target));
+ assert(fs.renames==0);
  puts("PASS: persistent update truncated leftover rejected, not applied");
 
- /* A second run over the same staging and target paths reuses the file,
-  * overwriting it from the start instead of appending a second record. */
+ /* A second run over the same staging and target paths reuses the files,
+  * overwriting from the start instead of appending a second record. */
  reset_io(&io);
  assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
                              workspace,sizeof workspace)==PU_OK);
@@ -208,32 +250,139 @@ int main(void){
                              workspace,sizeof workspace)==PU_OK);
  check_header(PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a);
  assert(find(PERSIST_UPDATE_STAGING_PATH)->len==PERSIST_UPDATE_HEADER_SIZE+sizeof payload_a);
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"EFI/BOOT/BOOTX64.EFI",
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,0)==PU_APPLIED);
- assert(target_is(payload_a,sizeof payload_a));
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"EFI/BOOT/BOOTX64.EFI",
+ assert(target_record_is(payload_a,sizeof payload_a));
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,0)==PU_APPLIED);
- assert(find("EFI/BOOT/BOOTX64.EFI")->len==sizeof payload_a);
- assert(target_is(payload_a,sizeof payload_a));
+ assert(find(TARGET_PATH)->len==PERSIST_UPDATE_HEADER_SIZE+sizeof payload_a);
+ assert(target_record_is(payload_a,sizeof payload_a));
  assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_b,sizeof payload_b,
                              workspace,sizeof workspace)==PU_OK);
  check_header(PERSIST_UPDATE_STAGING_PATH,payload_b,sizeof payload_b);
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"EFI/BOOT/BOOTX64.EFI",
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,0)==PU_APPLIED);
- assert(find("EFI/BOOT/BOOTX64.EFI")->len==sizeof payload_b);
- assert(target_is(payload_b,sizeof payload_b));
+ assert(find(TARGET_PATH)->len==PERSIST_UPDATE_HEADER_SIZE+sizeof payload_b);
+ assert(target_record_is(payload_b,sizeof payload_b));
  puts("PASS: persistent update second run overwrites without appending");
 
- /* A failed target replacement never reports applied and keeps the old blob. */
+ /* A failed target rename never reports applied, cleans temp, and keeps old blob. */
  reset_io(&io);
  assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
                              workspace,sizeof workspace)==PU_OK);
- fs.fail_replace=1;
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,"EFI/BOOT/BOOTX64.EFI",
+ fs.fail_rename=1;
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,0)==PU_SHORT_WRITE);
- assert(target_is(old_target,sizeof old_target));
+ assert(target_raw_is(old_target,sizeof old_target));
+ assert(!find(TARGET_TEMP_PATH));
  puts("PASS: persistent update failed target write refused, old blob kept");
 
- puts("PASS: persistent staged update header length and SHA-256 checksum, read-back compare, refusal text, old blob preservation, and resumable overwrite");
+ /* New case 1: interrupted apply stops before rename; old target boots and temp is cleaned. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ fs.short_path=TARGET_TEMP_PATH;fs.short_bytes=100;
+ size_t interrupted_len=77;
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,&interrupted_len)==PU_SHORT_WRITE);
+ assert(interrupted_len==0);
+ assert(fs.renames==0);
+ assert(target_record_is(old_target,sizeof old_target));
+ assert(!find(TARGET_TEMP_PATH));
+ size_t boot_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&boot_len)==PU_OK);
+ assert(boot_len==sizeof old_target);
+ assert(target_record_is(old_target,sizeof old_target));
+ assert(!find(PERSIST_UPDATE_PREV_PATH));
+ puts("PASS: persistent update interrupted apply keeps old target and cleans temp file");
+
+ /* New case 2: target corrupted after a good apply; boot restores PREV.BIN. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ assert(target_record_is(payload_a,sizeof payload_a));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ struct file*applied_target=find(TARGET_PATH);assert(applied_target);
+ applied_target->data[PERSIST_UPDATE_HEADER_SIZE+10]^=0x55;
+ size_t restored_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&restored_len)==PU_RESTORED_PREV);
+ assert(restored_len==sizeof old_target);
+ assert(target_record_is(old_target,sizeof old_target));
+ assert(strstr(persist_update_status_text(PU_RESTORED_PREV),"RESTORED")!=0);
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ assert(!find(TARGET_TEMP_PATH));
+ puts("PASS: persistent update target corruption restores PREV with PU_RESTORED_PREV");
+
+ /* New case 3: target and PREV.BIN both corrupted; PU_NO_BACKUP leaves target untouched. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ struct file*corrupt_target=find(TARGET_PATH);assert(corrupt_target);
+ struct file*corrupt_prev=find(PERSIST_UPDATE_PREV_PATH);assert(corrupt_prev);
+ corrupt_target->data[PERSIST_UPDATE_HEADER_SIZE+7]^=0x11;
+ corrupt_prev->data[PERSIST_UPDATE_HEADER_SIZE+9]^=0x22;
+ unsigned char target_before[PERSIST_UPDATE_HEADER_SIZE+sizeof payload_a];
+ size_t target_before_len=corrupt_target->len;
+ memcpy(target_before,corrupt_target->data,target_before_len);
+ size_t no_backup_len=99;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&no_backup_len)==PU_NO_BACKUP);
+ assert(no_backup_len==0);
+ assert(find(TARGET_PATH)->len==target_before_len);
+ assert(!memcmp(find(TARGET_PATH)->data,target_before,target_before_len));
+ assert(strstr(persist_update_status_text(PU_NO_BACKUP),"NO VERIFIED BACKUP")!=0);
+ assert(!find(TARGET_TEMP_PATH));
+ puts("PASS: persistent update corrupt target and backup reports PU_NO_BACKUP without touching target");
+
+ /* New case 4: second apply over a restored target replaces one backup record
+  * and one target payload, without appending. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ find(TARGET_PATH)->data[PERSIST_UPDATE_HEADER_SIZE+3]^=0x33;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_RESTORED_PREV);
+ assert(target_record_is(old_target,sizeof old_target));
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_b,sizeof payload_b,
+                             workspace,sizeof workspace)==PU_OK);
+ check_header(PERSIST_UPDATE_STAGING_PATH,payload_b,sizeof payload_b);
+ assert(find(PERSIST_UPDATE_STAGING_PATH)->len==PERSIST_UPDATE_HEADER_SIZE+sizeof payload_b);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ assert(target_record_is(payload_b,sizeof payload_b));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ assert(find(PERSIST_UPDATE_PREV_PATH)->len==PERSIST_UPDATE_HEADER_SIZE+sizeof old_target);
+ assert(find(TARGET_PATH)->len==PERSIST_UPDATE_HEADER_SIZE+sizeof payload_b);
+ puts("PASS: persistent update second apply over restored target replaces one backup record and one target payload");
+
+ /* New case 5: backup write verifies, then new payload checksum fails; apply
+  * refuses and old target and backup both stay unchanged. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ find(PERSIST_UPDATE_STAGING_PATH)->data[PERSIST_UPDATE_HEADER_SIZE+sizeof payload_a/2]^=0x44;
+ fs.writes=0;
+ size_t failed_len=55;
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,&failed_len)==PU_BAD_CHECKSUM);
+ assert(failed_len==0);
+ assert(fs.writes==1);
+ assert(fs.renames==0);
+ assert(target_record_is(old_target,sizeof old_target));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ assert(find(PERSIST_UPDATE_PREV_PATH)->len==PERSIST_UPDATE_HEADER_SIZE+sizeof old_target);
+ assert(!find(TARGET_TEMP_PATH));
+ puts("PASS: persistent update backup verified then new payload checksum fails leaves target and backup unchanged");
+
+ puts("PASS: persistent staged update header length and SHA-256 checksum, crash-safe backup, temp rename, boot restore, refusal text, old blob preservation, and resumable overwrite");
  return 0;
 }

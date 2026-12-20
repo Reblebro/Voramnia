@@ -127,7 +127,7 @@ int main(int argc,char**argv){
  }
  unsigned char*workspace=malloc(SIGNED_UPDATE_WORKSPACE_SIZE);
  if(!workspace){fprintf(stderr,"allocation failed\n");return 3;}
- struct signed_update_io io={&h,read_file,write_file,write_file,free_bytes};
+ struct signed_update_io io={&h,read_file,write_file,write_file,free_bytes,0,0};
  struct signed_update_report report;
  enum signed_update_status status;
  if(!strcmp(command,"inspect")){signed_update_inspect(&io,workspace,SIGNED_UPDATE_WORKSPACE_SIZE,&report);status=report.status;}

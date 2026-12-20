@@ -55,18 +55,38 @@ static int read_file(void*context,const char*path,unsigned char*buf,size_t cap,s
  *got=size;return 1;
 }
 
+static int tear_match(const struct host_io*h,const char*path){
+ if(!h->tear_path)return 0;
+ if(!strcmp(h->tear_path,path))return 1;
+ size_t n=strlen(h->tear_path);
+ return n+4==strlen(path)&&!strncmp(h->tear_path,path,n)&&!strcmp(path+n,".TMP");
+}
+
 static int write_file(void*context,const char*path,const unsigned char*buf,size_t len){
  struct host_io*h=context;char full[1024];
  if(!h||(!buf&&len)||!safe_path(h,path,full,sizeof full)||!mkdir_parents(full))return 0;
  FILE*f=fopen(full,"wb");
  if(!f)return 0;
  size_t write_count=len;
- if(h->tear_path&&!strcmp(h->tear_path,path))write_count=h->tear_bytes<len?h->tear_bytes:len;
+ const int tear=tear_match(h,path);
+ if(tear)write_count=h->tear_bytes<len?h->tear_bytes:len;
  if(write_count&&fwrite(buf,1,write_count,f)!=write_count){fclose(f);return 0;}
  int ok=!fflush(f)&&!fsync(fileno(f));
  if(fclose(f))ok=0;
- if(h->tear_path&&!strcmp(h->tear_path,path))return 0;
+ if(tear)return 0;
  return ok;
+}
+
+static int rename_file(void*context,const char*from,const char*to){
+ struct host_io*h=context;char a[1024],b[1024];
+ if(!h||!safe_path(h,from,a,sizeof a)||!safe_path(h,to,b,sizeof b))return 0;
+ return rename(a,b)==0;
+}
+
+static int delete_file(void*context,const char*path){
+ struct host_io*h=context;char full[1024];
+ if(!h||!safe_path(h,path,full,sizeof full))return 0;
+ return unlink(full)==0||errno==ENOENT;
 }
 
 static int free_bytes(void*context,uint64_t*out){
@@ -90,7 +110,7 @@ static int stage_cb(void*ctx,const unsigned char*manifest,size_t manifest_len,
  if(payload_len>SIGNED_UPDATE_PAYLOAD_LIMIT)return SU_BAD_SIZE;
  if(!write_file(h,"VORAMNIA/INCOMING/manifest.bin",manifest,manifest_len))return SU_IO_ERROR;
  if(!write_file(h,"VORAMNIA/INCOMING/manifest.sig",sig,sig_len))return SU_IO_ERROR;
- struct signed_update_io io={h,read_file,write_file,write_file,free_bytes};
+ struct signed_update_io io={h,read_file,write_file,write_file,free_bytes,rename_file,delete_file};
  enum persist_update_status ps=persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,
   payload,payload_len,workspace,PERSIST_UPDATE_WORKSPACE_SIZE);
  if(ps!=PU_OK)return SU_IO_ERROR;

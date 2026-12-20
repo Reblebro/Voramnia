@@ -1,4 +1,5 @@
 #include "signed_update.h"
+#include "persist_update.h"
 #include "update_manifest.h"
 #include "update_policy.h"
 #include "monocypher-ed25519.h"
@@ -123,6 +124,19 @@ static enum signed_update_status load_payload(const struct signed_update_io*io,c
  int r=io->read_file(io->ctx,path,workspace,cap,&n);
  if(r==0||r==-2)return SU_BAD_SIZE;
  if(r<0)return SU_IO_ERROR;
+ if(n>=8&&equal(workspace,(const unsigned char*)PERSIST_UPDATE_MAGIC,8)){
+  if(n<PERSIST_UPDATE_HEADER_SIZE)return SU_BAD_SIZE;
+  if(le32(workspace+8)!=PERSIST_UPDATE_VERSION)return SU_BAD_SIZE;
+  uint32_t plen=le32(workspace+12);
+  if(!plen||plen>SIGNED_UPDATE_PAYLOAD_LIMIT)return SU_BAD_SIZE;
+  if(n!=PERSIST_UPDATE_HEADER_SIZE+(size_t)plen)return SU_BAD_SIZE;
+  if(plen!=p->size)return SU_BAD_SIZE;
+  unsigned char digest[32];update_sha256(workspace+PERSIST_UPDATE_HEADER_SIZE,plen,digest);
+  if(!equal(digest,workspace+16,32)||!equal(digest,p->sha,32))return SU_BAD_HASH;
+  if(!valid_efi(workspace+PERSIST_UPDATE_HEADER_SIZE,plen))return SU_NOT_PE;
+  for(size_t i=0;i<plen;i++)workspace[i]=workspace[PERSIST_UPDATE_HEADER_SIZE+i];
+  return SU_OK;
+ }
  if(n!=p->size)return SU_BAD_SIZE;
  unsigned char digest[32];update_sha256(workspace,n,digest);
  if(!equal(digest,p->sha,32))return SU_BAD_HASH;
