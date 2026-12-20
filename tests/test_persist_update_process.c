@@ -2323,6 +2323,37 @@ static void dry_run_prepare_logged(const char *root,int with_package,int corrupt
   }
  }
 }
+static void case_unexpected_file_named(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"ue");
+ prepare_installed(root);
+ static const char extra[]="extra\n";
+ write_hand_file(root,"VORAMNIA/STAGING/EXTRA.TXT",extra,sizeof extra-1u);
+ spawn_child("boot",root);
+ expect_report(root,
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=1\n"
+  "record=2\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_UNEXPECTED_FILE\n"
+  "unexpected=EXTRA.TXT\n"
+  "history=2\n"
+  "boot=1 record=1 status=PU_SC_UNEXPECTED_FILE\n"
+  "boot=1 record=2 status=PU_OK\n"
+  "end\n");
+ struct expected_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t count=0;
+ add_expected(entries,&count,PU_SC_UNEXPECTED_FILE,old_hash,"unexpected=EXTRA.TXT");
+ add_expected(entries,&count,PU_OK,old_hash,0);
+ expect_boot_log(root,entries,count);
+ expect_file_bytes(root,"VORAMNIA/STAGING/EXTRA.TXT",(const unsigned char*)extra,sizeof extra-1u);
+ dump_scenario("Case 26 unexpected file naming",root,
+  "self-check names EXTRA.TXT in BOOT.RPT and BOOT.LOG");
+ remove_tree(root);
+ puts("PASS: self-check names unexpected staging file in BOOT.RPT and BOOT.LOG and leaves it alone");
+}
+
 static const char dry_run_expected_good[]=
  "VORAMNIA PERSISTENT UPDATE DRY RUN\n"
  "read-only: no file write, rename, or delete is performed\n"
@@ -3218,11 +3249,12 @@ int main(int argc,char **argv){
   case_marker_failure_after_target();
   case_report_write_failure();
   case_report_rename_failure();
+  case_unexpected_file_named();
   case_dry_run_good();
   case_dry_run_blockers();
   case_dry_run_twice();
   if(!crash_fuzz())return 1;
-  puts("PASS: persistent process harness proves four staging scenarios, five torn-write cases, five report-upgrade cases, four cap-pressure cases, five untrusted-slot cases, five unwritable-staging cases, seven dry-run child-process cases, and the 40-seed crash fuzz using real directory-backed files and separate child processes");
+  puts("PASS: persistent process harness proves four staging scenarios, five torn-write cases, five report-upgrade cases, four cap-pressure cases, five untrusted-slot cases, five unwritable-staging cases, one unexpected-file naming case, seven dry-run child-process cases, and the 40-seed crash fuzz using real directory-backed files and separate child processes");
   return 0;
  }
  if(argc==3){

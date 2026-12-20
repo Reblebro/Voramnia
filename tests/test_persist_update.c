@@ -1034,8 +1034,11 @@ int main(void){
                                         workspace,sizeof workspace);
  assert(log_count==3);
  assert(log_entries[0].sequence==1&&log_entries[0].code==PU_SC_UNEXPECTED_FILE);
+ assert(!strcmp(log_entries[0].detail,"unexpected=BOOTX64.EFI.PST"));
  assert(log_entries[1].sequence==2&&log_entries[1].code==PU_SC_UNEXPECTED_FILE);
+ assert(!strcmp(log_entries[1].detail,"unexpected=NOTE.TXT"));
  assert(log_entries[2].sequence==3&&log_entries[2].code==PU_OK);
+ expect_report_contains("unexpected=BOOTX64.EFI.PST\n");
  expect_log_hash(&log_entries[0],old_target,sizeof old_target);
  expect_log_hash(&log_entries[1],old_target,sizeof old_target);
  expect_log_hash(&log_entries[2],old_target,sizeof old_target);

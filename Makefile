@@ -242,7 +242,7 @@ SOURCES += uefi_signed_update signed_update
 endif
 endif
 OBJECTS := $(LAB_OBJECTS) $(addprefix build/,$(addsuffix .obj,$(SOURCES))) build/exceptions.obj build/cpu.obj
-.PHONY: all test clean boot-test
+.PHONY: all test clean boot-test test-persist-update-fat
 all: build/voramnia.img
 # Offline one-boot wrapper. External payloads must be specified and pinned.
 # The normal EFI and signed USB update paths never select this build target.
@@ -318,6 +318,11 @@ build/test_usb_trial_menu: tests/test_usb_trial_menu.c src/usb_trial_menu.c $(wi
 build/test_iwl8265_persist_update_screen: tests/test_iwl8265_join_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c $(wildcard src/*.h)
 	mkdir -p build
 	cc -O2 -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -DVORAMNIA_USB_TRIAL -DVORAMNIA_NATIVE_8265_LAB -DVORAMNIA_NATIVE_8265_TRIAL -DVORAMNIA_8265_DMA_PREFLIGHT -DVORAMNIA_8265_INIT_TRIAL -DVORAMNIA_8265_COMMAND_LAB -DVORAMNIA_8265_CAL_LAB -DVORAMNIA_8265_RUNTIME_LAB -DVORAMNIA_8265_SURVEY_LAB -DVORAMNIA_8265_ROUTE_DETAIL_LAB -DVORAMNIA_8265_FIXED_SLOT_LAB -DVORAMNIA_8265_BRIDGE_IRQ_LAB -DVORAMNIA_8265_CONTINUE_LAB -DVORAMNIA_8265_JOIN_LAB -DVORAMNIA_8265_ACTIVE_JOIN_LAB -DVORAMNIA_8265_NET_UPDATE_LAB -DVORAMNIA_8265_PERSIST_UPDATE_LAB -Ithird_party/monocypher/src -Ithird_party/monocypher/src/optional -Isrc tests/test_iwl8265_join_screen.c src/graphics.c src/native_init_trial.c src/report_qr.c src/wifi_update.c src/wifi_net.c src/wifi_dns.c src/signed_update.c src/update_manifest.c third_party/monocypher/src/monocypher.c third_party/monocypher/src/optional/monocypher-ed25519.c -o $@
+build/test_persist_update_fat: tests/test_persist_update_fat.c tests/mtools_update_io.c tests/mtools_update_io.h src/persist_update.c src/update_manifest.c $(wildcard src/*.h)
+	cc -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Isrc -Itests tests/test_persist_update_fat.c tests/mtools_update_io.c src/persist_update.c src/update_manifest.c -o $@
+
+test-persist-update-fat: build/test_persist_update_fat
+	python3 tests/test_persist_update_fat.py
 ifeq ($(NATIVE_8265_NET_UPDATE_LAB),1)
 NET_UPDATE_TEST_DEPS := build/test_iwl8265_net_update_screen build/test_wifi_update build/wifi_update_host
 NET_UPDATE_TEST_RUN := ./build/test_iwl8265_net_update_screen && ./build/test_wifi_update && python3 tests/test_wifi_update_http.py && python3 tests/test_omnivareth_update_server.py

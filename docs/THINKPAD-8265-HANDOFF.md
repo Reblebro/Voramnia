@@ -330,7 +330,9 @@ order, and each later removal runs only when every earlier step succeeded:
    unchanged, it is kept and logged as `PU_SC_KEPT_PREV_IN_USE`.
 
 Every direct file in the staging directory that is not one of the known
-records is left alone and logged as `PU_SC_UNEXPECTED_FILE`. The known files
+records is left alone and logged as `PU_SC_UNEXPECTED_FILE` with slot detail
+`unexpected=<name>`. `BOOT.RPT` prints `unexpected=<name>` for the first
+unexpected name. The known files
 include `BOOT.LOG`, `BOOT.RPT`, `BOOT.RPT.OLD` and rotated copies
 `BOOT.RPT.OLD.1` through `BOOT.RPT.OLD.8`, `APPLIED.MKR`, `PREV.BIN`,
 `ROLLBACK.REQ`, and `BOOTX64.EFI.PST`. The leading `.TMP` cleanup removes only
