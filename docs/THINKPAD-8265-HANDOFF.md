@@ -133,24 +133,80 @@ Path: `VORAMNIA/STAGING/APPLIED.MKR`. Size: 44 bytes, little-endian:
 - Bytes `12..43`: the 32-byte SHA-256 of the target payload.
 
 The marker is written only after the new target passes its read-back verify
-and the marker itself is read back and verified. A partial, torn, or
-mismatched marker counts as no marker. `persist_update_boot` verifies the
-target record at boot. If the target is missing or bad and `PREV.BIN`
-verifies, boot restores the backup through a verified temp record and rename,
-writes a marker for the restored target, and returns `PU_RESTORED_PREV`; if
-the backup is also bad, it returns `PU_NO_BACKUP` and leaves the target
-untouched. If the target is a version `2` record with a matching marker,
-boot returns `PU_OK` and removes `PREV.BIN` while keeping the marker. A valid
-version `2` target with no marker, a partial marker, or a marker whose
-checksum does not match the target restores `PREV.BIN` with
-`PU_RESTORED_PREV`. A restored target gets its own verified marker, so the
-next boot returns `PU_OK` and does not restore again.
+and the marker itself is read back and verified. A partial or torn marker
+counts as no marker. `persist_update_boot` verifies the target record at boot.
+If the target is a version `2` record with a matching marker, boot returns
+`PU_OK` and removes `PREV.BIN` while keeping the marker. A valid version `2`
+target with no valid marker (absent, partial, or torn) is an unfinished apply:
+if `PREV.BIN` verifies, boot restores the backup through a verified temp record
+and rename, writes a marker for the restored target, and returns
+`PU_RESTORED_PREV`; if the backup is also bad, it returns `PU_NO_BACKUP` and
+leaves the target untouched. A restored target gets its own verified marker,
+so the next boot returns `PU_OK` and does not restore again.
+
+A valid marker that disagrees with the actual target (missing target, invalid
+target, or different payload hash) is a cross-record mismatch and is never
+treated as permission to restore. The same applies to a legacy version `1`
+target with a marker present. Those cases return `PU_STATE_MISMATCH`; see
+"Cross-record consistency check" below.
 
 Old records are told apart by the record header format version at bytes
-`8..11`: legacy version `1` records were written before this change and are
-treated as finished without requiring a marker; new version `2` records
-require the matching `APPLIED.MKR` marker. A legacy version `1` target boots
-normally with `PU_OK` and removes `PREV.BIN`.
+`8..11` (the ledger version): legacy version `1` records were written before
+this change and are treated as finished without requiring a marker; new
+version `2` records require the matching `APPLIED.MKR` marker. A legacy
+version `1` target with no marker boots normally with `PU_OK` and removes
+`PREV.BIN`. A legacy version `1` target with a marker present is a mismatch.
+
+### Cross-record consistency check
+
+Before any apply, restore, or rollback decision, `persist_update_boot_report`
+(and `persist_update_boot`, which wraps it) runs one consistency check over the
+staging records. The check only reads. On a disagreement it returns
+`PU_STATE_MISMATCH`, reports `selfcheck=PU_STATE_MISMATCH`, skips the staging
+self-check, and does not apply, restore, roll back, or delete any staging
+record. The target, marker, `PREV.BIN`, `BOOTX64.EFI.PST`, and `ROLLBACK.REQ`
+stay byte-for-byte as they were. Boot still writes its final `BOOT.LOG` slot
+with the mismatch detail and rewrites `BOOT.RPT` with the detail line.
+
+Check order and what each disagreement means:
+
+1. `APPLIED.MKR` payload SHA against the actual target payload hash. A valid
+   marker with a missing target is `mismatch=APPLIED.MKR stale (target
+   missing)`; with an invalid target it is `mismatch=APPLIED.MKR stale (target
+   invalid)`; with a different target hash it is `mismatch=APPLIED.MKR stale
+   (target hash differs)`. These are mismatches, not a restore. A target that
+   is missing but has a marker that says applied is therefore a mismatch, and
+   the stale record is `APPLIED.MKR`.
+2. `BOOTX64.EFI.PST` payload SHA against the actual staged payload hash. A
+   parseable staging record whose stored SHA-256 differs from the hash of its
+   payload bytes is `mismatch=BOOTX64.EFI.PST stale (payload hash differs)`;
+   boot does not apply or remove it. A missing or malformed `.PST` is left to
+   the existing self-check unexpected-file handling.
+3. `ROLLBACK.REQ` payload SHA against the target hash it names. A request that
+   matches the verified `PREV.BIN` payload hash passes. A missing, malformed,
+   current-target, or stale request for an older SHA is not a mismatch: it
+   stays the existing rollback refusal code (`PU_ROLLBACK_NO_BACKUP`,
+   `PU_ROLLBACK_BAD_REQUEST`, `PU_ROLLBACK_CURRENT`, or
+   `PU_ROLLBACK_BACKUP_MISMATCH`) and the self-check removes it as before. A
+   request whose named hash matches the `PREV.BIN` header but not its actual
+   payload hash is `mismatch=PREV.BIN stale (payload hash differs)`.
+4. Record format version (the ledger version) against marker presence. A valid
+   legacy version `1` target with `APPLIED.MKR` present is
+   `mismatch=APPLIED.MKR stale (target version 1)`. A version `2` target with a
+   matching marker passes. A version `2` target with no valid marker is the
+   existing unfinished apply path (restore `PREV.BIN`), not a mismatch.
+
+The exact mismatch message format is one ASCII line:
+
+```text
+mismatch=<record> stale (<reason>)
+```
+
+`<record>` is the stale record name (`APPLIED.MKR`, `BOOTX64.EFI.PST`, or
+`PREV.BIN`). `<reason>` is one of `target missing`, `target invalid`,
+`target hash differs`, `target version 1`, or `payload hash differs`.
+`BOOT.LOG` stores this message in the mismatch slot detail bytes and
+`BOOT.RPT` prints it once after `selfcheck=`.
 
 ### Owner rollback request
 
@@ -180,8 +236,9 @@ Refusal codes and rules:
 - `PU_ROLLBACK_CURRENT`: the request names the payload already in the current
   valid target; rollback does not run.
 
-A refused request leaves the target, backup, and marker untouched. The boot
-staging self-check removes the refused request, so the same request does not
+A refused request leaves the target, backup, and marker untouched. A stale
+request for an older SHA is not a cross-record mismatch; it keeps its refusal
+code and the boot staging self-check removes it, so the same request does not
 repeat. An unreadable request returns `PU_IO_ERROR` and stays in place. A
 request with no backup reports `PU_ROLLBACK_NO_BACKUP` before the
 current-target check.
@@ -196,8 +253,11 @@ and fault-test fakes enumerate their fake filesystem. `persist_update_boot_repor
 returns the boot status and an out self-check code; `persist_update_boot` wraps
 it, and `persist_update_staging_selfcheck` runs the same check directly.
 
-The check removes files in this fixed order, and each later removal runs only
-when every earlier step succeeded:
+While cross-record consistency returns `PU_STATE_MISMATCH`, boot does not run
+this self-check, and `persist_update_staging_selfcheck` returns
+`PU_STATE_MISMATCH` without removing anything. The mismatch boot report shows
+`selfcheck=PU_STATE_MISMATCH`. Otherwise the check removes files in this fixed
+order, and each later removal runs only when every earlier step succeeded:
 
 1. Direct staging files whose name ends in `.TMP` are removed. A delete
    failure logs `PU_SC_DELETE_FAILED` and stops all later cleanup steps.
@@ -237,6 +297,7 @@ Self-check codes are appended after `PU_ROLLBACK_CURRENT`:
 - `PU_SC_KEPT_PREV_IN_USE`: `PREV.BIN` stayed because this boot needs or protects it.
 - `PU_SC_DELETE_FAILED`: a removal failed and later cleanup steps stopped.
 - `PU_SC_SCAN_FAILED`: the staging directory could not be listed; nothing was removed.
+- `PU_STATE_MISMATCH`: cross-record consistency blocked the self-check; no file was removed.
 
 ### Boot log
 
@@ -246,8 +307,8 @@ last 8 boots). Every self-check removal, refusal, or unexpected-file event
 appends a slot with its `PU_SC_*` code before the final boot status slot. A
 clean self-check adds no event slot. The final slot is written for every
 `persist_update_boot` outcome that can report a status, including `PU_OK`,
-`PU_RESTORED_PREV`, `PU_NO_BACKUP`, `PU_ROLLED_BACK`, and all rollback refusal
-codes. Each slot is little-endian:
+`PU_RESTORED_PREV`, `PU_NO_BACKUP`, `PU_ROLLED_BACK`, all rollback refusal
+codes, and `PU_STATE_MISMATCH`. Each slot is little-endian:
 
 - Bytes `0..7`: magic `VORABLG1`.
 - Bytes `8..11`: uint32 slot format version `1`.
@@ -259,7 +320,13 @@ codes. Each slot is little-endian:
   not verify, these 8 bytes are zero.
 - Bytes `28..31`: FNV-1a 32-bit checksum over all 512 bytes of the slot with
   bytes `28..31` treated as zero.
-- Bytes `32..511`: zero padding.
+- Bytes `32..127`: ASCII mismatch detail for a `PU_STATE_MISMATCH` slot,
+  zero-filled when the slot has no detail.
+- Bytes `128..511`: zero padding. The checksum covers bytes `32..127` too.
+
+For a mismatch boot, the detail bytes hold the exact message
+`mismatch=<record> stale (<reason>)` without a newline. Other slots leave these
+bytes zero.
 
 The next sequence number is one more than the largest valid sequence already
 in the file. The new slot is written at index `(sequence - 1) % 8`; other
@@ -278,7 +345,9 @@ sequence number. A bad or torn slot never hides older good slots, and reading
 never writes or deletes anything. `persist_update_boot_log_dump` uses that
 read function only and emits one line per kept slot, oldest to newest, in the
 form `seq=<n> code=<PU_NAME> hash=<16 hex digits>`, or
-`BOOT.LOG: no valid slots` when none are valid. The emit callback keeps the
+`seq=<n> code=<PU_NAME> hash=<16 hex digits> detail=<mismatch message>` when
+the mismatch detail is non-empty, or `BOOT.LOG: no valid slots` when none are
+valid. The emit callback keeps the
 routine usable both in tests and in a manual host run without adding stdio to
 the freestanding update code.
 
@@ -294,21 +363,41 @@ format=1
 boot=<sequence>
 status=<code>
 selfcheck=<code>
+mismatch=<record> stale (<reason>)
 history=N
 boot=<seq> status=<code>
 ...
 end
 ```
 
+The `mismatch=` line is present only when `status=PU_STATE_MISMATCH`; other
+reports omit it and keep the fixed layout above without that line. The mismatch
+report shows `selfcheck=PU_STATE_MISMATCH` and carries the same exact message
+stored in `BOOT.LOG`. Example mismatch report:
+
+```text
+VORAMNIA BOOT REPORT
+format=1
+boot=1
+status=PU_STATE_MISMATCH
+selfcheck=PU_STATE_MISMATCH
+mismatch=APPLIED.MKR stale (target missing)
+history=1
+boot=1 status=PU_STATE_MISMATCH
+end
+```
+
 The first line is exactly `VORAMNIA BOOT REPORT`. `format=1` is the report
 format number. `boot=<sequence>` is the same sequence number the final boot
 status slot used in `BOOT.LOG`. `status=<code>` is the final boot status code
-and `selfcheck=<code>` is the self-check code from that boot. `history=N` gives
-the number of history lines after it. Each history line has the form
-`boot=<seq> status=<code>`, oldest first, taken from the valid entries in the
-boot log ring. Up to 8 history lines are emitted; the current boot's final
-status slot is included (and is last). Self-check event slots in the ring also
-appear as history lines with their `PU_SC_*` codes. `end` is the last line.
+and `selfcheck=<code>` is the self-check code from that boot, or
+`PU_STATE_MISMATCH` when the consistency check blocked the self-check.
+`history=N` gives the number of history lines after it. Each history line has
+the form `boot=<seq> status=<code>`, oldest first, taken from the valid entries
+in the boot log ring. Up to 8 history lines are emitted; the current boot's
+final status slot is included (and is last). Self-check event slots in the ring
+also appear as history lines with their `PU_SC_*` codes. `end` is the last
+line.
 
 There are no binary fields. The report contains only these fixed words,
 numbers, and code names; it never contains secrets or file contents. The file
@@ -324,8 +413,8 @@ report is ignored and replaced on the next boot.
 `tests/test_persist_update.c` adds the earlier five crash-safe cases, marker
 tests (marker written only after target read-back verify, missing marker
 restores `PREV`, torn marker restores `PREV`, old format record boots
-normally, marker with wrong target checksum restores `PREV`, no double restore
-on the next boot), rollback tests (good rollback, no backup, wrong checksum,
+normally, marker with wrong target checksum reports `PU_STATE_MISMATCH`, no
+double restore on the next boot), rollback tests (good rollback, no backup, wrong checksum,
 torn request, request older than the named record format, request naming the
 current target, rollback then next boot `PU_OK`, and rollback after a
 rolled-back boot with no backup left), and boot log tests: first boot writes
@@ -344,11 +433,17 @@ tests cover the exact clean report, oldest-first history capped at 8, long
 history dropping the oldest lines to stay under 512 bytes, a torn report
 overwritten cleanly, failed report write keeping the old report and boot code,
 a rollback report showing `PU_ROLLED_BACK`, and two boots in a row giving the
-correct history.
+correct history. Cross-record consistency tests cover marker SHA wrong with no
+restore, `.PST` payload hash wrong with no apply, missing target with marker
+present, stale rollback request staying a rollback refusal, mismatch blocking
+self-check removal, mismatch detail written to `BOOT.LOG` and `BOOT.RPT`, a
+clean set passing all checks with no code change, and a legacy target with a
+marker present.
 
 The Lab 43 network update screen calls boot recovery at entry and prints a
-distinct line when it restores `PREV.BIN`, completes a rollback request, or
-refuses a rollback request, followed by `STAGING SELF-CHECK: <PU_SC_CODE>`.
+distinct line when it restores `PREV.BIN`, reports a staging state mismatch,
+completes a rollback request, or refuses a rollback request, followed by
+`STAGING SELF-CHECK: <code>`.
 
 `tests/test_persist_update_faults.c` is a test-only fault-injection harness
 using a fake filesystem and the production `persist_update` functions. It

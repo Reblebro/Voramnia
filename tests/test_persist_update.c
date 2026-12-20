@@ -246,6 +246,20 @@ static void expect_report(const char*expected){
  assert(f->len<=PERSIST_UPDATE_BOOT_REPORT_CAP);
  assert(!find(PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH));
 }
+static void expect_report_contains(const char*needle){
+ struct file*f=find(PERSIST_UPDATE_BOOT_REPORT_PATH);
+ assert(f&&f->len<=PERSIST_UPDATE_BOOT_REPORT_CAP);
+ char text[PERSIST_UPDATE_BOOT_REPORT_CAP+1u];
+ memcpy(text,f->data,f->len);text[f->len]=0;
+ assert(strstr(text,needle)!=0);
+}
+static void expect_report_omits(const char*needle){
+ struct file*f=find(PERSIST_UPDATE_BOOT_REPORT_PATH);
+ assert(f&&f->len<=PERSIST_UPDATE_BOOT_REPORT_CAP);
+ char text[PERSIST_UPDATE_BOOT_REPORT_CAP+1u];
+ memcpy(text,f->data,f->len);text[f->len]=0;
+ assert(strstr(text,needle)==0);
+}
 
 int main(void){
  struct signed_update_io io;
@@ -416,6 +430,7 @@ int main(void){
  check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
  struct file*applied_target=find(TARGET_PATH);assert(applied_target);
  applied_target->data[PERSIST_UPDATE_HEADER_SIZE+10]^=0x55;
+ find(PERSIST_UPDATE_MARKER_PATH)->used=0;
  size_t restored_len=0;
  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&restored_len)==PU_RESTORED_PREV);
  assert(restored_len==sizeof old_target);
@@ -436,6 +451,7 @@ int main(void){
  struct file*corrupt_prev=find(PERSIST_UPDATE_PREV_PATH);assert(corrupt_prev);
  corrupt_target->data[PERSIST_UPDATE_HEADER_SIZE+7]^=0x11;
  corrupt_prev->data[PERSIST_UPDATE_HEADER_SIZE+9]^=0x22;
+ find(PERSIST_UPDATE_MARKER_PATH)->used=0;
  unsigned char target_before[PERSIST_UPDATE_HEADER_SIZE+sizeof payload_a];
  size_t target_before_len=corrupt_target->len;
  memcpy(target_before,corrupt_target->data,target_before_len);
@@ -457,6 +473,7 @@ int main(void){
  assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,0)==PU_APPLIED);
  find(TARGET_PATH)->data[PERSIST_UPDATE_HEADER_SIZE+3]^=0x33;
+ find(PERSIST_UPDATE_MARKER_PATH)->used=0;
  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_RESTORED_PREV);
  assert(target_record_is(old_target,sizeof old_target));
  assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_b,sizeof payload_b,
@@ -552,7 +569,7 @@ int main(void){
  assert(!find(PERSIST_UPDATE_MARKER_PATH));
  puts("PASS: persistent update old format record without marker boots normally");
 
- /* Completion marker 5: marker with wrong target checksum restores PREV. */
+ /* Completion marker 5: marker with wrong target checksum reports a state mismatch. */
  reset_io(&io);
  assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
                              workspace,sizeof workspace)==PU_OK);
@@ -560,13 +577,16 @@ int main(void){
                              workspace,sizeof workspace,0)==PU_APPLIED);
  check_marker(payload_a,sizeof payload_a);
  find(PERSIST_UPDATE_MARKER_PATH)->data[12]^=0x01;
+ unsigned char wrong_marker[PERSIST_UPDATE_MARKER_SIZE];
+ memcpy(wrong_marker,find(PERSIST_UPDATE_MARKER_PATH)->data,sizeof wrong_marker);
  size_t wrong_marker_len=0;
- assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&wrong_marker_len)==PU_RESTORED_PREV);
- assert(wrong_marker_len==sizeof old_target);
- assert(target_record_is(old_target,sizeof old_target));
- check_marker(old_target,sizeof old_target);
- assert(find(PERSIST_UPDATE_PREV_PATH));
- puts("PASS: persistent update marker with wrong target checksum restores PREV with PU_RESTORED_PREV");
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&wrong_marker_len)==PU_STATE_MISMATCH);
+ assert(wrong_marker_len==0);
+ assert(target_record_is(payload_a,sizeof payload_a));
+ assert(raw_file_is(PERSIST_UPDATE_MARKER_PATH,wrong_marker,sizeof wrong_marker));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ assert(strstr(persist_update_status_text(PU_STATE_MISMATCH),"MISMATCH")!=0);
+ puts("PASS: persistent update marker with wrong target checksum reports PU_STATE_MISMATCH");
 
  /* Completion marker 6: after a restore, the next boot does not restore again. */
  reset_io(&io);
@@ -575,6 +595,7 @@ int main(void){
  assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,0)==PU_APPLIED);
  find(TARGET_PATH)->data[PERSIST_UPDATE_HEADER_SIZE+5]^=0x66;
+ find(PERSIST_UPDATE_MARKER_PATH)->used=0;
  size_t restore_boot_len=0;
  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&restore_boot_len)==PU_RESTORED_PREV);
  assert(restore_boot_len==sizeof old_target);
@@ -1035,7 +1056,6 @@ int main(void){
  assert(log_entries[2].sequence==3&&log_entries[2].code==PU_ROLLED_BACK);
  reset_io(&io);
  put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
- put_marker(payload_b,sizeof payload_b);
  put_record_version(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
  assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_RESTORED_PREV);
  assert(selfcheck_code==PU_SC_KEPT_PREV_IN_USE);
@@ -1261,6 +1281,177 @@ int main(void){
                "end\n");
  puts("PASS: persistent boot report two boots in a row correct history");
 
- puts("PASS: persistent staged update header length and SHA-256 checksum, crash-safe backup, completion marker, rollback request, temp rename, boot restore, refusal text, old blob preservation, resumable overwrite, crash-safe boot log ring, boot staging self-check, and readable boot report");
+ /* Consistency 1: marker SHA wrong reports PU_STATE_MISMATCH and does not restore. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_marker(payload_a,sizeof payload_a);
+ find(PERSIST_UPDATE_MARKER_PATH)->data[12]^=0x01;
+ put_record_version(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ unsigned char bad_marker[PERSIST_UPDATE_MARKER_SIZE];
+ memcpy(bad_marker,find(PERSIST_UPDATE_MARKER_PATH)->data,sizeof bad_marker);
+ size_t mismatch_len=123;
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,&mismatch_len,&selfcheck_code)==PU_STATE_MISMATCH);
+ assert(mismatch_len==0);
+ assert(selfcheck_code==PU_STATE_MISMATCH);
+ assert(target_record_is(payload_a,sizeof payload_a));
+ assert(raw_file_is(PERSIST_UPDATE_MARKER_PATH,bad_marker,sizeof bad_marker));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ expect_report_contains("mismatch=APPLIED.MKR stale (target hash differs)\n");
+ puts("PASS: persistent consistency marker hash wrong reports mismatch no restore");
+
+ /* Consistency 2: PST payload SHA wrong reports mismatch and no apply. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ put_marker(old_target,sizeof old_target);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ find(PERSIST_UPDATE_STAGING_PATH)->data[PERSIST_UPDATE_HEADER_SIZE+5]^=0x01;
+ unsigned char bad_pst[MAX_FILE];
+ size_t bad_pst_len=find(PERSIST_UPDATE_STAGING_PATH)->len;
+ memcpy(bad_pst,find(PERSIST_UPDATE_STAGING_PATH)->data,bad_pst_len);
+ mismatch_len=456;
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,&mismatch_len,&selfcheck_code)==PU_STATE_MISMATCH);
+ assert(mismatch_len==0);
+ assert(selfcheck_code==PU_STATE_MISMATCH);
+ assert(target_record_is(old_target,sizeof old_target));
+ assert(raw_file_is(PERSIST_UPDATE_STAGING_PATH,bad_pst,bad_pst_len));
+ check_marker(old_target,sizeof old_target);
+ assert(!find(TARGET_TEMP_PATH));
+ expect_report_contains("mismatch=BOOTX64.EFI.PST stale (payload hash differs)\n");
+ puts("PASS: persistent consistency PST payload hash wrong reports mismatch no apply");
+
+ /* Consistency 3: missing target with a valid marker is mismatch, not restore. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_marker(payload_a,sizeof payload_a);
+ put_record_version(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ unsigned char marker_before[PERSIST_UPDATE_MARKER_SIZE];
+ memcpy(marker_before,find(PERSIST_UPDATE_MARKER_PATH)->data,sizeof marker_before);
+ find(TARGET_PATH)->used=0;
+ mismatch_len=789;
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,&mismatch_len,&selfcheck_code)==PU_STATE_MISMATCH);
+ assert(mismatch_len==0);
+ assert(selfcheck_code==PU_STATE_MISMATCH);
+ assert(!find(TARGET_PATH));
+ assert(raw_file_is(PERSIST_UPDATE_MARKER_PATH,marker_before,sizeof marker_before));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ expect_report_contains("mismatch=APPLIED.MKR stale (target missing)\n");
+ puts("PASS: persistent consistency missing target with marker reports mismatch");
+
+ /* Consistency 4: a stale rollback request stays the existing bad-request code. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_marker(payload_a,sizeof payload_a);
+ put_record_version(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ put_rollback_request(payload_b,sizeof payload_b);
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_ROLLBACK_BACKUP_MISMATCH);
+ assert(selfcheck_code==PU_SC_KEPT_PREV_IN_USE);
+ assert(!find(PERSIST_UPDATE_ROLLBACK_PATH));
+ assert(target_record_is(payload_a,sizeof payload_a));
+ check_marker(payload_a,sizeof payload_a);
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ expect_report_contains("status=PU_ROLLBACK_BACKUP_MISMATCH\n");
+ expect_report_omits("mismatch=");
+ puts("PASS: persistent consistency stale rollback request stays refusal not mismatch");
+
+ /* Consistency 5: mismatch blocks staging self-check removals. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_marker(payload_a,sizeof payload_a);
+ put_record_version(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ put_record_version(PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_raw(tmp_name,(const unsigned char*)"tmp",3);
+ find(PERSIST_UPDATE_MARKER_PATH)->data[12]^=0x01;
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_STATE_MISMATCH);
+ assert(selfcheck_code==PU_STATE_MISMATCH);
+ assert(find(tmp_name));
+ assert(find(PERSIST_UPDATE_STAGING_PATH));
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ assert(find(PERSIST_UPDATE_MARKER_PATH));
+ assert(target_record_is(payload_a,sizeof payload_a));
+ assert(persist_update_staging_selfcheck(&io,TARGET_PATH,workspace,sizeof workspace)==PU_STATE_MISMATCH);
+ assert(find(tmp_name));
+ assert(find(PERSIST_UPDATE_STAGING_PATH));
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ assert(find(PERSIST_UPDATE_MARKER_PATH));
+ puts("PASS: persistent consistency mismatch blocks self-check removal");
+
+ /* Consistency 6: mismatch detail is written to BOOT.LOG and BOOT.RPT. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_marker(payload_a,sizeof payload_a);
+ find(PERSIST_UPDATE_MARKER_PATH)->data[12]^=0x01;
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_STATE_MISMATCH);
+ expect_report("VORAMNIA BOOT REPORT\n"
+               "format=1\n"
+               "boot=1\n"
+               "status=PU_STATE_MISMATCH\n"
+               "selfcheck=PU_STATE_MISMATCH\n"
+               "mismatch=APPLIED.MKR stale (target hash differs)\n"
+               "history=1\n"
+               "boot=1 status=PU_STATE_MISMATCH\n"
+               "end\n");
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==1);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_STATE_MISMATCH);
+ expect_log_hash(&log_entries[0],payload_a,sizeof payload_a);
+ assert(!strcmp(log_entries[0].detail,"mismatch=APPLIED.MKR stale (target hash differs)"));
+ struct log_capture mismatch_dump={0};
+ persist_update_boot_log_dump(&io,log_capture_emit,&mismatch_dump,workspace,sizeof workspace);
+ assert(strstr(mismatch_dump.text,"code=PU_STATE_MISMATCH")!=0);
+ assert(strstr(mismatch_dump.text,"detail=mismatch=APPLIED.MKR stale (target hash differs)")!=0);
+ struct file*mismatch_log=find(PERSIST_UPDATE_BOOT_LOG_PATH);
+ assert(mismatch_log);
+ const char*mismatch_detail="mismatch=APPLIED.MKR stale (target hash differs)";
+ assert(!memcmp(mismatch_log->data+PERSIST_UPDATE_BOOT_LOG_DETAIL_OFFSET,
+                mismatch_detail,strlen(mismatch_detail)));
+ puts("PASS: persistent consistency mismatch logged to boot log and boot report");
+
+ /* Consistency 7: a clean set passes all four checks with no code change. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_marker(payload_a,sizeof payload_a);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_b,sizeof payload_b,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
+ assert(selfcheck_code==PU_SC_REMOVED_ORPHAN_PST);
+ assert(target_record_is(payload_a,sizeof payload_a));
+ check_marker(payload_a,sizeof payload_a);
+ expect_report_contains("status=PU_OK\n");
+ expect_report_omits("mismatch=");
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==2);
+ assert(log_entries[0].code==PU_SC_REMOVED_ORPHAN_PST);
+ assert(log_entries[1].code==PU_OK);
+ assert(log_entries[0].detail[0]==0&&log_entries[1].detail[0]==0);
+ reset_io(&io);
+ put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_marker(payload_a,sizeof payload_a);
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
+ assert(selfcheck_code==PU_SC_CLEAN);
+ expect_report("VORAMNIA BOOT REPORT\n"
+               "format=1\n"
+               "boot=1\n"
+               "status=PU_OK\n"
+               "selfcheck=PU_SC_CLEAN\n"
+               "history=1\n"
+               "boot=1 status=PU_OK\n"
+               "end\n");
+ puts("PASS: persistent consistency clean set passes all checks with no code change");
+
+ /* Consistency 8: a legacy target with a marker present reports mismatch. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,old_target,sizeof old_target,PERSIST_UPDATE_LEGACY_VERSION);
+ put_marker(old_target,sizeof old_target);
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_STATE_MISMATCH);
+ assert(selfcheck_code==PU_STATE_MISMATCH);
+ assert(target_record_is(old_target,sizeof old_target));
+ check_marker(old_target,sizeof old_target);
+ expect_report_contains("mismatch=APPLIED.MKR stale (target version 1)\n");
+ puts("PASS: persistent consistency legacy target with marker reports mismatch");
+
+ puts("PASS: persistent staged update header length and SHA-256 checksum, crash-safe backup, completion marker, rollback request, temp rename, boot restore, refusal text, old blob preservation, resumable overwrite, crash-safe boot log ring, boot staging self-check, readable boot report, and cross-record consistency");
  return 0;
 }

@@ -22,10 +22,13 @@
  *   8..11  marker format version = 1
  *   12..43 SHA-256 of the target payload
  * The marker is written only after the new target passes its read-back verify.
- * A partial, torn, or mismatched marker counts as no marker. A valid target
- * version 2 record with no matching marker restores PREV.BIN with
- * PU_RESTORED_PREV. A restored target gets its own verified marker so the next
- * boot does not restore again.
+ * A partial or torn marker counts as no marker. A valid target version 2
+ * record with no valid marker restores PREV.BIN with PU_RESTORED_PREV. A
+ * valid marker whose payload SHA-256 differs from the actual target payload
+ * hash is a cross-record mismatch (PU_STATE_MISMATCH), not a restore. A valid
+ * marker with a missing or invalid target, or a marker present with a legacy
+ * version 1 target, is also PU_STATE_MISMATCH. A restored target gets its own
+ * verified marker so the next boot does not restore again.
  *
  * Boot log VORAMNIA/STAGING/BOOT.LOG: fixed ring of 8 slots, 512 bytes each,
  * 4096 bytes maximum. Each slot is little-endian:
@@ -35,7 +38,8 @@
  *   16..19 reported persist_update_status code
  *   20..27 first 8 bytes of the payload SHA-256 (zeros if no valid target)
  *   28..31 FNV-1a 32-bit checksum of all 512 bytes with bytes 28..31 zero
- *   32..511 zero padding
+ *   32..127 ASCII mismatch detail (zero-filled when not a mismatch slot)
+ *   128..511 zero padding
  * The boot path writes one slot per boot at index (sequence-1) % 8. Existing
  * good slots are preserved; after 8 boots the oldest slot is replaced. A
  * partial, torn, or checksum-bad slot is skipped on read and does not hide
@@ -67,21 +71,33 @@
  * returns PU_APPLIED. boot verifies the target record; if it is missing, bad,
  * or an unfinished version 2 record with no matching marker, boot restores
  * PREV.BIN when that backup verifies (PU_RESTORED_PREV) or leaves the target
- * untouched with PU_NO_BACKUP. After boot restore/rollback, one staging
- * self-check runs over VORAMNIA/STAGING before the boot status log slot:
- * leftover .TMP files, a refused request, an orphaned .PST when target and
- * marker already match, and an unneeded PREV.BIN when the target is current
- * and complete are removed in that order, each step only when the prior step
- * succeeded. PREV.BIN is never removed when the target is unverified or when
- * this boot restored/rolled back to it or refused a rollback request while
- * protecting it. Unexpected files are left alone and reported. Every removal
- * and refusal is logged to BOOT.LOG with its PU_SC_* code.
+ * untouched with PU_NO_BACKUP. Before any apply, restore, or rollback decision,
+ * boot runs one cross-record consistency check: APPLIED.MKR payload SHA against
+ * the actual target payload hash, BOOTX64.EFI.PST payload SHA against the
+ * actual staged payload hash, ROLLBACK.REQ payload SHA against the hash it
+ * names, and the target record format version against marker presence. On any
+ * disagreement boot returns PU_STATE_MISMATCH with no apply, restore, rollback,
+ * or delete; the mismatch detail is stored in BOOT.LOG and BOOT.RPT and the
+ * staging self-check is skipped. A stale ROLLBACK.REQ for an older SHA stays a
+ * rollback refusal and is removed as before.
+ *
+ * After boot restore/rollback, one staging self-check runs over
+ * VORAMNIA/STAGING before the boot status log slot: leftover .TMP files, a
+ * refused request, an orphaned .PST when target and marker already match, and
+ * an unneeded PREV.BIN when the target is current and complete are removed in
+ * that order, each step only when the prior step succeeded. PREV.BIN is never
+ * removed when the target is unverified or when this boot restored/rolled back
+ * to it or refused a rollback request while protecting it. Unexpected files
+ * are left alone and reported. Every removal and refusal is logged to BOOT.LOG
+ * with its PU_SC_* code. Self-check is skipped while a mismatch is active, so
+ * no file is removed.
  *
  * After the final boot status slot is appended, boot rewrites
  * VORAMNIA/STAGING/BOOT.RPT as ASCII lines through BOOT.RPT.TMP and rename.
  * The report is at most 512 bytes; if the eight-line history from BOOT.LOG is
- * too long, the oldest history lines are dropped first. A report write failure
- * leaves the old report and boot result unchanged. */
+ * too long, the oldest history lines are dropped first. A mismatch report has
+ * one extra line `mismatch=<record> stale (<reason>)` after selfcheck. A report
+ * write failure leaves the old report and boot result unchanged. */
 #define PERSIST_UPDATE_HEADER_SIZE 48u
 #define PERSIST_UPDATE_MAGIC "VORASTG1"
 #define PERSIST_UPDATE_VERSION 2u
@@ -103,6 +119,8 @@
 #define PERSIST_UPDATE_BOOT_LOG_MAGIC "VORABLG1"
 #define PERSIST_UPDATE_BOOT_LOG_VERSION 1u
 #define PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE 512u
+#define PERSIST_UPDATE_BOOT_LOG_DETAIL_OFFSET 32u
+#define PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP 96u
 #define PERSIST_UPDATE_BOOT_LOG_SLOTS 8u
 #define PERSIST_UPDATE_BOOT_LOG_CAP (PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE * PERSIST_UPDATE_BOOT_LOG_SLOTS)
 #define PERSIST_UPDATE_BOOT_REPORT_PATH "VORAMNIA/STAGING/BOOT.RPT"
@@ -140,7 +158,8 @@ enum persist_update_status {
  PU_SC_KEPT_PREV_UNVERIFIED,
  PU_SC_KEPT_PREV_IN_USE,
  PU_SC_DELETE_FAILED,
- PU_SC_SCAN_FAILED
+ PU_SC_SCAN_FAILED,
+ PU_STATE_MISMATCH
 };
 
 enum persist_update_status persist_update_write(const struct signed_update_io*,const char *staging_path,
@@ -153,6 +172,7 @@ struct persist_update_boot_entry {
  uint32_t sequence;
  enum persist_update_status code;
  unsigned char payload_hash[8];
+ char detail[PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP];
 };
 
 enum persist_update_status persist_update_boot(const struct signed_update_io*,const char *target_path,
