@@ -253,6 +253,14 @@ static void spawn_child(const char *subcommand,const char *root){
   assert(0);
  }
 }
+static void spawn_child_entry_max(const char *subcommand,const char *root,size_t entry_max){
+ char value[32];
+ int n=snprintf(value,sizeof value,"%zu",entry_max);
+ assert(n>0&&(size_t)n<sizeof value);
+ assert(setenv("VORAMNIA_REPORT_ENTRY_MAX",value,1)==0);
+ spawn_child(subcommand,root);
+ assert(unsetenv("VORAMNIA_REPORT_ENTRY_MAX")==0);
+}
 static void spawn_killed_child(const char *subcommand,const char *root){
  pid_t pid=fork();
  assert(pid>=0);
@@ -887,6 +895,7 @@ static void case_full_boot_log(void){
   "record=9\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_CLEAN\n"
+  "log=wrapped\n"
   "history=8\n"
   "boot=2 record=2 status=PU_OK\n"
   "boot=3 record=3 status=PU_OK\n"
@@ -1153,6 +1162,7 @@ static void case_upgrade_old_staging_set(void){
   "record=9\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_CLEAN\n"
+  "log=wrapped\n"
   "history=9\n"
   "boot=1 record=1 status=PU_NO_BACKUP\n"
   "boot=2 record=2 status=PU_RESTORED_PREV\n"
@@ -1414,6 +1424,299 @@ static void case_format2_report_downgrade_guard(void){
  dump_scenario("Case 11 format=2 report guard",root,"1 process boot; final status PU_OK");
  remove_tree(root);
  puts("PASS: format=2 report follows the old writer path exactly and still removes unneeded PREV");
+}
+
+static void case_report_cap_long_history(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"cap1");
+ prepare_installed_hand(root,0);
+ unsigned char record[PERSIST_UPDATE_HEADER_SIZE+PAYLOAD_LEN];
+ build_target_record_prefix(old_payload,PAYLOAD_LEN,record,sizeof record);
+ unsigned char marker[PERSIST_UPDATE_MARKER_SIZE];
+ build_marker(marker,old_payload,PAYLOAD_LEN);
+ static const char old_report[]=
+  "VORAMNIA BOOT REPORT\n"
+  "format=1\n"
+  "boot=8\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "history=8\n"
+  "boot=1 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=2 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=3 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=4 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=5 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=6 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=7 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=8 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "end\n";
+ size_t old_len=sizeof old_report-1u;
+ assert(old_len<=PERSIST_UPDATE_BOOT_REPORT_CAP);
+ unsigned char old_log[PERSIST_UPDATE_BOOT_LOG_CAP];
+ memset(old_log,0,sizeof old_log);
+ for(unsigned i=0;i<8u;i++)
+  build_old_log_slot(old_log+i*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,i+1u,
+                     PU_ROLLBACK_BACKUP_MISMATCH,old_hash);
+ write_hand_file(root,PERSIST_UPDATE_BOOT_REPORT_PATH,old_report,old_len);
+ write_hand_file(root,PERSIST_UPDATE_BOOT_LOG_PATH,old_log,sizeof old_log);
+ spawn_child("boot",root);
+ static const char after[]=
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=9\n"
+  "record=9\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "log=wrapped\n"
+  "history=8\n"
+  "boot=2 record=2 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=3 record=3 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=4 record=4 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=5 record=5 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=6 record=6 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=7 record=7 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=8 record=8 status=PU_ROLLBACK_BACKUP_MISMATCH\n"
+  "boot=9 record=9 status=PU_OK\n"
+  "end\n";
+ assert(strlen(after)<=PERSIST_UPDATE_BOOT_REPORT_CAP);
+ expect_report(root,after);
+ unsigned char raw_report[PERSIST_UPDATE_BOOT_REPORT_CAP+1024u];
+ size_t raw_report_len=0;
+ read_required(root,PERSIST_UPDATE_BOOT_REPORT_PATH,raw_report,sizeof raw_report,&raw_report_len);
+ assert(raw_report_len<=PERSIST_UPDATE_BOOT_REPORT_CAP);
+ assert(raw_report_len>=4u&&!memcmp(raw_report+raw_report_len-4u,"end\n",4));
+ assert(raw_report_len==strlen(after));
+ struct expected_entry log_entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t log_count=0;
+ for(uint32_t seq=2u;seq<=8u;seq++)
+  add_expected_seq(log_entries,&log_count,seq,PU_ROLLBACK_BACKUP_MISMATCH,old_hash,0);
+ add_expected_seq(log_entries,&log_count,9u,PU_OK,old_hash,0);
+ expect_boot_log(root,log_entries,log_count);
+ assert_log_file_size(root,PERSIST_UPDATE_BOOT_LOG_CAP);
+ expect_absent(root,PERSIST_UPDATE_BOOT_REPORT_OLD_PATH);
+ expect_absent(root,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH);
+ expect_file_bytes(root,TARGET_PATH,record,sizeof record);
+ expect_file_bytes(root,PERSIST_UPDATE_MARKER_PATH,marker,sizeof marker);
+ dump_scenario("Case 12 report cap long history",root,
+  "1 process boot; 8 long old entries + own trimmed oldest first under 512 bytes");
+ remove_tree(root);
+ puts("PASS: report cap drops oldest long history line, keeps newest, writes valid <=512 report");
+}
+
+static void case_single_entry_shortened(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"cap2");
+ prepare_installed_hand(root,0);
+ unsigned char record[PERSIST_UPDATE_HEADER_SIZE+PAYLOAD_LEN];
+ build_target_record_prefix(old_payload,PAYLOAD_LEN,record,sizeof record);
+ unsigned char old_marker[PERSIST_UPDATE_MARKER_SIZE];
+ build_marker(old_marker,old_payload,PAYLOAD_LEN);
+ unsigned char bad_marker[PERSIST_UPDATE_MARKER_SIZE];
+ build_marker(bad_marker,new_payload,PAYLOAD_LEN);
+ write_hand_file(root,PERSIST_UPDATE_MARKER_PATH,bad_marker,sizeof bad_marker);
+ static const char before[]=
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=1\n"
+  "record=1\n"
+  "status=PU_STATE_MISMATCH\n"
+  "selfcheck=PU_STATE_MISMATCH\n"
+  "mismatch=APPLIED.MKR stale (target hash differs)\n"
+  "history=1\n"
+  "boot=1 record=1 status=PU_STATE_MISMATCH\n"
+  "end\n";
+ assert(strlen(before)<=PERSIST_UPDATE_BOOT_REPORT_CAP);
+ write_hand_file(root,PERSIST_UPDATE_BOOT_REPORT_PATH,before,strlen(before));
+ spawn_child_entry_max("boot",root,32u);
+ static const char after[]=
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=1\n"
+  "record=1\n"
+  "status=PU_STATE_MISMATCH\n"
+  "selfcheck=PU_STATE_MISMATCH\n"
+  "mismatch=APPLIED.MKR stale (target hash differs)\n"
+  "history=1\n"
+  "boot=1 record=1 status=PU_ST...\n"
+  "end\n";
+ assert(strlen(after)<=PERSIST_UPDATE_BOOT_REPORT_CAP);
+ expect_report(root,after);
+ assert(strstr(after,"status=PU_ST...\n")!=0);
+ struct expected_entry log_entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t log_count=0;
+ add_expected(log_entries,&log_count,PU_STATE_MISMATCH,old_hash,
+  "mismatch=APPLIED.MKR stale (target hash differs)");
+ expect_boot_log(root,log_entries,log_count);
+ assert_log_file_size(root,PERSIST_UPDATE_BOOT_LOG_CAP);
+ write_hand_file(root,PERSIST_UPDATE_MARKER_PATH,old_marker,sizeof old_marker);
+ spawn_child("boot",root);
+ expect_report(root,
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=2\n"
+  "record=2\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "history=2\n"
+  "boot=1 record=1 status=PU_STATE_MISMATCH\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "end\n");
+ add_expected(log_entries,&log_count,PU_OK,old_hash,0);
+ expect_boot_log(root,log_entries,log_count);
+ expect_absent(root,PERSIST_UPDATE_BOOT_REPORT_OLD_PATH);
+ expect_file_bytes(root,TARGET_PATH,record,sizeof record);
+ expect_file_bytes(root,PERSIST_UPDATE_MARKER_PATH,old_marker,sizeof old_marker);
+ dump_scenario("Case 13 single entry shortened",root,
+  "2 process boots; override entry budget 32; next boot parses report and reaches PU_OK");
+ remove_tree(root);
+ puts("PASS: over-budget single entry shortened with visible ... marker and next boot stays valid");
+}
+
+static void case_log_wrap_visible_once(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"cap3");
+ prepare_installed(root);
+ for(unsigned i=0;i<8u;i++)spawn_child("boot",root);
+ spawn_child("boot",root);
+ static const char expected[]=
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=9\n"
+  "record=9\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "log=wrapped\n"
+  "history=8\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "boot=3 record=3 status=PU_OK\n"
+  "boot=4 record=4 status=PU_OK\n"
+  "boot=5 record=5 status=PU_OK\n"
+  "boot=6 record=6 status=PU_OK\n"
+  "boot=7 record=7 status=PU_OK\n"
+  "boot=8 record=8 status=PU_OK\n"
+  "boot=9 record=9 status=PU_OK\n"
+  "end\n";
+ expect_report(root,expected);
+ unsigned char raw_report[PERSIST_UPDATE_BOOT_REPORT_CAP+1024u];
+ size_t raw_len=0;
+ read_required(root,PERSIST_UPDATE_BOOT_REPORT_PATH,raw_report,sizeof raw_report,&raw_len);
+ assert(raw_len==strlen(expected));
+ assert(raw_len<=PERSIST_UPDATE_BOOT_REPORT_CAP);
+ size_t wrapped_count=0;
+ for(size_t i=0;i+12u<=raw_len;i++)
+  if(!memcmp(raw_report+i,"log=wrapped\n",12))wrapped_count++;
+ assert(wrapped_count==1u);
+ struct expected_entry log_entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t log_count=0;
+ for(uint32_t seq=2u;seq<=9u;seq++)
+  add_expected_seq(log_entries,&log_count,seq,PU_OK,old_hash,0);
+ expect_boot_log(root,log_entries,log_count);
+ assert_log_file_size(root,PERSIST_UPDATE_BOOT_LOG_CAP);
+ unsigned char raw_log[PERSIST_UPDATE_BOOT_LOG_CAP];
+ size_t raw_log_len=0;
+ read_required(root,PERSIST_UPDATE_BOOT_LOG_PATH,raw_log,sizeof raw_log,&raw_log_len);
+ assert(raw_log_len==PERSIST_UPDATE_BOOT_LOG_CAP);
+ assert(get_le32_bytes(raw_log+12)==9u);
+ assert(get_le32_bytes(raw_log+PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+12)==2u);
+ assert(get_le32_bytes(raw_log+7u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+12)==8u);
+ dump_scenario("Case 14 log wrap visible",root,
+  "9 process boots (8 fill + 1 wrap); wrapped notice once, newest slot used, history=8");
+ remove_tree(root);
+ puts("PASS: wrapped BOOT.LOG logs newest slot, reports log=wrapped once, history counts only trusted entries");
+}
+
+static void case_unknown_report_rotation(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"cap4");
+ prepare_installed_hand(root,0);
+ unsigned char record[PERSIST_UPDATE_HEADER_SIZE+PAYLOAD_LEN];
+ build_target_record_prefix(old_payload,PAYLOAD_LEN,record,sizeof record);
+ unsigned char marker[PERSIST_UPDATE_MARKER_SIZE];
+ build_marker(marker,old_payload,PAYLOAD_LEN);
+ static const char first_unknown[]=
+  "VORAMNIA BOOT REPORT\n"
+  "format=7\n"
+  "boot=4\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "history=2\n"
+  "boot=1 status=PU_OK\n"
+  "boot=2 status=PU_OK\n"
+  "end\n";
+ static const char second_unknown[]=
+  "VORAMNIA BOOT REPORT\n"
+  "format=8\n"
+  "boot=9\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "history=1\n"
+  "boot=9 status=PU_OK\n"
+  "end\n";
+ write_hand_file(root,PERSIST_UPDATE_BOOT_REPORT_PATH,first_unknown,sizeof first_unknown-1u);
+ spawn_child("boot",root);
+ expect_report(root,
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=1\n"
+  "record=1\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "history=1\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "end\n");
+ expect_file_bytes(root,PERSIST_UPDATE_BOOT_REPORT_OLD_PATH,
+  (const unsigned char*)first_unknown,sizeof first_unknown-1u);
+ struct expected_entry log_entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t log_count=0;
+ add_expected(log_entries,&log_count,PU_OK,old_hash,
+  "report=unknown format 7; preserved as BOOT.RPT.OLD");
+ expect_boot_log(root,log_entries,log_count);
+ write_hand_file(root,PERSIST_UPDATE_BOOT_REPORT_PATH,second_unknown,sizeof second_unknown-1u);
+ spawn_child("boot",root);
+ expect_report(root,
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=2\n"
+  "record=2\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "history=2\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "end\n");
+ expect_file_bytes(root,PERSIST_UPDATE_BOOT_REPORT_OLD_PATH,
+  (const unsigned char*)second_unknown,sizeof second_unknown-1u);
+ expect_file_bytes(root,"VORAMNIA/STAGING/BOOT.RPT.OLD.1",
+  (const unsigned char*)first_unknown,sizeof first_unknown-1u);
+ add_expected(log_entries,&log_count,PU_OK,old_hash,
+  "report=unknown format 8; preserved as BOOT.RPT.OLD");
+ expect_boot_log(root,log_entries,log_count);
+ assert_log_file_size(root,PERSIST_UPDATE_BOOT_LOG_CAP);
+ spawn_child("boot",root);
+ expect_report(root,
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=3\n"
+  "record=3\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "history=3\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "boot=3 record=3 status=PU_OK\n"
+  "end\n");
+ add_expected(log_entries,&log_count,PU_OK,old_hash,0);
+ expect_boot_log(root,log_entries,log_count);
+ expect_file_bytes(root,PERSIST_UPDATE_BOOT_REPORT_OLD_PATH,
+  (const unsigned char*)second_unknown,sizeof second_unknown-1u);
+ expect_file_bytes(root,"VORAMNIA/STAGING/BOOT.RPT.OLD.1",
+  (const unsigned char*)first_unknown,sizeof first_unknown-1u);
+ expect_file_bytes(root,TARGET_PATH,record,sizeof record);
+ expect_file_bytes(root,PERSIST_UPDATE_MARKER_PATH,marker,sizeof marker);
+ dump_scenario("Case 15 unknown report rotation",root,
+  "3 process boots; two unknown reports kept as OLD and OLD.1, next clean boot sees both as known");
+ remove_tree(root);
+ puts("PASS: second unknown report rotates old copy to BOOT.RPT.OLD.1 and keeps both preserved files");
 }
 
 #define FUZZ_RUN_COUNT 40u
@@ -2021,6 +2324,21 @@ int main(int argc,char **argv){
  hash8_of(old_payload,sizeof old_payload,old_hash);
  hash8_of(new_payload,sizeof new_payload,new_hash);
  memset(zero_hash,0,sizeof zero_hash);
+#ifdef VORAMNIA_TEST_REPORT_LIMITS
+ {
+  const char *entry_max_env=getenv("VORAMNIA_REPORT_ENTRY_MAX");
+  if(entry_max_env&&*entry_max_env){
+   char *end=0;
+   errno=0;
+   unsigned long value=strtoul(entry_max_env,&end,10);
+   if(errno||!end||*end||!value||value>PERSIST_UPDATE_BOOT_REPORT_CAP){
+    fprintf(stderr,"invalid VORAMNIA_REPORT_ENTRY_MAX=%s\n",entry_max_env);
+    return 2;
+   }
+   persist_update_test_set_report_entry_max((size_t)value);
+  }
+ }
+#endif
  if(argc==1){
   ssize_t n=readlink("/proc/self/exe",self_exe,sizeof self_exe-1u);
   if(n>0)self_exe[n]=0;
@@ -2058,8 +2376,12 @@ int main(int argc,char **argv){
   case_legacy_report_missing_history_line();
   case_unknown_report_format();
   case_format2_report_downgrade_guard();
+  case_report_cap_long_history();
+  case_single_entry_shortened();
+  case_log_wrap_visible_once();
+  case_unknown_report_rotation();
   if(!crash_fuzz())return 1;
-  puts("PASS: persistent process harness proves four staging scenarios, five torn-write cases, five report-upgrade cases, and the 40-seed crash fuzz using real directory-backed files and separate child processes");
+  puts("PASS: persistent process harness proves four staging scenarios, five torn-write cases, five report-upgrade cases, four cap-pressure cases, and the 40-seed crash fuzz using real directory-backed files and separate child processes");
   return 0;
  }
  if(argc==3){

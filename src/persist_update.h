@@ -105,14 +105,19 @@
  * log. A damaged format=1 report keeps complete lines read before the damage
  * and writes one truncation detail in the final BOOT.LOG slot. An unknown
  * format value is not parsed: BOOT.RPT is renamed to BOOT.RPT.OLD before any
- * new report write, one detail is logged, and the new report uses BOOT.LOG
- * only. A new format=2 report is at most 512 bytes and drops the oldest
- * lines first; a format=1 upgrade report may be up to 1024 bytes to keep the
- * eight old history lines plus the current entry. Report `boot` numbers are
- * process boot steps; `record` keeps the BOOT.LOG sequence number. A mismatch
- * report has one extra line `mismatch=<record> stale (<reason>)` after
- * selfcheck. A report write failure leaves the old report and boot result
- * unchanged. */
+ * new report write (an existing BOOT.RPT.OLD is first moved to BOOT.RPT.OLD.1,
+ * and older copies shift to BOOT.RPT.OLD.2 and so on, up to BOOT.RPT.OLD.8),
+ * one detail is logged, and the new report uses BOOT.LOG only. Every report,
+ * format=2 or format=1 upgrade, is capped at 512 bytes. The oldest history
+ * lines are dropped first and the newest entry is always kept; if the newest
+ * entry alone is too large for the remaining budget, its line is shortened
+ * with a visible `...` marker so the report stays valid ASCII. A boot that
+ * overwrites an existing valid BOOT.LOG slot adds one `log=wrapped` line after
+ * `selfcheck=`; `history=N` counts only the valid log entries kept. Report
+ * `boot` numbers are process boot steps; `record` keeps the BOOT.LOG sequence
+ * number. A mismatch report has one extra line `mismatch=<record> stale
+ * (<reason>)` after selfcheck. A report write failure leaves the old report
+ * and boot result unchanged. */
 #define PERSIST_UPDATE_HEADER_SIZE 48u
 #define PERSIST_UPDATE_MAGIC "VORASTG1"
 #define PERSIST_UPDATE_VERSION 2u
@@ -142,6 +147,7 @@
 #define PERSIST_UPDATE_BOOT_REPORT_PATH "VORAMNIA/STAGING/BOOT.RPT"
 #define PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH "VORAMNIA/STAGING/BOOT.RPT.TMP"
 #define PERSIST_UPDATE_BOOT_REPORT_OLD_PATH "VORAMNIA/STAGING/BOOT.RPT.OLD"
+#define PERSIST_UPDATE_BOOT_REPORT_OLD_MAX 8u
 #define PERSIST_UPDATE_BOOT_REPORT_FORMAT 2u
 #define PERSIST_UPDATE_BOOT_REPORT_CAP 512u
 #define PERSIST_UPDATE_BOOT_REPORT_MAX_HISTORY 8u
@@ -205,4 +211,10 @@ void persist_update_boot_log_dump(const struct signed_update_io*,void (*emit)(vo
  unsigned char *workspace,size_t cap);
 const char *persist_update_status_code_name(enum persist_update_status);
 const char *persist_update_status_text(enum persist_update_status);
+#ifdef VORAMNIA_TEST_REPORT_LIMITS
+/* Host process-harness only: lower the per-entry display budget so the
+ * single-entry shortening path can be tested without a 512-byte entry.
+ * Default 0 (off) uses the remaining report cap. */
+void persist_update_test_set_report_entry_max(size_t max);
+#endif
 #endif

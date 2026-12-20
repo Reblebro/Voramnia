@@ -1161,7 +1161,7 @@ int main(void){
  {
   char expected[512];size_t pos=0;
   pos+=(size_t)snprintf(expected+pos,sizeof expected-pos,
-   "VORAMNIA BOOT REPORT\nformat=2\nboot=9\nrecord=9\nstatus=PU_OK\nselfcheck=PU_SC_CLEAN\nhistory=8\n");
+   "VORAMNIA BOOT REPORT\nformat=2\nboot=9\nrecord=9\nstatus=PU_OK\nselfcheck=PU_SC_CLEAN\nlog=wrapped\nhistory=8\n");
   for(unsigned s=2;s<=9;s++)
    pos+=(size_t)snprintf(expected+pos,sizeof expected-pos,"boot=%u record=%u status=PU_OK\n",s,s);
   snprintf(expected+pos,sizeof expected-pos,"end\n");

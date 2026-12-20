@@ -283,7 +283,8 @@ order, and each later removal runs only when every earlier step succeeded:
 
 Every direct file in the staging directory that is not one of the known
 records is left alone and logged as `PU_SC_UNEXPECTED_FILE`. The known files
-include `BOOT.LOG`, `BOOT.RPT`, `BOOT.RPT.OLD`, `APPLIED.MKR`, `PREV.BIN`,
+include `BOOT.LOG`, `BOOT.RPT`, `BOOT.RPT.OLD` and rotated copies
+`BOOT.RPT.OLD.1` through `BOOT.RPT.OLD.8`, `APPLIED.MKR`, `PREV.BIN`,
 `ROLLBACK.REQ`, and `BOOTX64.EFI.PST`. The leading `.TMP` cleanup removes only
 `.TMP` names; unexpected files are not deleted. A directory scan failure logs
 `PU_SC_SCAN_FAILED` and removes nothing.
@@ -379,6 +380,7 @@ boot=<step>
 record=<log-record>
 status=<code>
 selfcheck=<code>
+log=wrapped
 mismatch=<record> stale (<reason>)
 history=N
 boot=<step> record=<log-record> status=<code>
@@ -386,10 +388,12 @@ boot=<step> record=<log-record> status=<code>
 end
 ```
 
-The `mismatch=` line is present only when `status=PU_STATE_MISMATCH`; other
-reports omit it and keep the fixed layout above without that line. The mismatch
-report shows `selfcheck=PU_STATE_MISMATCH` and carries the same exact message
-stored in `BOOT.LOG`. Example mismatch report:
+The `log=wrapped` line is present only when this boot overwrote an existing
+valid `BOOT.LOG` slot, and appears once. The `mismatch=` line is present only
+when `status=PU_STATE_MISMATCH`; other reports omit it and keep the fixed
+layout above without that line. The mismatch report shows
+`selfcheck=PU_STATE_MISMATCH` and carries the same exact message stored in
+`BOOT.LOG`. Example mismatch report:
 
 ```text
 VORAMNIA BOOT REPORT
@@ -415,21 +419,38 @@ self-check record on boot 2 shows `boot=2 record=<log-record> status=PU_SC_*`.
 `status=<code>` is the final boot status code and `selfcheck=<code>` is the
 self-check code from that boot, or `PU_STATE_MISMATCH` when the consistency
 check blocked the self-check. `history=N` gives the number of history lines
-after it. Up to 8 history lines are emitted; the current boot's final status
-slot is included (and is last). `end` is the last line.
+after it and counts only valid `BOOT.LOG` entries still trusted after any ring
+wrap; when the cap trims lines, it matches the lines actually present. Up to 8
+history lines are emitted; the current boot's final status slot is included
+(and is last). `end` is the last line.
 
 There are no binary fields. The report contains only these fixed words,
-numbers, and code names; it never contains secrets or file contents. A new
-`format=2` report is at most **512 bytes**. When emitting the full history
-would exceed 512 bytes, the oldest history lines are dropped first and
-`history=N` is reduced to match. A `format=1` upgrade report may be up to
-**1024 bytes** so it can keep eight old history lines plus the current entry;
-the oldest lines are still dropped first only if even 1024 bytes is exceeded.
-The report is rewritten fully on every boot through
-`VORAMNIA/STAGING/BOOT.RPT.TMP` and then renamed over `BOOT.RPT`, so a write
-failure leaves the old report intact. A failed report write, read-only store,
-or full staging area does not change the boot result; the partial temp file
-is removed when possible.
+numbers, and code names; it never contains secrets or file contents. Every
+report, including a `format=1` upgrade, is at most **512 bytes**. When
+emitting the full history would exceed 512 bytes, the oldest history lines are
+dropped first until the report fits, but the newest entry is always kept. If
+that newest entry alone is too large for the remaining budget, its line is
+shortened in place with a visible `...` marker and still ends with a newline;
+the report stays complete ASCII ending in `end`. The report is rewritten fully
+on every boot through `VORAMNIA/STAGING/BOOT.RPT.TMP` and then renamed over
+`BOOT.RPT`, so a write failure leaves the old report intact. A failed report
+write, read-only store, or full staging area does not change the boot result;
+the partial temp file is removed when possible.
+
+**Cap rules**
+
+| What fills | What is dropped | What the user sees |
+| --- | --- | --- |
+| `BOOT.RPT` reaches 512 bytes | oldest history lines first; newest entry never dropped | smaller `history=N`, valid `end`, report at most 512 bytes |
+| One history entry exceeds its remaining report budget | its line is shortened in place, then kept | visible trailing `...` marker on that line |
+| `BOOT.LOG` has 8 valid slots and a boot adds one | oldest valid slot at `(sequence - 1) % 8`; newest 8 valid slots kept | one `log=wrapped` line in `BOOT.RPT`; `history=N` counts only trusted entries |
+| Unknown `BOOT.RPT` format | current report becomes `BOOT.RPT.OLD`; existing `OLD` shifts to `OLD.1` (older copies up to `OLD.8`) | both files kept byte-for-byte; one `report=unknown format <value>; preserved as BOOT.RPT.OLD` log detail |
+
+A host-process test-only override `VORAMNIA_REPORT_ENTRY_MAX` can lower the
+per-entry display budget so the single-entry shortening path is tested without
+a 512-byte entry. It is compiled only with `-DVORAMNIA_TEST_REPORT_LIMITS` in
+the process harness, is unset and off by default, and does not affect
+production builds.
 
 Boot reads the existing `BOOT.RPT` only to choose the report path. A missing
 report, or a file without the exact `VORAMNIA BOOT REPORT` header and a
@@ -447,14 +468,17 @@ The format line selects one of three paths:
    `format=2` report. Each kept line uses its old `boot` record number as
    `record` and a normalized process `boot` step; the current boot entry is
    appended with `record` taken from the final `BOOT.LOG` slot. A full old
-   report with 8 history lines becomes 9 lines: the 8 old entries in order
-   plus the current entry. The old report is replaced only after the new
-   report write and rename. On this upgrade boot the target, `APPLIED.MKR`,
-   `PREV.BIN`, and all existing staging records are left unchanged: the
-   self-check does not remove `PREV.BIN` during the upgrade boot, and normal
-   format=2 cleanup resumes on the next boot. The 8-slot `BOOT.LOG` ring still
-   wraps normally, while the old report keeps any history entry that the ring
-   replaces.
+   report with 8 history lines becomes 9 lines before the cap: the 8 old
+   entries in order plus the current entry. The whole upgraded report is still
+   capped at 512 bytes, so if those 9 lines do not fit, the oldest history
+   lines are dropped first and the newest current entry is kept. The old
+   report is replaced only after the new report write and rename. On this
+   upgrade boot the target, `APPLIED.MKR`, `PREV.BIN`, and all existing staging
+   records are left unchanged: the self-check does not remove `PREV.BIN`
+   during the upgrade boot, and normal format=2 cleanup resumes on the next
+   boot. The 8-slot `BOOT.LOG` ring still wraps normally and shows
+   `log=wrapped` once when it overwrites a valid slot, while the old report
+   keeps any history entry that the ring replaces.
    - **Torn last line or missing `history=` line.** A format=1 report with no
      final newline, a partial last line, no `end` line, a wrong history count,
      or no `history=` line does not fail the boot. Boot keeps every complete
@@ -465,15 +489,20 @@ The format line selects one of three paths:
      report. The same `PREV.BIN` preservation applies.
 3. **Unknown format value.** A header with any `format=<value>` other than
    `1` or `2` is treated as unknown. Boot does not parse the body or use its
-   history. It renames `BOOT.RPT` to `VORAMNIA/STAGING/BOOT.RPT.OLD` before it
-   writes a new report, so the unknown report is kept byte-for-byte and is
-   never overwritten. If that rename fails, boot does not write a new report
-   and leaves the unknown file in place. After a successful rename, boot logs
+   history. Before it writes a new report it preserves the unknown report
+   byte-for-byte: if `VORAMNIA/STAGING/BOOT.RPT.OLD` does not exist,
+   `BOOT.RPT` is renamed to `BOOT.RPT.OLD`; if `BOOT.RPT.OLD` already exists,
+   it is first moved to `BOOT.RPT.OLD.1`, older copies shift to `OLD.2` through
+   `OLD.8` as needed, and the new unknown report becomes `BOOT.RPT.OLD`. No
+   preserved copy is silently overwritten. If rotation or rename fails, boot
+   does not write a new report and leaves the unknown file in place. After a
+   successful preservation, boot logs
    `report=unknown format <value>; preserved as BOOT.RPT.OLD` once on its final
    `BOOT.LOG` slot, writes a new `format=2` report from `BOOT.LOG` only, and
    leaves the target, marker, and `PREV.BIN` unchanged on that upgrade boot.
-   `BOOT.RPT.OLD` is a known staging file: later boots leave it alone, and the
-   next boot sees a `format=2` report so the notice is not repeated.
+   `BOOT.RPT.OLD` and `BOOT.RPT.OLD.1` through `.8` are known staging files:
+   later boots leave them alone, and the next boot sees a `format=2` report so
+   the notice is not repeated.
 
 `tests/test_persist_update.c` adds the earlier five crash-safe cases, marker
 tests (marker written only after target read-back verify, missing marker
@@ -505,8 +534,11 @@ self-check removal, mismatch detail written to `BOOT.LOG` and `BOOT.RPT`, a
 clean set passing all checks with no code change, and a legacy target with a
 marker present. The process harness adds five report-upgrade cases for an old
 format=1 staging set, a torn format=1 report, a format=1 report without
-`history=`, an unknown report format, and the format=2 downgrade guard. The
-host-only cross-process harness is described below.
+`history=`, an unknown report format, and the format=2 downgrade guard, plus
+four cap-pressure cases for report cap trimming, single-entry shortening with
+the test-only entry-budget override, wrapped log visibility with trusted
+history, and two unknown-format rotations preserving both `BOOT.RPT.OLD` and
+`BOOT.RPT.OLD.1`. The host-only cross-process harness is described below.
 
 The Lab 43 network update screen calls boot recovery at entry and prints a
 distinct line when it restores `PREV.BIN`, reports a staging state mismatch,
@@ -539,8 +571,8 @@ compile these files or the harness.
 
 `tests/test_persist_update_process.c` builds one binary,
 `build/test_persist_update_process`. Running it with no arguments runs all
-four scenarios, the five torn-write cases, the five report-upgrade cases, and
-the 40-seed crash fuzz below.
+four scenarios, the five torn-write cases, the five report-upgrade cases, the
+four cap-pressure cases, and the 40-seed crash fuzz below.
 Each boot step is a separate exec'd child process of the same binary, so no
 memory state survives between boots; the only shared state is the real files
 in the scenario temp directory. The internal subcommands, each performing one
@@ -548,7 +580,11 @@ boot step on a temp root, are `boot <root>`, `boot-code <root>`, `boot-apply
 <root>`, `boot-apply-rollback-ready <root>`, `boot-apply-crash <root>`,
 `boot-apply-crash-partial <root>`, and `boot-apply-fuzz <root> <point>
 <partial-bytes>`. The parent checks child exit status; the crash steps must
-end by signal `SIGKILL`. Each scenario uses a fresh
+end by signal `SIGKILL`. The test-only `VORAMNIA_REPORT_ENTRY_MAX` environment
+value is read only by this harness build (compiled with
+`-DVORAMNIA_TEST_REPORT_LIMITS`); unset by default, it leaves the normal
+512-byte remaining-budget rule unchanged and is used by Case 13 to exercise
+shortening quickly. Each scenario uses a fresh
 `/tmp/voramnia-persist-process-<tag>-XXXXXX` directory and removes it after
 its assertions.
 
@@ -644,8 +680,8 @@ exact `BOOT.RPT` bytes and `BOOT.LOG` dump after the test boot:
    A ninth boot writes sequence 9 into slot 1, replacing the oldest sequence
    1. The log dump and report both list records 2 through 9 oldest-first with
    process steps 2 through 9, and the report has `boot=9`, `record=9`,
-   `status=PU_OK`, `selfcheck=PU_SC_CLEAN`, and `history=8` with those eight
-   lines.
+   `status=PU_OK`, `selfcheck=PU_SC_CLEAN`, one `log=wrapped` line, and
+   `history=8` with those eight lines.
 4. **Torn `BOOT.RPT` temp.** The parent leaves a partial `BOOT.RPT.TMP` with
    fake content and no final `BOOT.RPT`, then boots. The leftover temp is
    removed by the self-check and logged as `PU_SC_REMOVED_TMP`; the boot writes
@@ -677,7 +713,8 @@ log, and preserved records:
    `APPLIED.MKR` for that target, a matching `PREV.BIN`, an old 8-slot
    `BOOT.LOG` with zero boot-step fields, and a format=1 `BOOT.RPT` with 8
    history entries (`boot=1` to `boot=8`, no `record=`). Boot reports
-   `boot=9`, `record=9`, `status=PU_OK`, `selfcheck=PU_SC_CLEAN`, `history=9`
+   `boot=9`, `record=9`, `status=PU_OK`, `selfcheck=PU_SC_CLEAN`, `log=wrapped`,
+   `history=9`
    with the 8 old lines converted in order to `boot=1 record=1` through
    `boot=8 record=8` and the new `boot=9 record=9` line. The target, marker,
    and `PREV.BIN` stay byte-for-byte unchanged, old log slots 2 through 8 stay
@@ -709,6 +746,45 @@ log, and preserved records:
     `format=2` report as before: `boot=1`, `record=2`, `status=PU_OK`,
     `selfcheck=PU_SC_REMOVED_PREV`, `history=2`. No notice and no
     `BOOT.RPT.OLD` are produced.
+
+The four cap-pressure cases also use the child-process harness and assert exact
+report bytes and log dump:
+
+12. **Report cap with 8 long history entries.** Hand-write a format=1 report
+    with 8 long `PU_ROLLBACK_BACKUP_MISMATCH` history lines (422 bytes, at most
+    512) and a matching old 8-slot log. Boot appends its own entry (9 lines
+    would be 544 bytes, over cap), drops the oldest line first, and keeps the
+    newest: exact format=2 report is 493 bytes with `boot=9`, `record=9`,
+    `status=PU_OK`, `selfcheck=PU_SC_CLEAN`, one `log=wrapped` line, and
+    `history=8` listing records 2 through 8 plus new record 9. The log holds
+    those records 2 through 9, no temp or `BOOT.RPT.OLD` exists, and target and
+    marker bytes are unchanged.
+13. **Single over-budget history entry.** Hand-write a valid format=2 report
+    with one full `PU_STATE_MISMATCH` history line and stage a wrong marker so
+    the boot has one mismatch history entry. Run the child with the test-only
+    `VORAMNIA_REPORT_ENTRY_MAX=32` override: the line is shortened to exact
+    `boot=1 record=1 status=PU_ST...` with a visible `...` marker, the report is
+    complete and at most 512 bytes, and the log holds the exact mismatch detail
+    `mismatch=APPLIED.MKR stale (target hash differs)`. After restoring the
+    matching marker, the next child boot parses the shortened report and
+    writes a clean `boot=2`, `record=2`, `status=PU_OK`, `history=2` report with
+    both records 1 and 2. Production builds keep the default remaining-budget
+    limit.
+14. **Wrapped log visible once.** Nine clean child boots fill and wrap the
+    8-slot log. The ninth boot replaces the oldest slot with sequence 9, uses
+    the newest slot, reports `boot=9`, `record=9`, `status=PU_OK`,
+    `selfcheck=PU_SC_CLEAN`, exactly one `log=wrapped` line, and `history=8`
+    with only trusted records 2 through 9; the exact log dump matches and the
+    raw slot for sequence 9 is newest.
+15. **Two unknown-format boots preserve both copies.** First hand-write a
+    `format=7` report; boot preserves it byte-for-byte as `BOOT.RPT.OLD` and
+    logs `report=unknown format 7; preserved as BOOT.RPT.OLD`. Then hand-write
+    a `format=8` report; boot rotates the first copy to `BOOT.RPT.OLD.1`, keeps
+    the second as `BOOT.RPT.OLD`, and logs
+    `report=unknown format 8; preserved as BOOT.RPT.OLD`. Both files are
+    asserted byte-for-byte, and a third normal format=2 boot leaves both alone
+    with `PU_SC_CLEAN` and reports `history=3`. Target and marker stay
+    unchanged.
 
 ### 40-seed crash fuzz (host only)
 
