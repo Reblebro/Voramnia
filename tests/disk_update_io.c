@@ -132,6 +132,22 @@ static int disk_write(void *ctx,const char *path,const unsigned char *buf,size_t
  if(!ensure_parent_dirs(d->root,full))return 0;
  int fd=open(full,O_WRONLY|O_CREAT|O_TRUNC,0644);
  if(fd<0)return 0;
+ if(d->kill_partial_write_path&&!strcmp(path,d->kill_partial_write_path)){
+  size_t n=d->kill_partial_write_bytes;
+  if(n>len)n=len;
+  size_t off=0;
+  while(off<n){
+   ssize_t w=write(fd,buf+off,n-off);
+   if(w<0){
+    if(errno==EINTR)continue;
+    break;
+   }
+   if(!w)break;
+   off+=(size_t)w;
+  }
+  raise(SIGKILL);
+  return 0;
+ }
  size_t off=0;
  int ok=1;
  while(off<len){
