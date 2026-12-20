@@ -37,9 +37,11 @@
  *   12..15 sequence number (starts at 1, increases each boot)
  *   16..19 reported persist_update_status code
  *   20..27 first 8 bytes of the payload SHA-256 (zeros if no valid target)
- *   28..31 FNV-1a 32-bit checksum of all 512 bytes with bytes 28..31 zero
+  *   28..31  FNV-1a 32-bit checksum of all 512 bytes with bytes 28..31 zero
  *   32..127 ASCII mismatch detail (zero-filled when not a mismatch slot)
- *   128..511 zero padding
+ *   128..131 process boot number for this record (1 for the first boot;
+ *           self-check records share the boot number of their boot)
+ *   132..511 zero padding
  * The boot path writes one slot per boot at index (sequence-1) % 8. Existing
  * good slots are preserved; after 8 boots the oldest slot is replaced. A
  * partial, torn, or checksum-bad slot is skipped on read and does not hide
@@ -95,9 +97,11 @@
  * After the final boot status slot is appended, boot rewrites
  * VORAMNIA/STAGING/BOOT.RPT as ASCII lines through BOOT.RPT.TMP and rename.
  * The report is at most 512 bytes; if the eight-line history from BOOT.LOG is
- * too long, the oldest history lines are dropped first. A mismatch report has
- * one extra line `mismatch=<record> stale (<reason>)` after selfcheck. A report
- * write failure leaves the old report and boot result unchanged. */
+ * too long, the oldest history lines are dropped first. Report `boot` numbers
+ * are process boot steps; `record` keeps the BOOT.LOG sequence number. A
+ * mismatch report has one extra line `mismatch=<record> stale (<reason>)`
+ * after selfcheck. A report write failure leaves the old report and boot
+ * result unchanged. */
 #define PERSIST_UPDATE_HEADER_SIZE 48u
 #define PERSIST_UPDATE_MAGIC "VORASTG1"
 #define PERSIST_UPDATE_VERSION 2u
@@ -121,11 +125,12 @@
 #define PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE 512u
 #define PERSIST_UPDATE_BOOT_LOG_DETAIL_OFFSET 32u
 #define PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP 96u
+#define PERSIST_UPDATE_BOOT_LOG_STEP_OFFSET 128u
 #define PERSIST_UPDATE_BOOT_LOG_SLOTS 8u
 #define PERSIST_UPDATE_BOOT_LOG_CAP (PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE * PERSIST_UPDATE_BOOT_LOG_SLOTS)
 #define PERSIST_UPDATE_BOOT_REPORT_PATH "VORAMNIA/STAGING/BOOT.RPT"
 #define PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH "VORAMNIA/STAGING/BOOT.RPT.TMP"
-#define PERSIST_UPDATE_BOOT_REPORT_FORMAT 1u
+#define PERSIST_UPDATE_BOOT_REPORT_FORMAT 2u
 #define PERSIST_UPDATE_BOOT_REPORT_CAP 512u
 #define PERSIST_UPDATE_BOOT_REPORT_MAX_HISTORY 8u
 #define PERSIST_UPDATE_TEMP_SUFFIX ".TMP"
@@ -170,6 +175,7 @@ enum persist_update_status persist_update_apply(const struct signed_update_io*,c
  const char *target_path,unsigned char *workspace,size_t cap,size_t *applied_len);
 struct persist_update_boot_entry {
  uint32_t sequence;
+ uint32_t boot_step;
  enum persist_update_status code;
  unsigned char payload_hash[8];
  char detail[PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP];

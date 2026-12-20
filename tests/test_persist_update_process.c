@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +20,7 @@
 #define TARGET_PATH "VORAMNIA/INCOMING/BOOTX64.EFI"
 #define TARGET_TEMP_PATH "VORAMNIA/INCOMING/BOOTX64.EFI.TMP"
 #define PAYLOAD_LEN 256u
+#define TARGET_RECORD_LEN (PERSIST_UPDATE_HEADER_SIZE + PAYLOAD_LEN)
 #define PARTIAL_TARGET_TEMP_LEN 64u
 
 static unsigned char workspace[PERSIST_UPDATE_WORKSPACE_SIZE];
@@ -73,12 +75,13 @@ static void build_target_record_prefix(const unsigned char *payload,size_t len,
   memcpy(out+PERSIST_UPDATE_HEADER_SIZE,payload,out_len-PERSIST_UPDATE_HEADER_SIZE);
 }
 static void build_log_slot(unsigned char slot[PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE],uint32_t seq,
- enum persist_update_status code,const unsigned char hash8[8],const char *detail){
+ uint32_t boot_step,enum persist_update_status code,const unsigned char hash8[8],const char *detail){
  memset(slot,0,PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE);
  memcpy(slot,PERSIST_UPDATE_BOOT_LOG_MAGIC,8);
  put_le32_bytes(slot+8,PERSIST_UPDATE_BOOT_LOG_VERSION);
  put_le32_bytes(slot+12,seq);
  put_le32_bytes(slot+16,(uint32_t)code);
+ put_le32_bytes(slot+PERSIST_UPDATE_BOOT_LOG_STEP_OFFSET,boot_step);
  if(hash8)memcpy(slot+20,hash8,8);
  if(detail&&*detail){
   size_t n=0;
@@ -446,10 +449,11 @@ static void dump_scenario(const char *label,const char *root,const char *summary
  unsigned char report[PERSIST_UPDATE_BOOT_REPORT_CAP+1024u];
  size_t got=0;
  read_required(root,PERSIST_UPDATE_BOOT_REPORT_PATH,report,sizeof report,&got);
- printf("=== %s final BOOT.RPT (%s) ===\n",label,summary);
+ printf("=== %s: %s ===\n",label,summary);
+ printf("--- final BOOT.RPT ---\n");
  fwrite(report,1,got,stdout);
  if(!got||report[got-1]!='\n')putchar('\n');
- printf("=== end %s ===\n",label);
+ printf("--- end final BOOT.RPT ---\n");
  if(getenv("VORAMNIA_SHOW_SCENARIO_LOGS")){
   struct disk_update_io d;
   init_io(&d,root);
@@ -468,14 +472,15 @@ static void scenario_a(void){
  spawn_child("boot-apply",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=3\n"
+  "format=2\n"
+  "boot=1\n"
+  "record=3\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_REMOVED_PREV\n"
   "history=3\n"
-  "boot=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
-  "boot=2 status=PU_SC_REMOVED_PREV\n"
-  "boot=3 status=PU_OK\n"
+  "boot=1 record=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=1 record=2 status=PU_SC_REMOVED_PREV\n"
+  "boot=1 record=3 status=PU_OK\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_SC_REMOVED_ORPHAN_PST,new_hash,0);
  add_expected(log_entries,&log_count,PU_SC_REMOVED_PREV,new_hash,0);
@@ -488,21 +493,22 @@ static void scenario_a(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=4\n"
+  "format=2\n"
+  "boot=2\n"
+  "record=4\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_CLEAN\n"
   "history=4\n"
-  "boot=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
-  "boot=2 status=PU_SC_REMOVED_PREV\n"
-  "boot=3 status=PU_OK\n"
-  "boot=4 status=PU_OK\n"
+  "boot=1 record=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=1 record=2 status=PU_SC_REMOVED_PREV\n"
+  "boot=1 record=3 status=PU_OK\n"
+  "boot=2 record=4 status=PU_OK\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_OK,new_hash,0);
  expect_boot_log(root,log_entries,log_count);
  const enum persist_update_status statuses[]={PU_OK,PU_OK};
  expect_status_sequence(log_entries,log_count,statuses,2);
- dump_scenario("Scenario A",root,"2 process boots; boot 1=PU_OK, boot 2=PU_OK; history numbers are BOOT.LOG records");
+ dump_scenario("Scenario A",root,"2 process boots; step 1=PU_OK, step 2=PU_OK");
  remove_tree(root);
  puts("PASS: persistent process scenario A clean apply boot 1 PU_OK then boot 2 clean");
 }
@@ -516,12 +522,13 @@ static void scenario_b(void){
  spawn_killed_child("boot-apply-crash",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
+  "format=2\n"
   "boot=1\n"
+  "record=1\n"
   "status=PU_NO_BACKUP\n"
   "selfcheck=PU_SC_CLEAN\n"
   "history=1\n"
-  "boot=1 status=PU_NO_BACKUP\n"
+  "boot=1 record=1 status=PU_NO_BACKUP\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_NO_BACKUP,zero_hash,0);
  expect_boot_log(root,log_entries,log_count);
@@ -539,15 +546,16 @@ static void scenario_b(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=4\n"
+  "format=2\n"
+  "boot=2\n"
+  "record=4\n"
   "status=PU_RESTORED_PREV\n"
   "selfcheck=PU_SC_KEPT_PREV_IN_USE\n"
   "history=4\n"
-  "boot=1 status=PU_NO_BACKUP\n"
-  "boot=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
-  "boot=3 status=PU_SC_KEPT_PREV_IN_USE\n"
-  "boot=4 status=PU_RESTORED_PREV\n"
+  "boot=1 record=1 status=PU_NO_BACKUP\n"
+  "boot=2 record=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=2 record=3 status=PU_SC_KEPT_PREV_IN_USE\n"
+  "boot=2 record=4 status=PU_RESTORED_PREV\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_SC_REMOVED_ORPHAN_PST,old_hash,0);
  add_expected(log_entries,&log_count,PU_SC_KEPT_PREV_IN_USE,old_hash,0);
@@ -561,17 +569,18 @@ static void scenario_b(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=6\n"
+  "format=2\n"
+  "boot=3\n"
+  "record=6\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_REMOVED_PREV\n"
   "history=6\n"
-  "boot=1 status=PU_NO_BACKUP\n"
-  "boot=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
-  "boot=3 status=PU_SC_KEPT_PREV_IN_USE\n"
-  "boot=4 status=PU_RESTORED_PREV\n"
-  "boot=5 status=PU_SC_REMOVED_PREV\n"
-  "boot=6 status=PU_OK\n"
+  "boot=1 record=1 status=PU_NO_BACKUP\n"
+  "boot=2 record=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=2 record=3 status=PU_SC_KEPT_PREV_IN_USE\n"
+  "boot=2 record=4 status=PU_RESTORED_PREV\n"
+  "boot=3 record=5 status=PU_SC_REMOVED_PREV\n"
+  "boot=3 record=6 status=PU_OK\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_SC_REMOVED_PREV,old_hash,0);
  add_expected(log_entries,&log_count,PU_OK,old_hash,0);
@@ -581,7 +590,7 @@ static void scenario_b(void){
  assert_marker_payload(root,old_payload,sizeof old_payload);
  const enum persist_update_status statuses[]={PU_NO_BACKUP,PU_RESTORED_PREV,PU_OK};
  expect_status_sequence(log_entries,log_count,statuses,3);
- dump_scenario("Scenario B",root,"3 process boots; boot 1=PU_NO_BACKUP, boot 2=PU_RESTORED_PREV, boot 3=PU_OK; history numbers are BOOT.LOG records");
+ dump_scenario("Scenario B",root,"3 process boots; step 1=PU_NO_BACKUP, step 2=PU_RESTORED_PREV, step 3=PU_OK");
  remove_tree(root);
  puts("PASS: persistent process scenario B killed before rename restores PREV then clean");
 }
@@ -595,12 +604,13 @@ static void scenario_c(void){
  spawn_child("boot-apply-rollback-ready",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
+  "format=2\n"
   "boot=1\n"
+  "record=1\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_CLEAN\n"
   "history=1\n"
-  "boot=1 status=PU_OK\n"
+  "boot=1 record=1 status=PU_OK\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_OK,old_hash,0);
  expect_boot_log(root,log_entries,log_count);
@@ -612,15 +622,16 @@ static void scenario_c(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=4\n"
+  "format=2\n"
+  "boot=2\n"
+  "record=4\n"
   "status=PU_ROLLED_BACK\n"
   "selfcheck=PU_SC_KEPT_PREV_IN_USE\n"
   "history=4\n"
-  "boot=1 status=PU_OK\n"
-  "boot=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
-  "boot=3 status=PU_SC_KEPT_PREV_IN_USE\n"
-  "boot=4 status=PU_ROLLED_BACK\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=2 record=3 status=PU_SC_KEPT_PREV_IN_USE\n"
+  "boot=2 record=4 status=PU_ROLLED_BACK\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_SC_REMOVED_ORPHAN_PST,old_hash,0);
  add_expected(log_entries,&log_count,PU_SC_KEPT_PREV_IN_USE,old_hash,0);
@@ -633,17 +644,18 @@ static void scenario_c(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=6\n"
+  "format=2\n"
+  "boot=3\n"
+  "record=6\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_REMOVED_PREV\n"
   "history=6\n"
-  "boot=1 status=PU_OK\n"
-  "boot=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
-  "boot=3 status=PU_SC_KEPT_PREV_IN_USE\n"
-  "boot=4 status=PU_ROLLED_BACK\n"
-  "boot=5 status=PU_SC_REMOVED_PREV\n"
-  "boot=6 status=PU_OK\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=2 record=3 status=PU_SC_KEPT_PREV_IN_USE\n"
+  "boot=2 record=4 status=PU_ROLLED_BACK\n"
+  "boot=3 record=5 status=PU_SC_REMOVED_PREV\n"
+  "boot=3 record=6 status=PU_OK\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_SC_REMOVED_PREV,old_hash,0);
  add_expected(log_entries,&log_count,PU_OK,old_hash,0);
@@ -653,7 +665,7 @@ static void scenario_c(void){
  assert_marker_payload(root,old_payload,sizeof old_payload);
  const enum persist_update_status statuses[]={PU_OK,PU_ROLLED_BACK,PU_OK};
  expect_status_sequence(log_entries,log_count,statuses,3);
- dump_scenario("Scenario C",root,"3 process boots; boot 1=PU_OK, boot 2=PU_ROLLED_BACK, boot 3=PU_OK; history numbers are BOOT.LOG records");
+ dump_scenario("Scenario C",root,"3 process boots; step 1=PU_OK, step 2=PU_ROLLED_BACK, step 3=PU_OK");
  remove_tree(root);
  puts("PASS: persistent process scenario C rollback PU_ROLLED_BACK then clean");
 }
@@ -667,14 +679,15 @@ static void scenario_d(void){
  spawn_child("boot-apply",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=3\n"
+  "format=2\n"
+  "boot=1\n"
+  "record=3\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_REMOVED_PREV\n"
   "history=3\n"
-  "boot=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
-  "boot=2 status=PU_SC_REMOVED_PREV\n"
-  "boot=3 status=PU_OK\n"
+  "boot=1 record=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=1 record=2 status=PU_SC_REMOVED_PREV\n"
+  "boot=1 record=3 status=PU_OK\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_SC_REMOVED_ORPHAN_PST,new_hash,0);
  add_expected(log_entries,&log_count,PU_SC_REMOVED_PREV,new_hash,0);
@@ -688,16 +701,17 @@ static void scenario_d(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=4\n"
+  "format=2\n"
+  "boot=2\n"
+  "record=4\n"
   "status=PU_STATE_MISMATCH\n"
   "selfcheck=PU_STATE_MISMATCH\n"
   "mismatch=APPLIED.MKR stale (target invalid)\n"
   "history=4\n"
-  "boot=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
-  "boot=2 status=PU_SC_REMOVED_PREV\n"
-  "boot=3 status=PU_OK\n"
-  "boot=4 status=PU_STATE_MISMATCH\n"
+  "boot=1 record=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=1 record=2 status=PU_SC_REMOVED_PREV\n"
+  "boot=1 record=3 status=PU_OK\n"
+  "boot=2 record=4 status=PU_STATE_MISMATCH\n"
   "end\n");
  const char *detail="mismatch=APPLIED.MKR stale (target invalid)";
  add_expected(log_entries,&log_count,PU_STATE_MISMATCH,zero_hash,detail);
@@ -706,24 +720,25 @@ static void scenario_d(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=5\n"
+  "format=2\n"
+  "boot=3\n"
+  "record=5\n"
   "status=PU_STATE_MISMATCH\n"
   "selfcheck=PU_STATE_MISMATCH\n"
   "mismatch=APPLIED.MKR stale (target invalid)\n"
   "history=5\n"
-  "boot=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
-  "boot=2 status=PU_SC_REMOVED_PREV\n"
-  "boot=3 status=PU_OK\n"
-  "boot=4 status=PU_STATE_MISMATCH\n"
-  "boot=5 status=PU_STATE_MISMATCH\n"
+  "boot=1 record=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=1 record=2 status=PU_SC_REMOVED_PREV\n"
+  "boot=1 record=3 status=PU_OK\n"
+  "boot=2 record=4 status=PU_STATE_MISMATCH\n"
+  "boot=3 record=5 status=PU_STATE_MISMATCH\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_STATE_MISMATCH,zero_hash,detail);
  expect_boot_log(root,log_entries,log_count);
  expect_snapshot_unchanged(root,&snap);
  const enum persist_update_status statuses[]={PU_OK,PU_STATE_MISMATCH,PU_STATE_MISMATCH};
  expect_status_sequence(log_entries,log_count,statuses,3);
- dump_scenario("Scenario D",root,"3 process boots; boot 1=PU_OK, boot 2=PU_STATE_MISMATCH, boot 3=PU_STATE_MISMATCH; history numbers are BOOT.LOG records");
+ dump_scenario("Scenario D",root,"3 process boots; step 1=PU_OK, step 2=PU_STATE_MISMATCH, step 3=PU_STATE_MISMATCH");
  remove_tree(root);
  puts("PASS: persistent process scenario D mismatch reported unchanged twice");
 }
@@ -738,13 +753,14 @@ static void case_torn_log_tail(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
+  "format=2\n"
   "boot=2\n"
+  "record=2\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_CLEAN\n"
   "history=2\n"
-  "boot=1 status=PU_OK\n"
-  "boot=2 status=PU_OK\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_OK\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_OK,old_hash,0);
  add_expected(log_entries,&log_count,PU_OK,old_hash,0);
@@ -757,7 +773,7 @@ static void case_torn_log_tail(void){
  unsigned char torn[2u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+200u];
  memcpy(torn,full,2u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE);
  unsigned char partial[PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE];
- build_log_slot(partial,3u,PU_OK,old_hash,0);
+ build_log_slot(partial,3u,3u,PU_OK,old_hash,0);
  partial[199]^=0x5au;
  memcpy(torn+2u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,partial,200u);
  struct disk_update_io d;
@@ -772,14 +788,15 @@ static void case_torn_log_tail(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
+  "format=2\n"
   "boot=3\n"
+  "record=3\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_CLEAN\n"
   "history=3\n"
-  "boot=1 status=PU_OK\n"
-  "boot=2 status=PU_OK\n"
-  "boot=3 status=PU_OK\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "boot=3 record=3 status=PU_OK\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_OK,old_hash,0);
  expect_boot_log(root,log_entries,log_count);
@@ -802,19 +819,20 @@ static void case_full_boot_log(void){
  for(unsigned i=0;i<8u;i++)spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
+  "format=2\n"
   "boot=8\n"
+  "record=8\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_CLEAN\n"
   "history=8\n"
-  "boot=1 status=PU_OK\n"
-  "boot=2 status=PU_OK\n"
-  "boot=3 status=PU_OK\n"
-  "boot=4 status=PU_OK\n"
-  "boot=5 status=PU_OK\n"
-  "boot=6 status=PU_OK\n"
-  "boot=7 status=PU_OK\n"
-  "boot=8 status=PU_OK\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "boot=3 record=3 status=PU_OK\n"
+  "boot=4 record=4 status=PU_OK\n"
+  "boot=5 record=5 status=PU_OK\n"
+  "boot=6 record=6 status=PU_OK\n"
+  "boot=7 record=7 status=PU_OK\n"
+  "boot=8 record=8 status=PU_OK\n"
   "end\n");
  struct expected_entry fill_entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
  size_t fill_count=0;
@@ -824,19 +842,20 @@ static void case_full_boot_log(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
+  "format=2\n"
   "boot=9\n"
+  "record=9\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_CLEAN\n"
   "history=8\n"
-  "boot=2 status=PU_OK\n"
-  "boot=3 status=PU_OK\n"
-  "boot=4 status=PU_OK\n"
-  "boot=5 status=PU_OK\n"
-  "boot=6 status=PU_OK\n"
-  "boot=7 status=PU_OK\n"
-  "boot=8 status=PU_OK\n"
-  "boot=9 status=PU_OK\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "boot=3 record=3 status=PU_OK\n"
+  "boot=4 record=4 status=PU_OK\n"
+  "boot=5 record=5 status=PU_OK\n"
+  "boot=6 record=6 status=PU_OK\n"
+  "boot=7 record=7 status=PU_OK\n"
+  "boot=8 record=8 status=PU_OK\n"
+  "boot=9 record=9 status=PU_OK\n"
   "end\n");
  struct expected_entry wrap_entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
  size_t wrap_count=0;
@@ -859,7 +878,7 @@ static void case_torn_boot_report(void){
  char root[DISK_UPDATE_IO_PATH_CAP];
  make_root(root,sizeof root,"t4");
  prepare_installed(root);
- const char fake[]="VORAMNIA BOOT REPORT\nformat=1\nboot=99\nstatus=PU_BAD_CHECKSUM\n";
+ const char fake[]="VORAMNIA BOOT REPORT\nformat=2\nboot=99\nrecord=99\nstatus=PU_BAD_CHECKSUM\n";
  struct disk_update_io d;
  init_io(&d,root);
  assert(d.io.write_file(d.io.ctx,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH,
@@ -874,13 +893,14 @@ static void case_torn_boot_report(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=2\n"
+  "format=2\n"
+  "boot=1\n"
+  "record=2\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_REMOVED_TMP\n"
   "history=2\n"
-  "boot=1 status=PU_SC_REMOVED_TMP\n"
-  "boot=2 status=PU_OK\n"
+  "boot=1 record=1 status=PU_SC_REMOVED_TMP\n"
+  "boot=1 record=2 status=PU_OK\n"
   "end\n");
  struct expected_entry log_entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
  size_t log_count=0;
@@ -901,15 +921,16 @@ static void case_bad_middle_log_slot(void){
  for(unsigned i=0;i<4u;i++)spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
+  "format=2\n"
   "boot=4\n"
+  "record=4\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_CLEAN\n"
   "history=4\n"
-  "boot=1 status=PU_OK\n"
-  "boot=2 status=PU_OK\n"
-  "boot=3 status=PU_OK\n"
-  "boot=4 status=PU_OK\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "boot=3 record=3 status=PU_OK\n"
+  "boot=4 record=4 status=PU_OK\n"
   "end\n");
  struct expected_entry fill_entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
  size_t fill_count=0;
@@ -928,15 +949,16 @@ static void case_bad_middle_log_slot(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
+  "format=2\n"
   "boot=5\n"
+  "record=5\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_CLEAN\n"
   "history=4\n"
-  "boot=1 status=PU_OK\n"
-  "boot=3 status=PU_OK\n"
-  "boot=4 status=PU_OK\n"
-  "boot=5 status=PU_OK\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=3 record=3 status=PU_OK\n"
+  "boot=4 record=4 status=PU_OK\n"
+  "boot=5 record=5 status=PU_OK\n"
   "end\n");
  struct expected_entry skip_entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
  size_t skip_count=0;
@@ -965,12 +987,13 @@ static void case_kill_during_temp_write(void){
  spawn_killed_child("boot-apply-crash-partial",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
+  "format=2\n"
   "boot=1\n"
+  "record=1\n"
   "status=PU_NO_BACKUP\n"
   "selfcheck=PU_SC_CLEAN\n"
   "history=1\n"
-  "boot=1 status=PU_NO_BACKUP\n"
+  "boot=1 record=1 status=PU_NO_BACKUP\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_NO_BACKUP,zero_hash,0);
  expect_boot_log(root,log_entries,log_count);
@@ -997,15 +1020,16 @@ static void case_kill_during_temp_write(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=4\n"
+  "format=2\n"
+  "boot=2\n"
+  "record=4\n"
   "status=PU_RESTORED_PREV\n"
   "selfcheck=PU_SC_KEPT_PREV_IN_USE\n"
   "history=4\n"
-  "boot=1 status=PU_NO_BACKUP\n"
-  "boot=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
-  "boot=3 status=PU_SC_KEPT_PREV_IN_USE\n"
-  "boot=4 status=PU_RESTORED_PREV\n"
+  "boot=1 record=1 status=PU_NO_BACKUP\n"
+  "boot=2 record=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=2 record=3 status=PU_SC_KEPT_PREV_IN_USE\n"
+  "boot=2 record=4 status=PU_RESTORED_PREV\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_SC_REMOVED_ORPHAN_PST,old_hash,0);
  add_expected(log_entries,&log_count,PU_SC_KEPT_PREV_IN_USE,old_hash,0);
@@ -1020,17 +1044,18 @@ static void case_kill_during_temp_write(void){
  spawn_child("boot",root);
  expect_report(root,
   "VORAMNIA BOOT REPORT\n"
-  "format=1\n"
-  "boot=6\n"
+  "format=2\n"
+  "boot=3\n"
+  "record=6\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_REMOVED_PREV\n"
   "history=6\n"
-  "boot=1 status=PU_NO_BACKUP\n"
-  "boot=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
-  "boot=3 status=PU_SC_KEPT_PREV_IN_USE\n"
-  "boot=4 status=PU_RESTORED_PREV\n"
-  "boot=5 status=PU_SC_REMOVED_PREV\n"
-  "boot=6 status=PU_OK\n"
+  "boot=1 record=1 status=PU_NO_BACKUP\n"
+  "boot=2 record=2 status=PU_SC_REMOVED_ORPHAN_PST\n"
+  "boot=2 record=3 status=PU_SC_KEPT_PREV_IN_USE\n"
+  "boot=2 record=4 status=PU_RESTORED_PREV\n"
+  "boot=3 record=5 status=PU_SC_REMOVED_PREV\n"
+  "boot=3 record=6 status=PU_OK\n"
   "end\n");
  add_expected(log_entries,&log_count,PU_SC_REMOVED_PREV,old_hash,0);
  add_expected(log_entries,&log_count,PU_OK,old_hash,0);
@@ -1046,6 +1071,529 @@ static void case_kill_during_temp_write(void){
  puts("PASS: SIGKILL after partial target temp write recovers same as Scenario B");
 }
 
+#define FUZZ_RUN_COUNT 40u
+enum fuzz_kill_point {
+ FUZZ_KILL_BEFORE_TEMP=0,
+ FUZZ_KILL_PARTIAL_TEMP,
+ FUZZ_KILL_AFTER_WRITE_BEFORE_FSYNC,
+ FUZZ_KILL_AFTER_FSYNC_BEFORE_RENAME,
+ FUZZ_KILL_AFTER_RENAME,
+ FUZZ_KILL_AFTER_REPORT,
+ FUZZ_KILL_POINT_COUNT
+};
+static const char *const fuzz_kill_names[FUZZ_KILL_POINT_COUNT]={
+ "before-temp-file",
+ "partway-temp-write",
+ "after-write-before-fsync",
+ "after-fsync-before-rename",
+ "after-rename",
+ "after-report-written"
+};
+/* Fixed seed list for the crash fuzz. The kill point and partial write size
+ * are derived from each seed with the same deterministic xorshift32 routine,
+ * so every run repeats exactly. */
+static const uint32_t fuzz_seed_list[FUZZ_RUN_COUNT]={
+ 101u,103u,107u,109u,113u,127u,131u,137u,139u,149u,
+ 151u,157u,163u,167u,173u,179u,181u,191u,193u,197u,
+ 199u,211u,223u,227u,229u,233u,239u,241u,251u,257u,
+ 263u,269u,271u,277u,281u,283u,293u,307u,311u,313u
+};
+struct fuzz_plan { uint32_t seed; unsigned point; size_t partial_bytes; };
+static uint32_t fuzz_next_random(uint32_t *state){
+ uint32_t x=*state;
+ x^=x<<13; x^=x>>17; x^=x<<5;
+ *state=x;
+ return x;
+}
+static struct fuzz_plan fuzz_plan_for(uint32_t seed){
+ struct fuzz_plan plan;
+ uint32_t rng=seed;
+ plan.seed=seed;
+ plan.point=fuzz_next_random(&rng)%(uint32_t)FUZZ_KILL_POINT_COUNT;
+ plan.partial_bytes=1u+(size_t)(fuzz_next_random(&rng)%(uint32_t)(TARGET_RECORD_LEN-1u));
+ return plan;
+}
+static int fuzz_seed_known(uint32_t seed){
+ for(size_t i=0;i<FUZZ_RUN_COUNT;i++)if(fuzz_seed_list[i]==seed)return 1;
+ return 0;
+}
+static void fuzz_abort(uint32_t seed,const char *point,const char *what){
+ fprintf(stderr,"FUZZ FAIL seed=%u kill=%s invariant=%s\n",seed,point,what);
+ fflush(stderr);
+ abort();
+}
+static void fuzz_require(int ok,uint32_t seed,const char *point,const char *what){
+ if(!ok)fuzz_abort(seed,point,what);
+}
+struct all_name_list { char names[16][64]; size_t count; };
+static void collect_all_name(void *ctx,const char *name){
+ struct all_name_list *list=ctx;
+ assert(name&&*name);
+ size_t n=strlen(name);
+ assert(n<64);
+ assert(list->count<16);
+ memcpy(list->names[list->count],name,n+1);
+ list->count++;
+}
+static void list_all_names(const char *root,const char *rel,struct all_name_list *out){
+ memset(out,0,sizeof *out);
+ struct disk_update_io d;
+ init_io(&d,root);
+ assert(d.io.list_dir(d.io.ctx,rel,collect_all_name,out));
+ for(size_t i=1;i<out->count;i++){
+  char key[64];
+  memcpy(key,out->names[i],sizeof key);
+  size_t j=i;
+  while(j>0&&strcmp(out->names[j-1],key)>0){
+   memcpy(out->names[j],out->names[j-1],sizeof out->names[j]);
+   j--;
+  }
+  memcpy(out->names[j],key,sizeof key);
+ }
+}
+static void expect_dir_names(const char *root,const char *rel,
+ const char *const *expected,size_t expected_count){
+ struct all_name_list names;
+ list_all_names(root,rel,&names);
+ assert(names.count==expected_count);
+ for(size_t i=0;i<expected_count;i++)assert(!strcmp(names.names[i],expected[i]));
+}
+static int read_optional(const char *root,const char *rel,unsigned char *buf,size_t cap,size_t *got){
+ struct disk_update_io d;
+ init_io(&d,root);
+ *got=0;
+ int r=d.io.read_file(d.io.ctx,rel,buf,cap,got);
+ assert(r==0||r==1);
+ return r==1;
+}
+static void expect_raw_target(const char *root){
+ unsigned char buf[1024];
+ size_t got=0;
+ read_required(root,TARGET_PATH,buf,sizeof buf,&got);
+ assert(got==PAYLOAD_LEN);
+ assert(!memcmp(buf,old_payload,PAYLOAD_LEN));
+}
+static void expect_target_version(const char *root,const unsigned char *payload,uint32_t version){
+ unsigned char buf[1024];
+ size_t got=0;
+ read_required(root,TARGET_PATH,buf,sizeof buf,&got);
+ assert(got==TARGET_RECORD_LEN);
+ assert(!memcmp(buf,PERSIST_UPDATE_MAGIC,8));
+ assert(get_le32_bytes(buf+8)==version);
+ assert(get_le32_bytes(buf+12)==PAYLOAD_LEN);
+ unsigned char digest[32];
+ update_sha256(payload,PAYLOAD_LEN,digest);
+ assert(!memcmp(buf+16,digest,32));
+ assert(!memcmp(buf+PERSIST_UPDATE_HEADER_SIZE,payload,PAYLOAD_LEN));
+}
+static void append_text(char *out,size_t cap,size_t *pos,const char *text){
+ size_t n=strlen(text);
+ assert(*pos+n<cap);
+ memcpy(out+*pos,text,n);
+ *pos+=n;
+ out[*pos]=0;
+}
+static void append_line(char *out,size_t cap,size_t *pos,const char *fmt,...){
+ char line[256];
+ va_list ap;
+ va_start(ap,fmt);
+ int n=vsnprintf(line,sizeof line,fmt,ap);
+ va_end(ap);
+ assert(n>0&&(size_t)n<sizeof line);
+ append_text(out,cap,pos,line);
+}
+static size_t fuzz_validate_log(const char *root,uint32_t seed,const char *point,
+ struct persist_update_boot_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS]){
+ unsigned char raw[PERSIST_UPDATE_BOOT_LOG_CAP];
+ size_t raw_len=0;
+ read_required(root,PERSIST_UPDATE_BOOT_LOG_PATH,raw,sizeof raw,&raw_len);
+ fuzz_require(raw_len==PERSIST_UPDATE_BOOT_LOG_CAP,seed,point,"BOOT.LOG is 4096 complete bytes");
+ struct disk_update_io d;
+ init_io(&d,root);
+ size_t count=persist_update_boot_log_read(&d.io,entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                           workspace,sizeof workspace);
+ fuzz_require(count>0&&count<=PERSIST_UPDATE_BOOT_LOG_SLOTS,seed,point,"BOOT.LOG has complete records");
+ size_t observed=0;
+ int zero_seen=0;
+ for(size_t i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOTS;i++){
+  const unsigned char *slot=raw+i*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
+  int all_zero=1;
+  for(size_t j=0;j<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;j++)if(slot[j]){all_zero=0;break;}
+  if(all_zero){zero_seen=1;continue;}
+  fuzz_require(!zero_seen,seed,point,"BOOT.LOG slots are packed with no gap");
+  fuzz_require(!memcmp(slot,PERSIST_UPDATE_BOOT_LOG_MAGIC,8),seed,point,"BOOT.LOG slot magic is complete");
+  fuzz_require(get_le32_bytes(slot+8)==PERSIST_UPDATE_BOOT_LOG_VERSION,seed,point,"BOOT.LOG slot version is valid");
+  uint32_t seq=get_le32_bytes(slot+12);
+  uint32_t code=get_le32_bytes(slot+16);
+  uint32_t step=get_le32_bytes(slot+PERSIST_UPDATE_BOOT_LOG_STEP_OFFSET);
+  fuzz_require(seq==observed+1u,seed,point,"BOOT.LOG sequences are in order");
+  fuzz_require(code<=(uint32_t)PU_STATE_MISMATCH,seed,point,"BOOT.LOG code is valid");
+  fuzz_require(step>=1u,seed,point,"BOOT.LOG record has a process boot step");
+  uint32_t h=2166136261u;
+  for(size_t j=0;j<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;j++){
+   unsigned char b=(j>=28u&&j<32u)?0:slot[j];
+   h^=b;h*=16777619u;
+  }
+  fuzz_require(h==get_le32_bytes(slot+28),seed,point,"BOOT.LOG slot checksum is complete");
+  for(size_t j=PERSIST_UPDATE_BOOT_LOG_STEP_OFFSET+4u;j<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;j++)
+   fuzz_require(slot[j]==0,seed,point,"BOOT.LOG slot padding is complete");
+  struct persist_update_boot_entry e=entries[observed];
+  fuzz_require(e.sequence==seq&&e.boot_step==step&&(uint32_t)e.code==code,seed,point,"BOOT.LOG decoded entry matches raw slot");
+  fuzz_require(!memcmp(e.payload_hash,slot+20,8),seed,point,"BOOT.LOG decoded hash matches raw slot");
+  observed++;
+ }
+ fuzz_require(observed==count,seed,point,"BOOT.LOG holds only complete records in order");
+ uint32_t completed=0;
+ for(size_t i=0;i<count;i++){
+  if(is_selfcheck_event(entries[i].code)){
+   fuzz_require(entries[i].boot_step==completed+1u,seed,point,"self-check record has its process boot step");
+  }else{
+   completed++;
+   fuzz_require(entries[i].boot_step==completed,seed,point,"boot status record advances the process boot step");
+  }
+ }
+ return count;
+}
+static void fuzz_expect_report(const char *root,uint32_t seed,const char *point,
+ const struct persist_update_boot_entry *entries,size_t count,
+ enum persist_update_status status,enum persist_update_status selfcheck){
+ fuzz_require(count>0,seed,point,"report has a log history");
+ fuzz_require(entries[count-1].code==status,seed,point,"latest log record matches report status");
+ char expected[2048];
+ size_t pos=0;
+ append_text(expected,sizeof expected,&pos,"VORAMNIA BOOT REPORT\n");
+ append_text(expected,sizeof expected,&pos,"format=2\n");
+ append_line(expected,sizeof expected,&pos,"boot=%u\n",entries[count-1].boot_step);
+ append_line(expected,sizeof expected,&pos,"record=%u\n",entries[count-1].sequence);
+ append_line(expected,sizeof expected,&pos,"status=%s\n",persist_update_status_code_name(status));
+ append_line(expected,sizeof expected,&pos,"selfcheck=%s\n",persist_update_status_code_name(selfcheck));
+ append_line(expected,sizeof expected,&pos,"history=%zu\n",count);
+ for(size_t i=0;i<count;i++){
+  append_line(expected,sizeof expected,&pos,"boot=%u record=%u status=%s\n",
+              entries[i].boot_step,entries[i].sequence,
+              persist_update_status_code_name(entries[i].code));
+ }
+ append_text(expected,sizeof expected,&pos,"end\n");
+ fuzz_require(pos<=PERSIST_UPDATE_BOOT_REPORT_CAP,seed,point,"report fits its size cap");
+ unsigned char actual[PERSIST_UPDATE_BOOT_REPORT_CAP+1024u];
+ size_t got=0;
+ read_required(root,PERSIST_UPDATE_BOOT_REPORT_PATH,actual,sizeof actual,&got);
+ fuzz_require(got==pos&&!memcmp(actual,expected,pos),seed,point,"BOOT.RPT is complete and matches BOOT.LOG");
+ expect_absent(root,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH);
+}
+static const char *const fuzz_clean_names[]={"BOOT.LOG","BOOT.RPT"};
+static const char *const fuzz_apply_names[]={"BOOT.LOG","BOOT.RPT","BOOTX64.EFI.PST","PREV.BIN"};
+static const char *const fuzz_recovery_names[]={"APPLIED.MKR","BOOT.LOG","BOOT.RPT","PREV.BIN"};
+static const char *const fuzz_final_names[]={"APPLIED.MKR","BOOT.LOG","BOOT.RPT"};
+static const char *const fuzz_incoming_clean[]={"BOOTX64.EFI"};
+static const char *const fuzz_incoming_temp[]={"BOOTX64.EFI","BOOTX64.EFI.TMP"};
+static void fuzz_check_contents(const char *root,uint32_t seed,const char *point,
+ const struct fuzz_plan *plan,int phase){
+ expect_absent(root,PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH);
+ expect_absent(root,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+ if(phase==0){
+  if(plan->point==FUZZ_KILL_AFTER_REPORT){
+   expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_clean_names,2);
+   expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
+   expect_raw_target(root);
+   expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
+   expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
+   expect_absent(root,PERSIST_UPDATE_PREV_PATH);
+   expect_absent(root,TARGET_TEMP_PATH);
+  }else{
+   expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_apply_names,4);
+   int has_temp=plan->point==FUZZ_KILL_PARTIAL_TEMP||
+    plan->point==FUZZ_KILL_AFTER_WRITE_BEFORE_FSYNC||
+    plan->point==FUZZ_KILL_AFTER_FSYNC_BEFORE_RENAME;
+   expect_dir_names(root,"VORAMNIA/INCOMING",has_temp?fuzz_incoming_temp:fuzz_incoming_clean,
+                    has_temp?2u:1u);
+   assert_record_payload(root,PERSIST_UPDATE_STAGING_PATH,new_payload,PAYLOAD_LEN);
+   assert_record_payload(root,PERSIST_UPDATE_PREV_PATH,old_payload,PAYLOAD_LEN);
+   expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
+   if(plan->point==FUZZ_KILL_AFTER_RENAME){
+    expect_absent(root,TARGET_TEMP_PATH);
+    expect_target_version(root,new_payload,2);
+   }else{
+    expect_raw_target(root);
+    unsigned char full[TARGET_RECORD_LEN];
+    build_target_record_prefix(new_payload,PAYLOAD_LEN,full,sizeof full);
+    if(plan->point==FUZZ_KILL_BEFORE_TEMP){
+     expect_absent(root,TARGET_TEMP_PATH);
+    }else if(plan->point==FUZZ_KILL_PARTIAL_TEMP){
+     unsigned char buf[TARGET_RECORD_LEN];
+     size_t got=0;
+     assert(read_optional(root,TARGET_TEMP_PATH,buf,sizeof buf,&got));
+     fuzz_require(plan->partial_bytes>0&&plan->partial_bytes<TARGET_RECORD_LEN,seed,point,"partial temp length is partial");
+     fuzz_require(got==plan->partial_bytes&&!memcmp(buf,full,got),seed,point,"partial temp is an exact record prefix");
+     struct disk_update_io d;
+     init_io(&d,root);
+     size_t verify_len=0;
+     fuzz_require(persist_update_verify(&d.io,TARGET_TEMP_PATH,workspace,sizeof workspace,&verify_len)!=PU_OK,
+                  seed,point,"partial temp never verifies as a real record");
+    }else{
+     unsigned char buf[TARGET_RECORD_LEN];
+     size_t got=0;
+     assert(read_optional(root,TARGET_TEMP_PATH,buf,sizeof buf,&got));
+     fuzz_require(got==TARGET_RECORD_LEN&&!memcmp(buf,full,sizeof full),seed,point,"complete temp is the full new record");
+     struct disk_update_io d;
+     init_io(&d,root);
+     size_t verify_len=0;
+     fuzz_require(persist_update_verify(&d.io,TARGET_TEMP_PATH,workspace,sizeof workspace,&verify_len)==PU_OK&&
+                  verify_len==PAYLOAD_LEN,seed,point,"complete temp verifies as the new record");
+    }
+   }
+  }
+  return;
+ }
+ if(phase==1){
+  if(plan->point==FUZZ_KILL_AFTER_REPORT){
+   expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_clean_names,2);
+   expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
+   expect_raw_target(root);
+   expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
+   expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
+   expect_absent(root,PERSIST_UPDATE_PREV_PATH);
+   expect_absent(root,TARGET_TEMP_PATH);
+  }else{
+   expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_recovery_names,4);
+   expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
+   expect_target_version(root,old_payload,2);
+   assert_marker_payload(root,old_payload,PAYLOAD_LEN);
+   assert_record_payload(root,PERSIST_UPDATE_PREV_PATH,old_payload,PAYLOAD_LEN);
+   expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
+   expect_absent(root,TARGET_TEMP_PATH);
+  }
+  return;
+ }
+ if(plan->point==FUZZ_KILL_AFTER_REPORT){
+  expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_clean_names,2);
+  expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
+  expect_raw_target(root);
+  expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
+  expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
+  expect_absent(root,PERSIST_UPDATE_PREV_PATH);
+  expect_absent(root,TARGET_TEMP_PATH);
+ }else{
+  expect_dir_names(root,PERSIST_UPDATE_STAGING_DIR,fuzz_final_names,3);
+  expect_dir_names(root,"VORAMNIA/INCOMING",fuzz_incoming_clean,1);
+  expect_target_version(root,old_payload,2);
+  assert_marker_payload(root,old_payload,PAYLOAD_LEN);
+  expect_absent(root,PERSIST_UPDATE_PREV_PATH);
+  expect_absent(root,PERSIST_UPDATE_STAGING_PATH);
+  expect_absent(root,TARGET_TEMP_PATH);
+ }
+}
+static void fuzz_check_ok_and_target(const char *root,uint32_t seed,const char *point,
+ const struct fuzz_plan *plan,int phase,
+ const struct persist_update_boot_entry *entries,size_t count){
+ if(phase==0&&plan->point==FUZZ_KILL_AFTER_RENAME){
+  expect_target_version(root,new_payload,2);
+  expect_absent(root,PERSIST_UPDATE_MARKER_PATH);
+  assert_record_payload(root,PERSIST_UPDATE_STAGING_PATH,new_payload,PAYLOAD_LEN);
+ }
+ for(size_t i=0;i<count;i++){
+  if(entries[i].code==PU_OK){
+   fuzz_require(phase>=1&&plan->point!=FUZZ_KILL_AFTER_REPORT,seed,point,"PU_OK is reported only after recovery");
+   fuzz_require(!memcmp(entries[i].payload_hash,old_hash,8),seed,point,"PU_OK record hash matches target record");
+  }
+ }
+ if(phase>=1&&plan->point!=FUZZ_KILL_AFTER_REPORT){
+  unsigned char target[1024];
+  size_t got=0;
+  read_required(root,TARGET_PATH,target,sizeof target,&got);
+  fuzz_require(got==TARGET_RECORD_LEN,seed,point,"target record is complete");
+  unsigned char digest[32];
+  update_sha256(target+PERSIST_UPDATE_HEADER_SIZE,PAYLOAD_LEN,digest);
+  fuzz_require(!memcmp(target+16,digest,32),seed,point,"target record checksum matches payload");
+  fuzz_require(!memcmp(digest,old_hash,8),seed,point,"target payload is the restored old payload");
+  fuzz_require(!memcmp(entries[count-1].payload_hash,digest,8),seed,point,"final status hash matches target record");
+ }
+}
+static int child_boot_code(const char *root){
+ struct disk_update_io d;
+ init_io(&d,root);
+ size_t len=0;
+ enum persist_update_status selfcheck=PU_SC_CLEAN;
+ return (int)persist_update_boot_report(&d.io,TARGET_PATH,workspace,sizeof workspace,&len,&selfcheck);
+}
+static int child_boot_apply_fuzz(const char *root,unsigned point,size_t partial_bytes){
+ struct disk_update_io d;
+ init_io(&d,root);
+ switch((enum fuzz_kill_point)point){
+ case FUZZ_KILL_BEFORE_TEMP:
+  d.kill_before_write_path=TARGET_TEMP_PATH;
+  break;
+ case FUZZ_KILL_PARTIAL_TEMP:
+  d.kill_partial_write_path=TARGET_TEMP_PATH;
+  d.kill_partial_write_bytes=partial_bytes;
+  break;
+ case FUZZ_KILL_AFTER_WRITE_BEFORE_FSYNC:
+  d.kill_after_write_before_fsync_path=TARGET_TEMP_PATH;
+  break;
+ case FUZZ_KILL_AFTER_FSYNC_BEFORE_RENAME:
+  d.kill_before_rename_from=TARGET_TEMP_PATH;
+  d.kill_before_rename_to=TARGET_PATH;
+  break;
+ case FUZZ_KILL_AFTER_RENAME:
+  d.kill_after_rename_from=TARGET_TEMP_PATH;
+  d.kill_after_rename_to=TARGET_PATH;
+  break;
+ case FUZZ_KILL_AFTER_REPORT:
+  d.kill_after_rename_from=PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH;
+  d.kill_after_rename_to=PERSIST_UPDATE_BOOT_REPORT_PATH;
+  break;
+ default:
+  return 60;
+ }
+ size_t len=0;
+ enum persist_update_status selfcheck=PU_SC_CLEAN;
+ if(persist_update_boot_report(&d.io,TARGET_PATH,workspace,sizeof workspace,&len,&selfcheck)!=PU_NO_BACKUP)
+  return 61;
+ if(persist_update_write(&d.io,PERSIST_UPDATE_STAGING_PATH,new_payload,sizeof new_payload,
+                         workspace,sizeof workspace)!=PU_OK)return 62;
+ (void)persist_update_apply(&d.io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                            workspace,sizeof workspace,&len);
+ return 63;
+}
+static int spawn_child_code(const char *subcommand,const char *root){
+ pid_t pid=fork();
+ assert(pid>=0);
+ if(pid==0){
+  char *const args[]={self_exe,(char*)subcommand,(char*)root,0};
+  execv(self_exe,args);
+  _exit(127);
+ }
+ int status=0;
+ while(waitpid(pid,&status,0)<0){
+  if(errno!=EINTR)assert(0);
+ }
+ assert(WIFEXITED(status));
+ return WEXITSTATUS(status);
+}
+static void spawn_fuzz_killed_child(const char *root,unsigned point,size_t partial_bytes){
+ char point_arg[16],bytes_arg[32];
+ int n=snprintf(point_arg,sizeof point_arg,"%u",point);
+ assert(n>0&&(size_t)n<sizeof point_arg);
+ n=snprintf(bytes_arg,sizeof bytes_arg,"%zu",partial_bytes);
+ assert(n>0&&(size_t)n<sizeof bytes_arg);
+ pid_t pid=fork();
+ assert(pid>=0);
+ if(pid==0){
+  char *const args[]={self_exe,(char*)"boot-apply-fuzz",(char*)root,point_arg,bytes_arg,0};
+  execv(self_exe,args);
+  _exit(127);
+ }
+ int status=0;
+ while(waitpid(pid,&status,0)<0){
+  if(errno!=EINTR)assert(0);
+ }
+ assert(WIFSIGNALED(status));
+ assert(WTERMSIG(status)==SIGKILL);
+}
+static void fuzz_run_seed(const struct fuzz_plan *plan){
+ uint32_t seed=plan->seed;
+ const char *point=fuzz_kill_names[plan->point];
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ char tag[64];
+ int n=snprintf(tag,sizeof tag,"fuzz-%u",seed);
+ assert(n>0&&(size_t)n<sizeof tag);
+ make_root(root,sizeof root,tag);
+ prepare_raw(root);
+ spawn_fuzz_killed_child(root,plan->point,plan->partial_bytes);
+ struct expected_entry expected[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t expected_count=0;
+ add_expected_seq(expected,&expected_count,1u,PU_NO_BACKUP,zero_hash,0);
+ expect_boot_log(root,expected,expected_count);
+ struct persist_update_boot_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t count=fuzz_validate_log(root,seed,point,entries);
+ fuzz_expect_report(root,seed,point,entries,count,PU_NO_BACKUP,PU_SC_CLEAN);
+ fuzz_check_contents(root,seed,point,plan,0);
+ fuzz_check_ok_and_target(root,seed,point,plan,0,entries,count);
+ int st2=spawn_child_code("boot-code",root);
+ int st3=0;
+ if(plan->point==FUZZ_KILL_AFTER_REPORT){
+  fuzz_require(st2==(int)PU_NO_BACKUP,seed,point,"recovery boot after a report kill reports PU_NO_BACKUP");
+  add_expected_seq(expected,&expected_count,2u,PU_NO_BACKUP,zero_hash,0);
+  expect_boot_log(root,expected,expected_count);
+  count=fuzz_validate_log(root,seed,point,entries);
+  fuzz_expect_report(root,seed,point,entries,count,PU_NO_BACKUP,PU_SC_CLEAN);
+  fuzz_check_contents(root,seed,point,plan,1);
+  fuzz_check_ok_and_target(root,seed,point,plan,1,entries,count);
+  st3=spawn_child_code("boot-code",root);
+  fuzz_require(st3==(int)PU_NO_BACKUP,seed,point,"final boot after a report kill stays PU_NO_BACKUP");
+  add_expected_seq(expected,&expected_count,3u,PU_NO_BACKUP,zero_hash,0);
+  expect_boot_log(root,expected,expected_count);
+  count=fuzz_validate_log(root,seed,point,entries);
+  fuzz_expect_report(root,seed,point,entries,count,PU_NO_BACKUP,PU_SC_CLEAN);
+  fuzz_check_contents(root,seed,point,plan,2);
+  fuzz_check_ok_and_target(root,seed,point,plan,2,entries,count);
+ }else{
+  fuzz_require(st2==(int)PU_RESTORED_PREV,seed,point,"recovery boot reports PU_RESTORED_PREV");
+  add_expected_seq(expected,&expected_count,2u,PU_SC_REMOVED_ORPHAN_PST,old_hash,0);
+  add_expected_seq(expected,&expected_count,3u,PU_SC_KEPT_PREV_IN_USE,old_hash,0);
+  add_expected_seq(expected,&expected_count,4u,PU_RESTORED_PREV,old_hash,0);
+  expect_boot_log(root,expected,expected_count);
+  count=fuzz_validate_log(root,seed,point,entries);
+  fuzz_expect_report(root,seed,point,entries,count,PU_RESTORED_PREV,PU_SC_KEPT_PREV_IN_USE);
+  fuzz_check_contents(root,seed,point,plan,1);
+  fuzz_check_ok_and_target(root,seed,point,plan,1,entries,count);
+  st3=spawn_child_code("boot-code",root);
+  fuzz_require(st3==(int)PU_OK,seed,point,"final boot reports PU_OK");
+  add_expected_seq(expected,&expected_count,5u,PU_SC_REMOVED_PREV,old_hash,0);
+  add_expected_seq(expected,&expected_count,6u,PU_OK,old_hash,0);
+  expect_boot_log(root,expected,expected_count);
+  count=fuzz_validate_log(root,seed,point,entries);
+  fuzz_expect_report(root,seed,point,entries,count,PU_OK,PU_SC_REMOVED_PREV);
+  fuzz_check_contents(root,seed,point,plan,2);
+  fuzz_check_ok_and_target(root,seed,point,plan,2,entries,count);
+ }
+ char partial_buf[32];
+ if(plan->point==FUZZ_KILL_PARTIAL_TEMP){
+  n=snprintf(partial_buf,sizeof partial_buf,"%zu",plan->partial_bytes);
+  assert(n>0&&(size_t)n<sizeof partial_buf);
+ }else{
+  strcpy(partial_buf,"-");
+ }
+ printf("seed=%u kill=%s partial=%s boot2=%s boot3=%s\n",seed,point,partial_buf,
+        persist_update_status_code_name((enum persist_update_status)st2),
+        persist_update_status_code_name((enum persist_update_status)st3));
+ fflush(stdout);
+ remove_tree(root);
+}
+static int run_fuzz_plan_isolated(const struct fuzz_plan *plan){
+ fflush(stdout);
+ fflush(stderr);
+ pid_t pid=fork();
+ assert(pid>=0);
+ if(pid==0){
+  fuzz_run_seed(plan);
+  fflush(stdout);
+  _exit(0);
+ }
+ int status=0;
+ while(waitpid(pid,&status,0)<0){
+  if(errno!=EINTR)assert(0);
+ }
+ if(!WIFEXITED(status)||WEXITSTATUS(status)!=0){
+  fprintf(stderr,
+   "FAIL: crash fuzz seed=%u kill=%s broke an invariant; re-run alone with VORAMNIA_FUZZ_SEED=%u ./build/test_persist_update_process\n",
+   plan->seed,fuzz_kill_names[plan->point],plan->seed);
+  return 0;
+ }
+ return 1;
+}
+static int crash_fuzz(void){
+ unsigned seen[FUZZ_KILL_POINT_COUNT]={0};
+ for(size_t i=0;i<FUZZ_RUN_COUNT;i++){
+  struct fuzz_plan plan=fuzz_plan_for(fuzz_seed_list[i]);
+  seen[plan.point]++;
+  if(!run_fuzz_plan_isolated(&plan))return 0;
+ }
+ for(unsigned i=0;i<FUZZ_KILL_POINT_COUNT;i++)assert(seen[i]>0);
+ puts("PASS: crash fuzz killed 40 fixed seeds across all six points and held every invariant");
+ return 1;
+}
+
 int main(int argc,char **argv){
  make_payload(old_payload,sizeof old_payload,1);
  make_payload(new_payload,sizeof new_payload,7);
@@ -1056,6 +1604,25 @@ int main(int argc,char **argv){
   ssize_t n=readlink("/proc/self/exe",self_exe,sizeof self_exe-1u);
   if(n>0)self_exe[n]=0;
   else assert(realpath(argv[0],self_exe)!=0);
+  const char *seed_env=getenv("VORAMNIA_FUZZ_SEED");
+  if(seed_env&&*seed_env){
+   char *end=0;
+   errno=0;
+   unsigned long value=strtoul(seed_env,&end,10);
+   if(errno||!end||*end||!value||value>0xffffffffUL){
+    fprintf(stderr,"invalid VORAMNIA_FUZZ_SEED=%s\n",seed_env);
+    return 2;
+   }
+   uint32_t seed=(uint32_t)value;
+   if(!fuzz_seed_known(seed)){
+    fprintf(stderr,"unknown fuzz seed %u; use one seed from the fixed list\n",seed);
+    return 2;
+   }
+   struct fuzz_plan plan=fuzz_plan_for(seed);
+   if(!run_fuzz_plan_isolated(&plan))return 1;
+   printf("PASS: crash fuzz seed=%u kill=%s\n",seed,fuzz_kill_names[plan.point]);
+   return 0;
+  }
   scenario_a();
   scenario_b();
   scenario_c();
@@ -1065,16 +1632,29 @@ int main(int argc,char **argv){
   case_torn_boot_report();
   case_bad_middle_log_slot();
   case_kill_during_temp_write();
-  puts("PASS: persistent process harness proves four staging scenarios and five torn-write cases using real directory-backed files and separate child processes");
+  if(!crash_fuzz())return 1;
+  puts("PASS: persistent process harness proves four staging scenarios, five torn-write cases, and the 40-seed crash fuzz using real directory-backed files and separate child processes");
   return 0;
  }
  if(argc==3){
   if(!strcmp(argv[1],"boot"))return child_boot(argv[2]);
+  if(!strcmp(argv[1],"boot-code"))return child_boot_code(argv[2]);
   if(!strcmp(argv[1],"boot-apply"))return child_boot_apply(argv[2]);
   if(!strcmp(argv[1],"boot-apply-rollback-ready"))return child_boot_apply_rollback_ready(argv[2]);
   if(!strcmp(argv[1],"boot-apply-crash"))return child_boot_apply_crash(argv[2]);
   if(!strcmp(argv[1],"boot-apply-crash-partial"))return child_boot_apply_crash_partial(argv[2]);
  }
- fprintf(stderr,"usage: %s [boot|boot-apply|boot-apply-crash|boot-apply-crash-partial|boot-apply-rollback-ready <root>]\n",argv[0]);
+ if(argc==5&&!strcmp(argv[1],"boot-apply-fuzz")){
+  char *end=0;
+  errno=0;
+  unsigned long point=strtoul(argv[3],&end,10);
+  if(errno||!end||*end||point>=(unsigned long)FUZZ_KILL_POINT_COUNT)return 64;
+  end=0;
+  errno=0;
+  unsigned long partial_bytes=strtoul(argv[4],&end,10);
+  if(errno||!end||*end||!partial_bytes||partial_bytes>=TARGET_RECORD_LEN)return 65;
+  return child_boot_apply_fuzz(argv[2],(unsigned)point,(size_t)partial_bytes);
+ }
+ fprintf(stderr,"usage: %s [boot|boot-code|boot-apply|boot-apply-crash|boot-apply-crash-partial|boot-apply-rollback-ready <root> | boot-apply-fuzz <root> <point> <partial-bytes>]\n",argv[0]);
  return 2;
 }

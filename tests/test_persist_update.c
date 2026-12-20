@@ -229,6 +229,7 @@ static void put_boot_log_slots(uint32_t first_seq,uint32_t count,enum persist_up
   put_le32_bytes(slot+8,PERSIST_UPDATE_BOOT_LOG_VERSION);
   put_le32_bytes(slot+12,first_seq+i);
   put_le32_bytes(slot+16,(uint32_t)code);
+  put_le32_bytes(slot+PERSIST_UPDATE_BOOT_LOG_STEP_OFFSET,i+1u);
   uint32_t h=2166136261u;
   for(size_t j=0;j<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;j++){
    h^=slot[j];h*=16777619u;
@@ -1139,12 +1140,13 @@ int main(void){
  assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
  assert(selfcheck_code==PU_SC_CLEAN);
  expect_report("VORAMNIA BOOT REPORT\n"
-               "format=1\n"
+               "format=2\n"
                "boot=1\n"
+               "record=1\n"
                "status=PU_OK\n"
                "selfcheck=PU_SC_CLEAN\n"
                "history=1\n"
-               "boot=1 status=PU_OK\n"
+               "boot=1 record=1 status=PU_OK\n"
                "end\n");
  puts("PASS: persistent boot report clean boot writes full report");
 
@@ -1159,9 +1161,9 @@ int main(void){
  {
   char expected[512];size_t pos=0;
   pos+=(size_t)snprintf(expected+pos,sizeof expected-pos,
-   "VORAMNIA BOOT REPORT\nformat=1\nboot=9\nstatus=PU_OK\nselfcheck=PU_SC_CLEAN\nhistory=8\n");
+   "VORAMNIA BOOT REPORT\nformat=2\nboot=9\nrecord=9\nstatus=PU_OK\nselfcheck=PU_SC_CLEAN\nhistory=8\n");
   for(unsigned s=2;s<=9;s++)
-   pos+=(size_t)snprintf(expected+pos,sizeof expected-pos,"boot=%u status=PU_OK\n",s);
+   pos+=(size_t)snprintf(expected+pos,sizeof expected-pos,"boot=%u record=%u status=PU_OK\n",s,s);
   snprintf(expected+pos,sizeof expected-pos,"end\n");
   expect_report(expected);
  }
@@ -1182,13 +1184,14 @@ int main(void){
   assert(!find(PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH));
   char text[PERSIST_UPDATE_BOOT_REPORT_CAP+1];
   memcpy(text,rpt->data,rpt->len);text[rpt->len]=0;
-  assert(strstr(text,"boot=4000000010\n")!=0);
+  assert(strstr(text,"boot=9\nrecord=4000000010\n")!=0);
   assert(strstr(text,"status=PU_ROLLBACK_BACKUP_MISMATCH\n")!=0);
   assert(strstr(text,"selfcheck=PU_SC_KEPT_PREV_IN_USE\n")!=0);
-  assert(strstr(text,"history=7\n")!=0);
-  assert(strstr(text,"boot=4000000002 ")==0);
-  assert(strstr(text,"boot=4000000003 status=PU_ROLLBACK_BACKUP_MISMATCH\n")!=0);
-  assert(strstr(text,"boot=4000000010 status=PU_ROLLBACK_BACKUP_MISMATCH\nend\n")!=0);
+  assert(strstr(text,"history=6\n")!=0);
+  assert(strstr(text,"record=4000000002 ")==0);
+  assert(strstr(text,"record=4000000003 ")==0);
+  assert(strstr(text,"boot=5 record=4000000004 status=PU_ROLLBACK_BACKUP_MISMATCH\n")!=0);
+  assert(strstr(text,"boot=9 record=4000000010 status=PU_ROLLBACK_BACKUP_MISMATCH\nend\n")!=0);
   for(size_t i=0;i<rpt->len;i++)assert(rpt->data[i]==9||rpt->data[i]==10||
    (rpt->data[i]>=32&&rpt->data[i]<=126));
  }
@@ -1206,12 +1209,13 @@ int main(void){
  assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
  assert(selfcheck_code==PU_SC_CLEAN);
  expect_report("VORAMNIA BOOT REPORT\n"
-               "format=1\n"
+               "format=2\n"
                "boot=1\n"
+               "record=1\n"
                "status=PU_OK\n"
                "selfcheck=PU_SC_CLEAN\n"
                "history=1\n"
-               "boot=1 status=PU_OK\n"
+               "boot=1 record=1 status=PU_OK\n"
                "end\n");
  puts("PASS: persistent boot report torn report overwritten cleanly");
 
@@ -1241,14 +1245,15 @@ int main(void){
  assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_ROLLED_BACK);
  assert(selfcheck_code==PU_SC_KEPT_PREV_IN_USE);
  expect_report("VORAMNIA BOOT REPORT\n"
-               "format=1\n"
-               "boot=3\n"
+               "format=2\n"
+               "boot=1\n"
+               "record=3\n"
                "status=PU_ROLLED_BACK\n"
                "selfcheck=PU_SC_KEPT_PREV_IN_USE\n"
                "history=3\n"
-               "boot=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
-               "boot=2 status=PU_SC_KEPT_PREV_IN_USE\n"
-               "boot=3 status=PU_ROLLED_BACK\n"
+               "boot=1 record=1 status=PU_SC_REMOVED_ORPHAN_PST\n"
+               "boot=1 record=2 status=PU_SC_KEPT_PREV_IN_USE\n"
+               "boot=1 record=3 status=PU_ROLLED_BACK\n"
                "end\n");
  puts("PASS: persistent boot report after rollback shows rollback code");
 
@@ -1259,25 +1264,27 @@ int main(void){
  assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
  assert(selfcheck_code==PU_SC_CLEAN);
  expect_report("VORAMNIA BOOT REPORT\n"
-               "format=1\n"
+               "format=2\n"
                "boot=1\n"
+               "record=1\n"
                "status=PU_OK\n"
                "selfcheck=PU_SC_CLEAN\n"
                "history=1\n"
-               "boot=1 status=PU_OK\n"
+               "boot=1 record=1 status=PU_OK\n"
                "end\n");
  put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
  put_marker(payload_a,sizeof payload_a);
  assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
  assert(selfcheck_code==PU_SC_CLEAN);
  expect_report("VORAMNIA BOOT REPORT\n"
-               "format=1\n"
+               "format=2\n"
                "boot=2\n"
+               "record=2\n"
                "status=PU_OK\n"
                "selfcheck=PU_SC_CLEAN\n"
                "history=2\n"
-               "boot=1 status=PU_OK\n"
-               "boot=2 status=PU_OK\n"
+               "boot=1 record=1 status=PU_OK\n"
+               "boot=2 record=2 status=PU_OK\n"
                "end\n");
  puts("PASS: persistent boot report two boots in a row correct history");
 
@@ -1383,13 +1390,14 @@ int main(void){
  find(PERSIST_UPDATE_MARKER_PATH)->data[12]^=0x01;
  assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_STATE_MISMATCH);
  expect_report("VORAMNIA BOOT REPORT\n"
-               "format=1\n"
+               "format=2\n"
                "boot=1\n"
+               "record=1\n"
                "status=PU_STATE_MISMATCH\n"
                "selfcheck=PU_STATE_MISMATCH\n"
                "mismatch=APPLIED.MKR stale (target hash differs)\n"
                "history=1\n"
-               "boot=1 status=PU_STATE_MISMATCH\n"
+               "boot=1 record=1 status=PU_STATE_MISMATCH\n"
                "end\n");
  log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
                                         workspace,sizeof workspace);
@@ -1432,12 +1440,13 @@ int main(void){
  assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
  assert(selfcheck_code==PU_SC_CLEAN);
  expect_report("VORAMNIA BOOT REPORT\n"
-               "format=1\n"
+               "format=2\n"
                "boot=1\n"
+               "record=1\n"
                "status=PU_OK\n"
                "selfcheck=PU_SC_CLEAN\n"
                "history=1\n"
-               "boot=1 status=PU_OK\n"
+               "boot=1 record=1 status=PU_OK\n"
                "end\n");
  puts("PASS: persistent consistency clean set passes all checks with no code change");
 

@@ -11,10 +11,15 @@ struct disk_update_io {
  char root[DISK_UPDATE_IO_PATH_CAP];
  const char *kill_before_rename_from;
  const char *kill_before_rename_to;
- /* Test-only crash hook: write this many bytes to this exact path, then
-  * raise SIGKILL before fsync/close. The path stays a partial file. */
+ /* Test-only crash hooks: raise SIGKILL before creating this exact path,
+  * partway through writing it, or after writing it but before fsync. */
+ const char *kill_before_write_path;
  const char *kill_partial_write_path;
  size_t kill_partial_write_bytes;
+ const char *kill_after_write_before_fsync_path;
+ /* Test-only crash hook: raise SIGKILL after this rename completes. */
+ const char *kill_after_rename_from;
+ const char *kill_after_rename_to;
  struct signed_update_io io;
 };
 

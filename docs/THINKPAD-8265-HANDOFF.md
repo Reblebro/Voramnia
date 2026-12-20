@@ -322,7 +322,10 @@ codes, and `PU_STATE_MISMATCH`. Each slot is little-endian:
   bytes `28..31` treated as zero.
 - Bytes `32..127`: ASCII mismatch detail for a `PU_STATE_MISMATCH` slot,
   zero-filled when the slot has no detail.
-- Bytes `128..511`: zero padding. The checksum covers bytes `32..127` too.
+- Bytes `128..131`: uint32 process boot step. This is `1` for the first
+  process boot and increases once per boot status record. Self-check event
+  records share the process boot step of the boot that wrote them.
+- Bytes `132..511`: zero padding. The checksum covers bytes `32..127` too.
 
 For a mismatch boot, the detail bytes hold the exact message
 `mismatch=<record> stale (<reason>)` without a newline. Other slots leave these
@@ -359,13 +362,14 @@ The exact layout is:
 
 ```text
 VORAMNIA BOOT REPORT
-format=1
-boot=<sequence>
+format=2
+boot=<step>
+record=<log-record>
 status=<code>
 selfcheck=<code>
 mismatch=<record> stale (<reason>)
 history=N
-boot=<seq> status=<code>
+boot=<step> record=<log-record> status=<code>
 ...
 end
 ```
@@ -377,27 +381,30 @@ stored in `BOOT.LOG`. Example mismatch report:
 
 ```text
 VORAMNIA BOOT REPORT
-format=1
+format=2
 boot=1
+record=1
 status=PU_STATE_MISMATCH
 selfcheck=PU_STATE_MISMATCH
 mismatch=APPLIED.MKR stale (target missing)
 history=1
-boot=1 status=PU_STATE_MISMATCH
+boot=1 record=1 status=PU_STATE_MISMATCH
 end
 ```
 
-The first line is exactly `VORAMNIA BOOT REPORT`. `format=1` is the report
-format number. `boot=<sequence>` is the same sequence number the final boot
-status slot used in `BOOT.LOG`. `status=<code>` is the final boot status code
-and `selfcheck=<code>` is the self-check code from that boot, or
-`PU_STATE_MISMATCH` when the consistency check blocked the self-check.
-`history=N` gives the number of history lines after it. Each history line has
-the form `boot=<seq> status=<code>`, oldest first, taken from the valid entries
-in the boot log ring. Up to 8 history lines are emitted; the current boot's
-final status slot is included (and is last). Self-check event slots in the ring
-also appear as history lines with their `PU_SC_*` codes. `end` is the last
-line.
+The first line is exactly `VORAMNIA BOOT REPORT`. `format=2` is the report
+format number. `boot=<step>` is the process boot step: boot 1 of the sequence
+is `boot=1`, boot 2 is `boot=2`, and so on. `record=<log-record>` keeps the
+same sequence number the final boot status slot used in `BOOT.LOG`. Each
+history line has the form `boot=<step> record=<log-record> status=<code>`,
+oldest first, taken from the valid entries in the boot log ring. Self-check
+event slots share the process boot step of the boot that wrote them, so a
+self-check record on boot 2 shows `boot=2 record=<log-record> status=PU_SC_*`.
+`status=<code>` is the final boot status code and `selfcheck=<code>` is the
+self-check code from that boot, or `PU_STATE_MISMATCH` when the consistency
+check blocked the self-check. `history=N` gives the number of history lines
+after it. Up to 8 history lines are emitted; the current boot's final status
+slot is included (and is last). `end` is the last line.
 
 There are no binary fields. The report contains only these fixed words,
 numbers, and code names; it never contains secrets or file contents. The file
@@ -471,15 +478,17 @@ compile these files or the harness.
 
 `tests/test_persist_update_process.c` builds one binary,
 `build/test_persist_update_process`. Running it with no arguments runs all
-four scenarios and the five torn-write cases below. Each boot step is a
-separate exec'd child process of the same binary, so no memory state survives
-between boots; the only shared state is the real files in the scenario temp
-directory. The internal subcommands, each performing one boot step on a temp
-root, are `boot <root>`, `boot-apply <root>`, `boot-apply-rollback-ready
-<root>`, `boot-apply-crash <root>`, and `boot-apply-crash-partial <root>`.
-The parent checks child exit status; the crash steps must end by signal
-`SIGKILL`. Each scenario uses a fresh `/tmp/voramnia-persist-process-<tag>-XXXXXX`
-directory and removes it after its assertions.
+four scenarios, the five torn-write cases, and the 40-seed crash fuzz below.
+Each boot step is a separate exec'd child process of the same binary, so no
+memory state survives between boots; the only shared state is the real files
+in the scenario temp directory. The internal subcommands, each performing one
+boot step on a temp root, are `boot <root>`, `boot-code <root>`, `boot-apply
+<root>`, `boot-apply-rollback-ready <root>`, `boot-apply-crash <root>`,
+`boot-apply-crash-partial <root>`, and `boot-apply-fuzz <root> <point>
+<partial-bytes>`. The parent checks child exit status; the crash steps must
+end by signal `SIGKILL`. Each scenario uses a fresh
+`/tmp/voramnia-persist-process-<tag>-XXXXXX` directory and removes it after
+its assertions.
 
 Invocation:
 
@@ -490,13 +499,14 @@ cd Voramnia
 
 The normal full test build compiles and runs it by `make test` (the same
 flagged `test` command used for the rest of the suite), after the in-memory
-and fault-injection tests. The harness always prints a labelled final
-`BOOT.RPT` for each scenario and torn-write case. The heading gives the
-process boot count and the final status of each process boot, so history
-records cannot be confused with process boot numbers. Set
-`VORAMNIA_SHOW_SCENARIO_LOGS=1` to also print the final `BOOT.LOG` dump for
-each case. The harness is in the host `test` target only and is not part of
-`all`, `build/EFI/BOOT/BOOTX64.EFI`, or `build/voramnia.img`.
+and fault-injection tests. The harness prints one labelled final `BOOT.RPT`
+for each scenario and torn-write case. Each block has its own header line
+naming the scenario, such as `=== Scenario B: 3 process boots; step
+1=PU_NO_BACKUP, step 2=PU_RESTORED_PREV, step 3=PU_OK ===`, followed by
+`--- final BOOT.RPT ---`. Set `VORAMNIA_SHOW_SCENARIO_LOGS=1` to also print
+`--- final BOOT.LOG ---` and the final `BOOT.LOG` dump for each case. The
+harness is in the host `test` target only and is not part of `all`,
+`build/EFI/BOOT/BOOTX64.EFI`, or `build/voramnia.img`.
 
 The four scenarios:
 
@@ -546,17 +556,18 @@ the harness asserts one such record per boot in order: Scenario A `PU_OK`,
 `PU_OK`, `PU_ROLLED_BACK`, `PU_OK`; Scenario D `PU_OK`, `PU_STATE_MISMATCH`,
 `PU_STATE_MISMATCH`.
 
-`boot=N` in `BOOT.RPT` and `BOOT.LOG` is the log record number, not the
-process boot step. A self-check can write one or more `PU_SC_*` event records
-before the final status record for the same process boot. Reports do not
-accumulate across scenarios: each scenario starts in its own temp directory
-with no log or report. For example, Scenario B has three process boots and
-six log records: process boot 1 writes record 1 `PU_NO_BACKUP`; process boot 2
-writes self-check records 2 `PU_SC_REMOVED_ORPHAN_PST` and 3
-`PU_SC_KEPT_PREV_IN_USE`, then final record 4 `PU_RESTORED_PREV`; process boot
-3 writes self-check record 5 `PU_SC_REMOVED_PREV`, then final record 6 `PU_OK`.
-The harness prints the final report for each scenario with this process-boot
-summary in its heading.
+Reports do not accumulate across scenarios: each scenario starts in its own
+temp directory with no log or report. `BOOT.RPT` now reads in process steps:
+`boot=<step>` is the process boot step and `record=<log-record>` keeps the
+`BOOT.LOG` sequence number. A self-check can write one or more `PU_SC_*`
+event records before the final status record for the same process boot; those
+records carry the same process boot step. For example, Scenario B has three
+process boots and six log records. Process boot 1 writes record 1
+`PU_NO_BACKUP` (`boot=1 record=1`). Process boot 2 writes self-check records
+2 `PU_SC_REMOVED_ORPHAN_PST`, 3 `PU_SC_KEPT_PREV_IN_USE`, and final record 4
+`PU_RESTORED_PREV`, all with `boot=2`. Process boot 3 writes self-check record
+5 `PU_SC_REMOVED_PREV` and final record 6 `PU_OK`, both with `boot=3`. Its
+final report headline is `boot=3` and `record=6`.
 
 The five torn-write cases use the same child-process harness and assert the
 exact `BOOT.RPT` bytes and `BOOT.LOG` dump after the test boot:
@@ -569,21 +580,23 @@ exact `BOOT.RPT` bytes and `BOOT.LOG` dump after the test boot:
    log is again 4096 bytes and slot 3 holds sequence 3.
 3. **Full `BOOT.LOG` wrap.** Eight clean child boots fill all eight slots.
    A ninth boot writes sequence 9 into slot 1, replacing the oldest sequence
-   1. The log dump and report both list sequences 2 through 9 oldest-first,
-   and the report has `boot=9`, `status=PU_OK`, `selfcheck=PU_SC_CLEAN`, and
-   `history=8` with those eight lines.
+   1. The log dump and report both list records 2 through 9 oldest-first with
+   process steps 2 through 9, and the report has `boot=9`, `record=9`,
+   `status=PU_OK`, `selfcheck=PU_SC_CLEAN`, and `history=8` with those eight
+   lines.
 4. **Torn `BOOT.RPT` temp.** The parent leaves a partial `BOOT.RPT.TMP` with
    fake content and no final `BOOT.RPT`, then boots. The leftover temp is
    removed by the self-check and logged as `PU_SC_REMOVED_TMP`; the boot writes
-   a complete report with `boot=2`, `status=PU_OK`,
-   `selfcheck=PU_SC_REMOVED_TMP`, and history `PU_SC_REMOVED_TMP`, `PU_OK`.
-   The final temp file is absent, and the fake temp content never appears in
-   the report.
+   a complete report with `boot=1`, `record=2`, `status=PU_OK`,
+   `selfcheck=PU_SC_REMOVED_TMP`, and history lines `boot=1 record=1
+   status=PU_SC_REMOVED_TMP` and `boot=1 record=2 status=PU_OK`. The final temp
+   file is absent, and the fake temp content never appears in the report.
 5. **Bad middle `BOOT.LOG` slot.** Four clean child boots fill records 1 to 4;
    the parent corrupts the magic of the middle slot holding sequence 2. The
-   next boot skips that slot, keeps valid records in order, writes sequence 5,
-   and reports `boot=5`, `status=PU_OK`, `selfcheck=PU_SC_CLEAN`, and history
-   `boot=1`, `boot=3`, `boot=4`, `boot=5`.
+   next boot skips that slot, keeps valid records in order, writes sequence 5
+   as process boot step 5, and reports `boot=5`, `record=5`, `status=PU_OK`,
+   `selfcheck=PU_SC_CLEAN`, and history `boot=1 record=1`, `boot=3 record=3`,
+   `boot=4 record=4`, `boot=5 record=5`.
 6. **SIGKILL during a temp write.** Process boot 1 starts from the same raw
    legacy target as Scenario B, writes the new `.PST`, saves and verifies
    `PREV.BIN`, then the host disk `write_file` callback writes only 64 bytes of
@@ -593,6 +606,63 @@ exact `BOOT.RPT` bytes and `BOOT.LOG` dump after the test boot:
    process boot 3 reaches `PU_OK`, with the same exact reports and log records
    as Scenario B. The partial-write kill hook is test-only in
    `tests/disk_update_io.c`.
+
+### 40-seed crash fuzz (host only)
+
+The process harness also runs 40 crash cases from a fixed seed list. Each
+seed is expanded with the same deterministic xorshift32 routine to choose one
+of six kill points and, for the partial point, a partial write size from `1`
+to `303` bytes. The fixed list and mapping are in
+`tests/test_persist_update_process.c`, so every run repeats exactly. It prints
+one table line per seed:
+
+```text
+seed=<n> kill=<point> partial=<bytes|-> boot2=<code> boot3=<code>
+```
+
+Each run starts with the raw legacy target used by Scenario B. Child process
+boot 1 reports `PU_NO_BACKUP`, stages `BOOTX64.EFI.PST`, saves `PREV.BIN`, and
+starts the apply. The test-only disk callbacks raise `SIGKILL` at one of the
+six points: `before-temp-file`, `partway-temp-write`,
+`after-write-before-fsync`, `after-fsync-before-rename`, `after-rename`, or
+`after-report-written`. The parent then starts child process boot 2 and boot 3
+and checks these invariants after the kill, after boot 2, and after boot 3:
+
+- The staging directory is one of the allowed states: only log and report;
+  log, report, `.PST`, and `PREV.BIN`; log, report, marker, and `PREV.BIN` after
+  restore; or log, report, and marker after the final boot.
+- A partial target temp file is an exact record prefix and never verifies as a
+  real record. A complete temp file verifies as the new record. Recovery boot
+  2 deletes any leftover temp and keeps the target valid.
+- `BOOT.RPT` is either the old complete report or the new complete report. At
+  every phase it must match the full `format=2` report built from the valid
+  `BOOT.LOG` records, and `BOOT.RPT.TMP` must be absent.
+- `BOOT.LOG` is 4096 bytes and holds only complete records in sequence order,
+  with valid magic, version, checksum, process boot step, and zero padding.
+- `PU_OK` appears only after recovery and only when the target record verifies
+  with the recorded payload hash. After `after-rename`, the new target record
+  matches the staged `.PST` record hash; no `PU_OK` is recorded for it until a
+  later boot verifies the restored target.
+- The five apply kill points recover with boot 2 `PU_RESTORED_PREV` and boot 3
+  `PU_OK`. `after-report-written` leaves boot 2 and boot 3 at `PU_NO_BACKUP`.
+
+The normal harness stops at the first broken invariant and names the seed, for
+example:
+
+```text
+FAIL: crash fuzz seed=101 kill=partway-temp-write broke an invariant; re-run alone with VORAMNIA_FUZZ_SEED=101 ./build/test_persist_update_process
+```
+
+Re-run one case from the fixed list alone:
+
+```sh
+cd Voramnia
+VORAMNIA_FUZZ_SEED=101 ./build/test_persist_update_process
+```
+
+The seed must be one of the 40 fixed seeds. Any other value exits with status
+2. When the switch is set, the harness runs only that one fuzz case and prints
+its table line and a PASS line.
 
 Still unverified on real hardware: physical PCIe link and DMA completion,
 real firmware ALIVE and shutdown, hardware RX_POINTERS timing, RF-kill

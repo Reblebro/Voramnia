@@ -129,6 +129,10 @@ static int disk_write(void *ctx,const char *path,const unsigned char *buf,size_t
  struct disk_update_io *d=ctx;
  char full[DISK_UPDATE_IO_PATH_CAP];
  if(!d||(!buf&&len)||!join_rel(d->root,path,full,sizeof full))return 0;
+ if(d->kill_before_write_path&&!strcmp(path,d->kill_before_write_path)){
+  raise(SIGKILL);
+  return 0;
+ }
  if(!ensure_parent_dirs(d->root,full))return 0;
  int fd=open(full,O_WRONLY|O_CREAT|O_TRUNC,0644);
  if(fd<0)return 0;
@@ -163,6 +167,11 @@ static int disk_write(void *ctx,const char *path,const unsigned char *buf,size_t
   }
   off+=(size_t)w;
  }
+ if(d->kill_after_write_before_fsync_path&&
+    !strcmp(path,d->kill_after_write_before_fsync_path)){
+  raise(SIGKILL);
+  return 0;
+ }
  if(ok&&!fsync_fd(fd))ok=0;
  if(close(fd)!=0)ok=0;
  if(ok&&!fsync_parent(full))ok=0;
@@ -194,6 +203,11 @@ static int disk_rename(void *ctx,const char *from,const char *to){
  if(rename(src,dst)!=0)return 0;
  if(!fsync_parent(src))return 0;
  if(strcmp(src,dst)!=0&&!fsync_parent(dst))return 0;
+ if(d->kill_after_rename_to&&!strcmp(to,d->kill_after_rename_to)&&
+    (!d->kill_after_rename_from||!strcmp(from,d->kill_after_rename_from))){
+  raise(SIGKILL);
+  return 0;
+ }
  return 1;
 }
 
