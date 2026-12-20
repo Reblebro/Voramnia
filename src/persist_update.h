@@ -89,19 +89,30 @@
  * an unneeded PREV.BIN when the target is current and complete are removed in
  * that order, each step only when the prior step succeeded. PREV.BIN is never
  * removed when the target is unverified or when this boot restored/rolled back
- * to it or refused a rollback request while protecting it. Unexpected files
- * are left alone and reported. Every removal and refusal is logged to BOOT.LOG
- * with its PU_SC_* code. Self-check is skipped while a mismatch is active, so
- * no file is removed.
+ * to it or refused a rollback request while protecting it. On a boot that
+ * upgrades a format=1 report or preserves an unknown report format, PREV.BIN
+ * is also left unchanged for that boot. Unexpected files are left alone and
+ * reported. Every removal and refusal is logged to BOOT.LOG with its PU_SC_*
+ * code. Self-check is skipped while a mismatch is active, so no file is
+ * removed.
  *
- * After the final boot status slot is appended, boot rewrites
- * VORAMNIA/STAGING/BOOT.RPT as ASCII lines through BOOT.RPT.TMP and rename.
- * The report is at most 512 bytes; if the eight-line history from BOOT.LOG is
- * too long, the oldest history lines are dropped first. Report `boot` numbers
- * are process boot steps; `record` keeps the BOOT.LOG sequence number. A
- * mismatch report has one extra line `mismatch=<record> stale (<reason>)`
- * after selfcheck. A report write failure leaves the old report and boot
- * result unchanged. */
+ * After the final boot status slot is appended, boot inspects BOOT.RPT, then
+ * rewrites it as ASCII lines through BOOT.RPT.TMP and rename. A format=2
+ * report is ignored for history and rewritten from the valid BOOT.LOG entries
+ * exactly as before. A format=1 report keeps its readable history lines in
+ * order and writes format=2 with the current entry added; its old history
+ * `boot` value is kept as `record`, and the new entry gets `record` from the
+ * log. A damaged format=1 report keeps complete lines read before the damage
+ * and writes one truncation detail in the final BOOT.LOG slot. An unknown
+ * format value is not parsed: BOOT.RPT is renamed to BOOT.RPT.OLD before any
+ * new report write, one detail is logged, and the new report uses BOOT.LOG
+ * only. A new format=2 report is at most 512 bytes and drops the oldest
+ * lines first; a format=1 upgrade report may be up to 1024 bytes to keep the
+ * eight old history lines plus the current entry. Report `boot` numbers are
+ * process boot steps; `record` keeps the BOOT.LOG sequence number. A mismatch
+ * report has one extra line `mismatch=<record> stale (<reason>)` after
+ * selfcheck. A report write failure leaves the old report and boot result
+ * unchanged. */
 #define PERSIST_UPDATE_HEADER_SIZE 48u
 #define PERSIST_UPDATE_MAGIC "VORASTG1"
 #define PERSIST_UPDATE_VERSION 2u
@@ -130,6 +141,7 @@
 #define PERSIST_UPDATE_BOOT_LOG_CAP (PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE * PERSIST_UPDATE_BOOT_LOG_SLOTS)
 #define PERSIST_UPDATE_BOOT_REPORT_PATH "VORAMNIA/STAGING/BOOT.RPT"
 #define PERSIST_UPDATE_BOOT_REPORT_TEMP_PATH "VORAMNIA/STAGING/BOOT.RPT.TMP"
+#define PERSIST_UPDATE_BOOT_REPORT_OLD_PATH "VORAMNIA/STAGING/BOOT.RPT.OLD"
 #define PERSIST_UPDATE_BOOT_REPORT_FORMAT 2u
 #define PERSIST_UPDATE_BOOT_REPORT_CAP 512u
 #define PERSIST_UPDATE_BOOT_REPORT_MAX_HISTORY 8u
