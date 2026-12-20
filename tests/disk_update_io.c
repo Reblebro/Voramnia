@@ -254,18 +254,60 @@ static int disk_list(void *ctx,const char *path,void (*visit)(void*,const char*)
  return ok;
 }
 
+static int host_path_writable(const struct disk_update_io *d,const char *rel){
+ char full[DISK_UPDATE_IO_PATH_CAP];
+ if(!d||!join_rel(d->root,rel,full,sizeof full))return 1;
+ struct stat st;
+ if(stat(full,&st)==0){
+  if(!(st.st_mode&(S_IWUSR|S_IWGRP|S_IWOTH)))return 0;
+  return access(full,W_OK)==0;
+ }
+ if(errno!=ENOENT)return 0;
+ char *slash=strrchr(full,'/');
+ if(!slash)return 1;
+ *slash=0;
+ if(stat(full,&st)==0){
+  if(!S_ISDIR(st.st_mode))return 0;
+  if(!(st.st_mode&(S_IWUSR|S_IWGRP|S_IWOTH)))return 0;
+  return access(full,W_OK|X_OK)==0;
+ }
+ return d->root[0]&&access(d->root,W_OK|X_OK)==0;
+}
 static int disk_store_state(void *ctx,const char *path){
  struct disk_update_io *d=ctx;
  (void)path;
- return d&&d->read_only?2:0;
+ if(!d)return 0;
+ if(d->read_only)return 2;
+ if(!d->root[0])return 0;
+ struct statvfs st;
+ if(statvfs(d->root,&st)==0){
+#ifdef ST_RDONLY
+  if(st.f_flag&ST_RDONLY)return 2;
+#endif
+ }
+ if(access(d->root,W_OK|X_OK)!=0)return 2;
+ char staging[DISK_UPDATE_IO_PATH_CAP];
+ if(join_rel(d->root,"VORAMNIA/STAGING",staging,sizeof staging)){
+  struct stat dir;
+  if(stat(staging,&dir)==0){
+   if(!S_ISDIR(dir.st_mode))return 2;
+   if(!(dir.st_mode&(S_IWUSR|S_IWGRP|S_IWOTH)))return 2;
+   if(access(staging,W_OK|X_OK)!=0)return 2;
+  }else if(errno!=ENOENT)return 2;
+ }
+ return 0;
 }
 static int disk_failure_reason(void *ctx,const char *path){
  struct disk_update_io *d=ctx;
  if(!d||!path)return 0;
  if(d->read_only)return 2;
- if(d->fail_write_path&&!strcmp(d->fail_write_path,path))return d->fail_write_reason;
- if(d->fail_rename_to&&!strcmp(d->fail_rename_to,path))return d->fail_rename_reason;
- if(d->fail_delete_path&&!strcmp(d->fail_delete_path,path))return d->fail_delete_reason;
+ if(d->fail_write_path&&!strcmp(d->fail_write_path,path))
+  return d->fail_write_reason?d->fail_write_reason:3;
+ if(d->fail_rename_to&&!strcmp(d->fail_rename_to,path))
+  return d->fail_rename_reason?d->fail_rename_reason:3;
+ if(d->fail_delete_path&&!strcmp(d->fail_delete_path,path))
+  return d->fail_delete_reason?d->fail_delete_reason:3;
+ if(!host_path_writable(d,path))return 3;
  return 0;
 }
 

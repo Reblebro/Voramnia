@@ -2188,6 +2188,284 @@ static void case_report_rename_failure(void){
  puts("PASS: report rename failure removes temp, keeps old BOOT.RPT, logs report failure, applied target intact");
 }
 
+struct tree_file { char path[512]; unsigned char *data; size_t len; };
+struct tree_snapshot { struct tree_file *files; size_t count,cap; };
+static void tree_snapshot_add(struct tree_snapshot *s,const char *path,
+ const unsigned char *data,size_t len){
+ if(s->count==s->cap){
+  s->cap=s->cap?s->cap*2u:32u;
+  s->files=realloc(s->files,s->cap*sizeof *s->files);
+  assert(s->files);
+ }
+ assert(strlen(path)<sizeof s->files[0].path);
+ strcpy(s->files[s->count].path,path);
+ s->files[s->count].len=len;
+ s->files[s->count].data=malloc(len?len:1u);
+ assert(s->files[s->count].data);
+ if(len)memcpy(s->files[s->count].data,data,len);
+ s->count++;
+}
+static void tree_collect(const char *root,const char *rel,struct tree_snapshot *s){
+ char dir[DISK_UPDATE_IO_PATH_CAP];
+ int n=snprintf(dir,sizeof dir,"%s%s%s",root,*rel?"/":"",rel);
+ assert(n>0&&(size_t)n<sizeof dir);
+ DIR *d=opendir(dir);
+ assert(d);
+ for(;;){
+  errno=0;
+  struct dirent *e=readdir(d);
+  if(!e){assert(!errno);break;}
+  if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
+  char child[512];
+  n=snprintf(child,sizeof child,"%s%s%s",rel,*rel?"/":"",e->d_name);
+  assert(n>0&&(size_t)n<sizeof child);
+  char full[DISK_UPDATE_IO_PATH_CAP];
+  n=snprintf(full,sizeof full,"%s/%s",root,child);
+  assert(n>0&&(size_t)n<sizeof full);
+  struct stat st;
+  assert(lstat(full,&st)==0);
+  if(S_ISDIR(st.st_mode)){
+   tree_collect(root,child,s);
+  }else if(S_ISREG(st.st_mode)){
+   FILE *f=fopen(full,"rb");
+   assert(f);
+   assert(st.st_size>=0);
+   size_t len=(size_t)st.st_size;
+   unsigned char *buf=malloc(len?len:1u);
+   assert(buf);
+   if(len)assert(fread(buf,1,len,f)==len);
+   assert(fclose(f)==0);
+   tree_snapshot_add(s,child,buf,len);
+   free(buf);
+  }else assert(0);
+ }
+ closedir(d);
+}
+static int tree_file_cmp(const void *a,const void *b){
+ const struct tree_file *fa=a,*fb=b;
+ return strcmp(fa->path,fb->path);
+}
+static void tree_snapshot_take(const char *root,struct tree_snapshot *s){
+ memset(s,0,sizeof *s);
+ tree_collect(root,"",s);
+ qsort(s->files,s->count,sizeof s->files[0],tree_file_cmp);
+}
+static int tree_snapshot_has(const struct tree_snapshot *s,const char *path){
+ for(size_t i=0;i<s->count;i++)if(!strcmp(s->files[i].path,path))return 1;
+ return 0;
+}
+static void tree_snapshot_assert_unchanged(const char *root,const struct tree_snapshot *before){
+ struct tree_snapshot after;
+ tree_snapshot_take(root,&after);
+ assert(after.count==before->count);
+ for(size_t i=0;i<before->count;i++){
+  assert(!strcmp(after.files[i].path,before->files[i].path));
+  assert(after.files[i].len==before->files[i].len);
+  assert(before->files[i].len==0||!memcmp(after.files[i].data,before->files[i].data,before->files[i].len));
+ }
+ for(size_t i=0;i<after.count;i++)free(after.files[i].data);
+ free(after.files);
+}
+static void tree_snapshot_free(struct tree_snapshot *s){
+ for(size_t i=0;i<s->count;i++)free(s->files[i].data);
+ free(s->files);
+ memset(s,0,sizeof *s);
+}
+static int spawn_child_capture_args(char *const args[],char *out,size_t cap){
+ assert(out&&cap);
+ fflush(stdout);
+ fflush(stderr);
+ int fds[2];
+ assert(pipe(fds)==0);
+ pid_t pid=fork();
+ assert(pid>=0);
+ if(pid==0){
+  close(fds[0]);
+  assert(dup2(fds[1],STDOUT_FILENO)>=0);
+  close(fds[1]);
+  execv(self_exe,args);
+  _exit(127);
+ }
+ close(fds[1]);
+ size_t len=0;
+ out[0]=0;
+ for(;;){
+  char buf[256];
+  ssize_t n=read(fds[0],buf,sizeof buf);
+  if(n<0){if(errno==EINTR)continue;assert(0);}
+  if(!n)break;
+  assert(len+(size_t)n+1<cap);
+  memcpy(out+len,buf,(size_t)n);
+  len+=(size_t)n;
+  out[len]=0;
+ }
+ close(fds[0]);
+ int status=0;
+ while(waitpid(pid,&status,0)<0){if(errno!=EINTR)assert(0);}
+ assert(WIFEXITED(status));
+ return WEXITSTATUS(status);
+}
+static void dry_run_prepare_logged(const char *root,int with_package,int corrupt_package){
+ prepare_installed(root);
+ spawn_child("boot",root);
+ if(with_package){
+  struct disk_update_io d;
+  init_io(&d,root);
+  assert(persist_update_write(&d.io,PERSIST_UPDATE_STAGING_PATH,new_payload,sizeof new_payload,
+                              workspace,sizeof workspace)==PU_OK);
+  if(corrupt_package){
+   unsigned char buf[TARGET_RECORD_LEN];
+   size_t got=0;
+   read_required(root,PERSIST_UPDATE_STAGING_PATH,buf,sizeof buf,&got);
+   assert(got==sizeof buf);
+   buf[PERSIST_UPDATE_HEADER_SIZE+10u]^=0x55u;
+   write_hand_file(root,PERSIST_UPDATE_STAGING_PATH,buf,sizeof buf);
+  }
+ }
+}
+static const char dry_run_expected_good[]=
+ "VORAMNIA PERSISTENT UPDATE DRY RUN\n"
+ "read-only: no file write, rename, or delete is performed\n"
+ "step 1 check staging writable: OK\n"
+ "step 2 read target VORAMNIA/INCOMING/BOOTX64.EFI: OK\n"
+ "step 3 verify target record: OK\n"
+ "step 4 check backup VORAMNIA/STAGING/PREV.BIN writable: OK\n"
+ "step 5 check backup space: OK\n"
+ "step 6 verify staged record VORAMNIA/STAGING/BOOTX64.EFI.PST: OK\n"
+ "step 7 check staging consistency: OK\n"
+ "step 8 check target temp and marker space: OK\n"
+ "step 9 would delete leftover target temp VORAMNIA/INCOMING/BOOTX64.EFI.TMP if present: NOT DONE (dry run)\n"
+ "step 10 would write backup VORAMNIA/STAGING/PREV.BIN: NOT DONE (dry run)\n"
+ "step 11 would write target temp VORAMNIA/INCOMING/BOOTX64.EFI.TMP: NOT DONE (dry run)\n"
+ "step 12 would rename VORAMNIA/INCOMING/BOOTX64.EFI.TMP to VORAMNIA/INCOMING/BOOTX64.EFI: NOT DONE (dry run)\n"
+ "step 13 would verify target VORAMNIA/INCOMING/BOOTX64.EFI: NOT DONE (dry run)\n"
+ "step 14 would write marker VORAMNIA/STAGING/APPLIED.MKR: NOT DONE (dry run)\n"
+ "result: READY (no files changed)\n";
+static const char dry_run_expected_missing[]=
+ "VORAMNIA PERSISTENT UPDATE DRY RUN\n"
+ "read-only: no file write, rename, or delete is performed\n"
+ "step 1 check staging writable: OK\n"
+ "step 2 read target VORAMNIA/INCOMING/BOOTX64.EFI: OK\n"
+ "step 3 verify target record: OK\n"
+ "step 4 check backup VORAMNIA/STAGING/PREV.BIN writable: OK\n"
+ "step 5 check backup space: OK\n"
+ "step 6 verify staged record VORAMNIA/STAGING/BOOTX64.EFI.PST: FAILED PU_NOT_STAGED\n"
+ "blocker=missing package\n"
+ "result: BLOCKED (no files changed)\n";
+static const char dry_run_expected_bad_hash[]=
+ "VORAMNIA PERSISTENT UPDATE DRY RUN\n"
+ "read-only: no file write, rename, or delete is performed\n"
+ "step 1 check staging writable: OK\n"
+ "step 2 read target VORAMNIA/INCOMING/BOOTX64.EFI: OK\n"
+ "step 3 verify target record: OK\n"
+ "step 4 check backup VORAMNIA/STAGING/PREV.BIN writable: OK\n"
+ "step 5 check backup space: OK\n"
+ "step 6 verify staged record VORAMNIA/STAGING/BOOTX64.EFI.PST: FAILED PU_BAD_CHECKSUM\n"
+ "blocker=bad package hash\n"
+ "result: BLOCKED (no files changed)\n";
+static const char dry_run_expected_backup[]=
+ "VORAMNIA PERSISTENT UPDATE DRY RUN\n"
+ "read-only: no file write, rename, or delete is performed\n"
+ "step 1 check staging writable: OK\n"
+ "step 2 read target VORAMNIA/INCOMING/BOOTX64.EFI: OK\n"
+ "step 3 verify target record: OK\n"
+ "step 4 check backup VORAMNIA/STAGING/PREV.BIN writable: FAILED PU_SHORT_WRITE\n"
+ "blocker=backup not writable\n"
+ "result: BLOCKED (no files changed)\n";
+static const char dry_run_expected_nospace[]=
+ "VORAMNIA PERSISTENT UPDATE DRY RUN\n"
+ "read-only: no file write, rename, or delete is performed\n"
+ "step 1 check staging writable: OK\n"
+ "step 2 read target VORAMNIA/INCOMING/BOOTX64.EFI: OK\n"
+ "step 3 verify target record: OK\n"
+ "step 4 check backup VORAMNIA/STAGING/PREV.BIN writable: OK\n"
+ "step 5 check backup space: OK\n"
+ "step 6 verify staged record VORAMNIA/STAGING/BOOTX64.EFI.PST: OK\n"
+ "step 7 check staging consistency: OK\n"
+ "step 8 check target temp and marker space: FAILED PU_NO_SPACE\n"
+ "blocker=not enough space\n"
+ "result: BLOCKED (no files changed)\n";
+static const char dry_run_expected_readonly[]=
+ "VORAMNIA PERSISTENT UPDATE DRY RUN\n"
+ "read-only: no file write, rename, or delete is performed\n"
+ "step 1 check staging writable: FAILED PU_STAGING_READ_ONLY\n"
+ "blocker=staging read-only\n"
+ "result: BLOCKED (no files changed)\n";
+static int run_dry_run_capture(const char *arg1,const char *root,char *out,size_t cap){
+ char *args[]={self_exe,(char*)arg1,(char*)root,0};
+ return spawn_child_capture_args(args,out,cap);
+}
+static void dry_run_assert_tree_has_logs(const struct tree_snapshot *snap){
+ assert(tree_snapshot_has(snap,PERSIST_UPDATE_BOOT_LOG_PATH));
+ assert(tree_snapshot_has(snap,PERSIST_UPDATE_BOOT_REPORT_PATH));
+}
+static void case_dry_run_good(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"dr1");
+ dry_run_prepare_logged(root,1,0);
+ struct tree_snapshot snap;
+ tree_snapshot_take(root,&snap);
+ dry_run_assert_tree_has_logs(&snap);
+ char out[4096];
+ int rc=run_dry_run_capture("--dry-run",root,out,sizeof out);
+ assert(rc==0);
+ assert(!strcmp(out,dry_run_expected_good));
+ tree_snapshot_assert_unchanged(root,&snap);
+ tree_snapshot_free(&snap);
+ remove_tree(root);
+ puts("PASS: dry-run good set prints every step in order and leaves every file byte-identical including BOOT.LOG and BOOT.RPT");
+}
+static void dry_run_blocker_case(const char *tag,const char *arg1,int with_package,
+ int corrupt_package,const char *expected,int expected_rc,const char *pass_line){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,tag);
+ dry_run_prepare_logged(root,with_package,corrupt_package);
+ struct tree_snapshot snap;
+ tree_snapshot_take(root,&snap);
+ dry_run_assert_tree_has_logs(&snap);
+ char out[4096];
+ int rc=run_dry_run_capture(arg1,root,out,sizeof out);
+ assert(rc==expected_rc);
+ assert(!strcmp(out,expected));
+ tree_snapshot_assert_unchanged(root,&snap);
+ tree_snapshot_free(&snap);
+ remove_tree(root);
+ puts(pass_line);
+}
+static void case_dry_run_blockers(void){
+ dry_run_blocker_case("dr2","--dry-run",0,0,dry_run_expected_missing,1,
+  "PASS: dry-run names missing package and leaves every file byte-identical");
+ dry_run_blocker_case("dr3","--dry-run",1,1,dry_run_expected_bad_hash,1,
+  "PASS: dry-run names bad package hash and leaves every file byte-identical");
+ dry_run_blocker_case("dr4","dry-run-backup-fail",1,0,dry_run_expected_backup,(int)PU_SHORT_WRITE,
+  "PASS: dry-run names backup not writable and leaves every file byte-identical");
+ dry_run_blocker_case("dr5","dry-run-nospace",1,0,dry_run_expected_nospace,(int)PU_NO_SPACE,
+  "PASS: dry-run names not enough space and leaves every file byte-identical");
+ dry_run_blocker_case("dr6","dry-run-readonly",1,0,dry_run_expected_readonly,(int)PU_STAGING_READ_ONLY,
+  "PASS: dry-run names staging read-only and leaves every file byte-identical");
+}
+static void case_dry_run_twice(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"dr7");
+ dry_run_prepare_logged(root,1,0);
+ struct tree_snapshot snap;
+ tree_snapshot_take(root,&snap);
+ dry_run_assert_tree_has_logs(&snap);
+ char out1[4096],out2[4096];
+ int rc1=run_dry_run_capture("--dry-run",root,out1,sizeof out1);
+ assert(rc1==0);
+ assert(!strcmp(out1,dry_run_expected_good));
+ tree_snapshot_assert_unchanged(root,&snap);
+ int rc2=run_dry_run_capture("--dry-run",root,out2,sizeof out2);
+ assert(rc2==0);
+ assert(!strcmp(out2,dry_run_expected_good));
+ assert(!strcmp(out1,out2));
+ tree_snapshot_assert_unchanged(root,&snap);
+ tree_snapshot_free(&snap);
+ remove_tree(root);
+ puts("PASS: dry-run twice prints the same output and leaves every file byte-identical after each run including BOOT.LOG and BOOT.RPT");
+}
+
 #define FUZZ_RUN_COUNT 40u
 enum fuzz_kill_point {
  FUZZ_KILL_BEFORE_TEMP=0,
@@ -2624,6 +2902,32 @@ static int child_boot_report_fail(const char *root,int rename_fail){
  enum persist_update_status selfcheck=PU_SC_CLEAN;
  return (int)persist_update_boot_report(&d.io,TARGET_PATH,workspace,sizeof workspace,&len,&selfcheck);
 }
+static void dry_run_print_emit(void *ctx,const char *text){
+ (void)ctx;
+ fputs(text,stdout);
+}
+static int child_dry_run_mode(const char *root,int mode){
+ struct disk_update_io d;
+ init_io(&d,root);
+ if(mode==1){
+  d.fail_write_path=PERSIST_UPDATE_PREV_PATH;
+  d.fail_write_reason=3;
+ }else if(mode==2){
+  d.has_free_bytes=1;
+  d.set_free_bytes=TARGET_RECORD_LEN;
+ }else if(mode==3){
+  d.read_only=1;
+ }
+ return (int)persist_update_dry_run(&d.io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+  workspace,sizeof workspace,dry_run_print_emit,0);
+}
+static int cli_dry_run(const char *root){
+ struct disk_update_io d;
+ if(!disk_update_io_init(&d,root))return 2;
+ enum persist_update_status st=persist_update_dry_run(&d.io,PERSIST_UPDATE_STAGING_PATH,
+  TARGET_PATH,workspace,sizeof workspace,dry_run_print_emit,0);
+ return st==PU_OK?0:1;
+}
 static int child_boot_apply_fuzz(const char *root,unsigned point,size_t partial_bytes){
  struct disk_update_io d;
  init_io(&d,root);
@@ -2914,11 +3218,19 @@ int main(int argc,char **argv){
   case_marker_failure_after_target();
   case_report_write_failure();
   case_report_rename_failure();
+  case_dry_run_good();
+  case_dry_run_blockers();
+  case_dry_run_twice();
   if(!crash_fuzz())return 1;
-  puts("PASS: persistent process harness proves four staging scenarios, five torn-write cases, five report-upgrade cases, four cap-pressure cases, five untrusted-slot cases, five unwritable-staging cases, and the 40-seed crash fuzz using real directory-backed files and separate child processes");
+  puts("PASS: persistent process harness proves four staging scenarios, five torn-write cases, five report-upgrade cases, four cap-pressure cases, five untrusted-slot cases, five unwritable-staging cases, seven dry-run child-process cases, and the 40-seed crash fuzz using real directory-backed files and separate child processes");
   return 0;
  }
  if(argc==3){
+  if(!strcmp(argv[1],"--dry-run"))return cli_dry_run(argv[2]);
+  if(!strcmp(argv[1],"dry-run"))return child_dry_run_mode(argv[2],0);
+  if(!strcmp(argv[1],"dry-run-backup-fail"))return child_dry_run_mode(argv[2],1);
+  if(!strcmp(argv[1],"dry-run-nospace"))return child_dry_run_mode(argv[2],2);
+  if(!strcmp(argv[1],"dry-run-readonly"))return child_dry_run_mode(argv[2],3);
   if(!strcmp(argv[1],"boot"))return child_boot(argv[2]);
   if(!strcmp(argv[1],"boot-code"))return child_boot_code(argv[2]);
   if(!strcmp(argv[1],"boot-nospace-target"))return child_boot_nospace(argv[2],"target");
@@ -2944,6 +3256,6 @@ int main(int argc,char **argv){
   if(errno||!end||*end||!partial_bytes||partial_bytes>=TARGET_RECORD_LEN)return 65;
   return child_boot_apply_fuzz(argv[2],(unsigned)point,(size_t)partial_bytes);
  }
- fprintf(stderr,"usage: %s [boot|boot-code|boot-nospace-target|boot-nospace-temp|boot-nospace-marker|boot-readonly|apply-marker-fail|boot-report-write-fail|boot-report-rename-fail|boot-apply|boot-apply-crash|boot-apply-crash-partial|boot-apply-rollback-ready <root> | boot-apply-fuzz <root> <point> <partial-bytes>]\n",argv[0]);
+ fprintf(stderr,"usage: %s --dry-run <root> | [boot|boot-code|boot-nospace-target|boot-nospace-temp|boot-nospace-marker|boot-readonly|dry-run|dry-run-backup-fail|dry-run-nospace|dry-run-readonly|apply-marker-fail|boot-report-write-fail|boot-report-rename-fail|boot-apply|boot-apply-crash|boot-apply-crash-partial|boot-apply-rollback-ready <root> | boot-apply-fuzz <root> <point> <partial-bytes>]\n",argv[0]);
  return 2;
 }

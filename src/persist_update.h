@@ -211,6 +211,16 @@ enum persist_update_status persist_update_verify(const struct signed_update_io*,
  unsigned char *workspace,size_t cap,size_t *payload_len);
 enum persist_update_status persist_update_apply(const struct signed_update_io*,const char *staging_path,
  const char *target_path,unsigned char *workspace,size_t cap,size_t *applied_len);
+/* Read-only preflight for the apply path. Checks staging read-only state,
+ * target record, backup path/space, staged record, cross-record consistency
+ * and free space, emits ordered ASCII steps when emit is non-null, and
+ * performs no write, rename, delete, or BOOT.LOG/BOOT.RPT update. Returns
+ * PU_OK when ready, or the blocking status (PU_STAGING_READ_ONLY,
+ * PU_NOT_STAGED, PU_BAD_CHECKSUM, PU_SHORT_WRITE for an unwritable backup,
+ * PU_NO_SPACE, or another verify status). */
+enum persist_update_status persist_update_dry_run(const struct signed_update_io*,const char *staging_path,
+ const char *target_path,unsigned char *workspace,size_t cap,
+ void (*emit)(void*,const char*),void *emit_ctx);
 struct persist_update_boot_entry {
  uint32_t sequence;
  uint32_t boot_step;

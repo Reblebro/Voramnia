@@ -1515,6 +1515,152 @@ void persist_update_boot_log_dump(const struct signed_update_io*io,void (*emit)(
  }
 }
 
+static size_t dry_put_text(char*out,size_t cap,size_t pos,const char*text){
+ if(out&&cap){
+  while(text&&*text&&pos+1u<cap)out[pos++]=*text++;
+  out[pos<cap?pos:cap-1u]=0;
+ }
+ return pos;
+}
+static void dry_emit_text(void (*emit)(void*,const char*),void*ctx,const char*text){
+ if(emit&&text)emit(ctx,text);
+}
+static void dry_emit_fail(void (*emit)(void*,const char*),void*ctx,const char*prefix,
+ enum persist_update_status status){
+ char line[256];
+ size_t pos=dry_put_text(line,sizeof line,0,prefix);
+ pos=dry_put_text(line,sizeof line,pos,persist_update_status_code_name(status));
+ dry_put_text(line,sizeof line,pos,"\n");
+ dry_emit_text(emit,ctx,line);
+}
+static void dry_emit_blocker(void (*emit)(void*,const char*),void*ctx,const char*blocker){
+ char line[128];
+ size_t pos=dry_put_text(line,sizeof line,0,"blocker=");
+ pos=dry_put_text(line,sizeof line,pos,blocker);
+ dry_put_text(line,sizeof line,pos,"\n");
+ dry_emit_text(emit,ctx,line);
+}
+static enum persist_update_status dry_finish_blocked(void (*emit)(void*,const char*),void*ctx,
+ const char*blocker,enum persist_update_status status){
+ dry_emit_blocker(emit,ctx,blocker);
+ dry_emit_text(emit,ctx,"result: BLOCKED (no files changed)\n");
+ return status;
+}
+
+enum persist_update_status persist_update_dry_run(const struct signed_update_io*io,const char*staging_path,
+ const char*target_path,unsigned char*workspace,size_t cap,
+ void (*emit)(void*,const char*),void*emit_ctx){
+ dry_emit_text(emit,emit_ctx,"VORAMNIA PERSISTENT UPDATE DRY RUN\n");
+ dry_emit_text(emit,emit_ctx,"read-only: no file write, rename, or delete is performed\n");
+ if(!io||!io->read_file||!staging_path||!*staging_path||!target_path||!*target_path||!workspace||!cap){
+  dry_emit_blocker(emit,emit_ctx,"storage unavailable");
+  dry_emit_text(emit,emit_ctx,"result: BLOCKED (no files changed)\n");
+  return PU_IO_ERROR;
+ }
+ if(io->store_state){
+  int state=io->store_state(io->ctx,PERSIST_UPDATE_STAGING_DIR);
+  if(state==2){
+   dry_emit_fail(emit,emit_ctx,"step 1 check staging writable: FAILED ",PU_STAGING_READ_ONLY);
+   return dry_finish_blocked(emit,emit_ctx,"staging read-only",PU_STAGING_READ_ONLY);
+  }
+  if(state==1){
+   dry_emit_fail(emit,emit_ctx,"step 1 check staging writable: FAILED ",PU_NO_SPACE);
+   return dry_finish_blocked(emit,emit_ctx,"not enough space",PU_NO_SPACE);
+  }
+ }
+ dry_emit_text(emit,emit_ctx,"step 1 check staging writable: OK\n");
+ size_t got=0;
+ int tr=io->read_file(io->ctx,target_path,workspace,cap,&got);
+ if(tr==-2){
+  dry_emit_fail(emit,emit_ctx,"step 2 read target: FAILED ",PU_TOO_LARGE);
+  return dry_finish_blocked(emit,emit_ctx,"target record too large",PU_TOO_LARGE);
+ }
+ if(tr<0){
+  dry_emit_fail(emit,emit_ctx,"step 2 read target: FAILED ",PU_IO_ERROR);
+  return dry_finish_blocked(emit,emit_ctx,"target read failed",PU_IO_ERROR);
+ }
+ if(tr==0){
+  dry_emit_text(emit,emit_ctx,"step 2 read target VORAMNIA/INCOMING/BOOTX64.EFI: ABSENT\n");
+  dry_emit_text(emit,emit_ctx,"step 3 verify target record: SKIPPED (target absent)\n");
+ }else{
+  dry_emit_text(emit,emit_ctx,"step 2 read target VORAMNIA/INCOMING/BOOTX64.EFI: OK\n");
+  size_t old_len=0;
+  if(got>=8u&&equal(workspace,(const unsigned char*)PERSIST_UPDATE_MAGIC,8u)){
+   enum persist_update_status ts=persist_update_verify(io,target_path,workspace,cap,&old_len);
+   if(ts!=PU_OK){
+    dry_emit_fail(emit,emit_ctx,"step 3 verify target record: FAILED ",ts);
+    return dry_finish_blocked(emit,emit_ctx,"target record invalid",ts);
+   }
+  }else{
+   if(!got){
+    dry_emit_fail(emit,emit_ctx,"step 3 verify target record: FAILED ",PU_BAD_HEADER);
+    return dry_finish_blocked(emit,emit_ctx,"target record invalid",PU_BAD_HEADER);
+   }
+   if(got>SIGNED_UPDATE_PAYLOAD_LIMIT){
+    dry_emit_fail(emit,emit_ctx,"step 3 verify target record: FAILED ",PU_TOO_LARGE);
+    return dry_finish_blocked(emit,emit_ctx,"target record invalid",PU_TOO_LARGE);
+   }
+   old_len=got;
+  }
+  dry_emit_text(emit,emit_ctx,"step 3 verify target record: OK\n");
+  int reason=io->io_failure_reason?io->io_failure_reason(io->ctx,PERSIST_UPDATE_PREV_PATH):0;
+  if(reason==1){
+   dry_emit_fail(emit,emit_ctx,"step 4 check backup VORAMNIA/STAGING/PREV.BIN writable: FAILED ",PU_NO_SPACE);
+   return dry_finish_blocked(emit,emit_ctx,"not enough space",PU_NO_SPACE);
+  }
+  if(reason==2){
+   dry_emit_fail(emit,emit_ctx,"step 4 check backup VORAMNIA/STAGING/PREV.BIN writable: FAILED ",PU_STAGING_READ_ONLY);
+   return dry_finish_blocked(emit,emit_ctx,"staging read-only",PU_STAGING_READ_ONLY);
+  }
+  if(reason!=0){
+   dry_emit_fail(emit,emit_ctx,"step 4 check backup VORAMNIA/STAGING/PREV.BIN writable: FAILED ",PU_SHORT_WRITE);
+   return dry_finish_blocked(emit,emit_ctx,"backup not writable",PU_SHORT_WRITE);
+  }
+  dry_emit_text(emit,emit_ctx,"step 4 check backup VORAMNIA/STAGING/PREV.BIN writable: OK\n");
+  uint64_t free_bytes=0;
+  int have_free=io->free_bytes&&io->free_bytes(io->ctx,&free_bytes);
+  if(have_free&&free_bytes<(uint64_t)PERSIST_UPDATE_HEADER_SIZE+(uint64_t)old_len){
+   dry_emit_fail(emit,emit_ctx,"step 5 check backup space: FAILED ",PU_NO_SPACE);
+   return dry_finish_blocked(emit,emit_ctx,"not enough space",PU_NO_SPACE);
+  }
+  dry_emit_text(emit,emit_ctx,"step 5 check backup space: OK\n");
+ }
+ size_t new_len=0;
+ enum persist_update_status ps=persist_update_verify(io,staging_path,workspace,cap,&new_len);
+ if(ps!=PU_OK){
+  dry_emit_fail(emit,emit_ctx,"step 6 verify staged record VORAMNIA/STAGING/BOOTX64.EFI.PST: FAILED ",ps);
+  if(ps==PU_NOT_STAGED)return dry_finish_blocked(emit,emit_ctx,"missing package",ps);
+  if(ps==PU_BAD_CHECKSUM)return dry_finish_blocked(emit,emit_ctx,"bad package hash",ps);
+  return dry_finish_blocked(emit,emit_ctx,"invalid package",ps);
+ }
+ dry_emit_text(emit,emit_ctx,"step 6 verify staged record VORAMNIA/STAGING/BOOTX64.EFI.PST: OK\n");
+ char mismatch[PERSIST_UPDATE_BOOT_LOG_DETAIL_CAP];
+ enum persist_update_status cs=check_staging_consistency(io,target_path,workspace,cap,mismatch,sizeof mismatch);
+ if(cs!=PU_OK){
+  dry_emit_fail(emit,emit_ctx,"step 7 check staging consistency: FAILED ",cs);
+  return dry_finish_blocked(emit,emit_ctx,"staging state mismatch",cs);
+ }
+ dry_emit_text(emit,emit_ctx,"step 7 check staging consistency: OK\n");
+ uint64_t free_bytes=0;
+ int have_free=io->free_bytes&&io->free_bytes(io->ctx,&free_bytes);
+ if(have_free){
+  uint64_t temp_total=(uint64_t)PERSIST_UPDATE_HEADER_SIZE+(uint64_t)new_len;
+  if(free_bytes<temp_total||free_bytes-temp_total<PERSIST_UPDATE_MARKER_SIZE){
+   dry_emit_fail(emit,emit_ctx,"step 8 check target temp and marker space: FAILED ",PU_NO_SPACE);
+   return dry_finish_blocked(emit,emit_ctx,"not enough space",PU_NO_SPACE);
+  }
+ }
+ dry_emit_text(emit,emit_ctx,"step 8 check target temp and marker space: OK\n");
+ dry_emit_text(emit,emit_ctx,"step 9 would delete leftover target temp VORAMNIA/INCOMING/BOOTX64.EFI.TMP if present: NOT DONE (dry run)\n");
+ dry_emit_text(emit,emit_ctx,"step 10 would write backup VORAMNIA/STAGING/PREV.BIN: NOT DONE (dry run)\n");
+ dry_emit_text(emit,emit_ctx,"step 11 would write target temp VORAMNIA/INCOMING/BOOTX64.EFI.TMP: NOT DONE (dry run)\n");
+ dry_emit_text(emit,emit_ctx,"step 12 would rename VORAMNIA/INCOMING/BOOTX64.EFI.TMP to VORAMNIA/INCOMING/BOOTX64.EFI: NOT DONE (dry run)\n");
+ dry_emit_text(emit,emit_ctx,"step 13 would verify target VORAMNIA/INCOMING/BOOTX64.EFI: NOT DONE (dry run)\n");
+ dry_emit_text(emit,emit_ctx,"step 14 would write marker VORAMNIA/STAGING/APPLIED.MKR: NOT DONE (dry run)\n");
+ dry_emit_text(emit,emit_ctx,"result: READY (no files changed)\n");
+ return PU_OK;
+}
+
 const char *persist_update_status_code_name(enum persist_update_status status){
  switch(status){
  case PU_OK:return "PU_OK";
