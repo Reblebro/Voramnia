@@ -237,6 +237,79 @@ static int boot_slot_decode(const unsigned char*slot,struct persist_update_boot_
  }
  return 1;
 }
+enum boot_slot_kind {
+ BOOT_SLOT_EMPTY=0,
+ BOOT_SLOT_VALID,
+ BOOT_SLOT_FUTURE,
+ BOOT_SLOT_BAD_MAGIC,
+ BOOT_SLOT_INVALID
+};
+static enum boot_slot_kind boot_slot_classify(const unsigned char*slot,
+ struct persist_update_boot_entry*out){
+ int all_zero=1;
+ for(size_t i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;i++)
+  if(slot[i]){all_zero=0;break;}
+ if(all_zero)return BOOT_SLOT_EMPTY;
+ int magic_ok=1;
+ for(size_t i=0;i<8;i++)
+  if(slot[i]!=(unsigned char)PERSIST_UPDATE_BOOT_LOG_MAGIC[i]){magic_ok=0;break;}
+ if(!magic_ok)return BOOT_SLOT_BAD_MAGIC;
+ uint32_t version=le32(slot+8);
+ if(version>PERSIST_UPDATE_BOOT_LOG_VERSION)return BOOT_SLOT_FUTURE;
+ if(version!=PERSIST_UPDATE_BOOT_LOG_VERSION)return BOOT_SLOT_INVALID;
+ return boot_slot_decode(slot,out)?BOOT_SLOT_VALID:BOOT_SLOT_INVALID;
+}
+struct boot_log_meta {
+ unsigned char bad_magic_mask;
+ unsigned char future_mask;
+ uint32_t repeat_seq[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ unsigned char repeat_count;
+ unsigned char unreadable;
+};
+static void boot_log_meta_scan(const struct signed_update_io*io,unsigned char*workspace,size_t cap,
+ struct boot_log_meta*out){
+ if(!out)return;
+ unsigned char*p=(unsigned char*)out;
+ for(size_t i=0;i<sizeof *out;i++)p[i]=0;
+ if(!io||!io->read_file||!workspace||cap<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE)return;
+ size_t read_cap=cap<PERSIST_UPDATE_BOOT_LOG_CAP?cap:PERSIST_UPDATE_BOOT_LOG_CAP;
+ size_t got=0;
+ int r=io->read_file(io->ctx,PERSIST_UPDATE_BOOT_LOG_PATH,workspace,read_cap,&got);
+ if(r!=1||got>read_cap)return;
+ size_t present=got/PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
+ if(present>PERSIST_UPDATE_BOOT_LOG_SLOTS)present=PERSIST_UPDATE_BOOT_LOG_SLOTS;
+ uint32_t unique_seq[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t unique_count=0,valid_count=0,empty_count=0;
+ for(size_t i=0;i<present;i++){
+  struct persist_update_boot_entry e;
+  enum boot_slot_kind kind=boot_slot_classify(workspace+i*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,&e);
+  if(kind==BOOT_SLOT_BAD_MAGIC)out->bad_magic_mask|=(unsigned char)(1u<<i);
+  else if(kind==BOOT_SLOT_FUTURE)out->future_mask|=(unsigned char)(1u<<i);
+  else if(kind==BOOT_SLOT_EMPTY)empty_count++;
+  else if(kind==BOOT_SLOT_VALID){
+   valid_count++;
+   int seen=0;
+   for(size_t j=0;j<unique_count;j++)if(unique_seq[j]==e.sequence){seen=1;break;}
+   if(seen){
+    int already=0;
+    for(size_t j=0;j<out->repeat_count;j++)
+     if(out->repeat_seq[j]==e.sequence){already=1;break;}
+    if(!already&&out->repeat_count<PERSIST_UPDATE_BOOT_LOG_SLOTS)
+     out->repeat_seq[out->repeat_count++]=e.sequence;
+   }else if(unique_count<PERSIST_UPDATE_BOOT_LOG_SLOTS){
+    unique_seq[unique_count++]=e.sequence;
+   }
+  }
+ }
+ for(size_t i=1;i<out->repeat_count;i++){
+  uint32_t key=out->repeat_seq[i];
+  size_t j=i;
+  while(j>0&&out->repeat_seq[j-1]>key){out->repeat_seq[j]=out->repeat_seq[j-1];j--;}
+  out->repeat_seq[j]=key;
+ }
+ if(present==PERSIST_UPDATE_BOOT_LOG_SLOTS&&valid_count==0&&empty_count==0)
+  out->unreadable=1;
+}
 static void boot_slot_zero(unsigned char*p,size_t n){
  for(size_t i=0;i<n;i++)p[i]=0;
 }
@@ -330,22 +403,48 @@ static uint32_t boot_log_append_detail(const struct signed_update_io*io,enum per
   got=0;
   boot_slot_zero(workspace,PERSIST_UPDATE_BOOT_LOG_CAP);
  }
- uint32_t max_seq=0;
+ uint32_t max_seq=0,oldest_seq=0;
+ size_t oldest_idx=PERSIST_UPDATE_BOOT_LOG_SLOTS;
  size_t present=got/PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
  if(present>PERSIST_UPDATE_BOOT_LOG_SLOTS)present=PERSIST_UPDATE_BOOT_LOG_SLOTS;
- for(size_t i=0;i<present;i++){
+ if((got%PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE)!=0&&present<PERSIST_UPDATE_BOOT_LOG_SLOTS)
+  boot_slot_zero(workspace+present*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,
+                 PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE);
+ unsigned char state[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ for(size_t i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOTS;i++){
+  state[i]=0;
+  if(i>=present)continue;
   struct persist_update_boot_entry e;
-  if(boot_slot_decode(workspace+i*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,&e)&&e.sequence>max_seq)
-   max_seq=e.sequence;
+  enum boot_slot_kind kind=boot_slot_classify(workspace+i*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,&e);
+  if(kind==BOOT_SLOT_VALID){
+   state[i]=1;
+   if(e.sequence>max_seq)max_seq=e.sequence;
+   if(oldest_idx==PERSIST_UPDATE_BOOT_LOG_SLOTS||e.sequence<oldest_seq){
+    oldest_seq=e.sequence;oldest_idx=i;
+   }
+  }else if(kind!=BOOT_SLOT_EMPTY){
+   state[i]=2;
+  }
  }
  uint32_t next=max_seq+1u;
  if(!next)next=1u;
- size_t idx=(size_t)((next-1u)%PERSIST_UPDATE_BOOT_LOG_SLOTS);
- unsigned char*slot=workspace+idx*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
- if(wrapped){
-  struct persist_update_boot_entry overwritten;
-  if(boot_slot_decode(slot,&overwritten))*wrapped=1;
+ size_t pref=(size_t)((next-1u)%PERSIST_UPDATE_BOOT_LOG_SLOTS);
+ size_t idx=PERSIST_UPDATE_BOOT_LOG_SLOTS;
+ if(state[pref]==0||state[pref]==1){
+  idx=pref;
+ }else{
+  for(size_t k=1;k<PERSIST_UPDATE_BOOT_LOG_SLOTS;k++){
+   size_t candidate=(pref+k)%PERSIST_UPDATE_BOOT_LOG_SLOTS;
+   if(state[candidate]==0){idx=candidate;break;}
+  }
+  if(idx==PERSIST_UPDATE_BOOT_LOG_SLOTS&&oldest_idx<PERSIST_UPDATE_BOOT_LOG_SLOTS)
+   idx=oldest_idx;
  }
+ /* Never overwrite a future-version or other untrusted slot. If every slot
+  * is untrusted, leave the log byte-for-byte unchanged. */
+ if(idx==PERSIST_UPDATE_BOOT_LOG_SLOTS)return next;
+ if(wrapped&&state[idx]==1)*wrapped=1;
+ unsigned char*slot=workspace+idx*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
  boot_slot_zero(slot,PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE);
  for(size_t i=0;i<8;i++)slot[i]=(unsigned char)PERSIST_UPDATE_BOOT_LOG_MAGIC[i];
  put_le32(slot+8,PERSIST_UPDATE_BOOT_LOG_VERSION);
@@ -891,8 +990,8 @@ static void log_detail_cat(char*out,size_t cap,const char*s){
 
 static void write_boot_report_file(const struct signed_update_io*io,uint32_t boot_step,uint32_t boot_sequence,
  enum persist_update_status status,enum persist_update_status selfcheck,
- const char*mismatch,int log_wrapped,const struct boot_report_old*old_report,
- unsigned char*workspace,size_t cap);
+ const char*mismatch,int log_wrapped,const struct boot_log_meta*log_meta,
+ const struct boot_report_old*old_report,unsigned char*workspace,size_t cap);
 
 enum persist_update_status persist_update_boot_report(const struct signed_update_io*io,const char*target_path,
  unsigned char*workspace,size_t cap,size_t*payload_len,enum persist_update_status*selfcheck_code){
@@ -900,6 +999,8 @@ enum persist_update_status persist_update_boot_report(const struct signed_update
  if(payload_len)*payload_len=0;
  if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
     !target_path||!*target_path||!workspace)return PU_IO_ERROR;
+ struct boot_log_meta log_meta;
+ boot_log_meta_scan(io,workspace,cap,&log_meta);
  struct boot_report_old old_report;
  inspect_boot_report(io,workspace,cap,&old_report);
  int refused_request=0;
@@ -935,7 +1036,7 @@ enum persist_update_status persist_update_boot_report(const struct signed_update
  if(old_report.notice[0])log_detail_cat(log_detail,sizeof log_detail,old_report.notice);
  uint32_t boot_sequence=boot_log_append_detail(io,st,hash8,log_detail[0]?log_detail:0,
   workspace,cap,boot_step,&log_wrapped);
- write_boot_report_file(io,boot_step,boot_sequence,st,sc,detail,log_wrapped,&old_report,workspace,cap);
+ write_boot_report_file(io,boot_step,boot_sequence,st,sc,detail,log_wrapped,&log_meta,&old_report,workspace,cap);
  return st;
 }
 
@@ -976,6 +1077,12 @@ size_t persist_update_boot_log_read(const struct signed_update_io*io,struct pers
   while(j>0&&found[j-1].sequence>key.sequence){found[j]=found[j-1];j--;}
   found[j]=key;
  }
+ size_t unique=0;
+ for(size_t i=0;i<count;i++){
+  if(unique&&found[unique-1].sequence==found[i].sequence)continue;
+  found[unique++]=found[i];
+ }
+ count=unique;
  size_t n=count<max_entries?count:max_entries;
  for(size_t i=0;i<n;i++)out[i]=found[i];
  return n;
@@ -1023,9 +1130,32 @@ static size_t report_put_entry(char*out,size_t pos,size_t cap,
  if(pos+1u<cap)out[pos++]='\n';
  return pos;
 }
+static size_t report_put_untrusted_notices(char*out,size_t pos,size_t cap,
+ const struct boot_log_meta*meta){
+ if(!meta)return pos;
+ if(meta->unreadable)pos=report_put_text(out,pos,cap,"log=unreadable\n");
+ for(size_t i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOTS;i++){
+  if(meta->bad_magic_mask&(unsigned char)(1u<<i)){
+   pos=report_put_text(out,pos,cap,"log-slot=");
+   pos=report_put_dec(out,pos,cap,(uint32_t)(i+1u));
+   pos=report_put_text(out,pos,cap," skipped (bad magic)\n");
+  }else if(meta->future_mask&(unsigned char)(1u<<i)){
+   pos=report_put_text(out,pos,cap,"log-slot=");
+   pos=report_put_dec(out,pos,cap,(uint32_t)(i+1u));
+   pos=report_put_text(out,pos,cap," unread (newer firmware wrote it)\n");
+  }
+ }
+ for(size_t i=0;i<meta->repeat_count;i++){
+  pos=report_put_text(out,pos,cap,"log-record=");
+  pos=report_put_dec(out,pos,cap,meta->repeat_seq[i]);
+  pos=report_put_text(out,pos,cap," repeated; dropped\n");
+ }
+ return pos;
+}
 static size_t build_boot_report_text(char*out,size_t cap,uint32_t boot_step,uint32_t boot_sequence,
  enum persist_update_status status,enum persist_update_status selfcheck,const char*mismatch,
- int log_wrapped,const struct persist_update_boot_entry*entries,size_t first,size_t count,
+ int log_wrapped,const struct boot_log_meta*log_meta,
+ const struct persist_update_boot_entry*entries,size_t first,size_t count,
  size_t entry_limit){
  size_t pos=0;
  pos=report_put_text(out,pos,cap,"VORAMNIA BOOT REPORT\n");
@@ -1042,6 +1172,7 @@ static size_t build_boot_report_text(char*out,size_t cap,uint32_t boot_step,uint
  pos=report_put_text(out,pos,cap,persist_update_status_code_name(selfcheck));
  pos=report_put_text(out,pos,cap,"\n");
  if(log_wrapped)pos=report_put_text(out,pos,cap,"log=wrapped\n");
+ pos=report_put_untrusted_notices(out,pos,cap,log_meta);
  if(mismatch&&*mismatch){
   pos=report_put_text(out,pos,cap,mismatch);
   pos=report_put_text(out,pos,cap,"\n");
@@ -1111,7 +1242,8 @@ static int preserve_unknown_report(const struct signed_update_io*io){
 }
 static void write_boot_report_file(const struct signed_update_io*io,uint32_t boot_step,uint32_t boot_sequence,
  enum persist_update_status status,enum persist_update_status selfcheck,const char*mismatch,
- int log_wrapped,const struct boot_report_old*old_report,unsigned char*workspace,size_t cap){
+ int log_wrapped,const struct boot_log_meta*log_meta,const struct boot_report_old*old_report,
+ unsigned char*workspace,size_t cap){
  if(!io||!io->write_file||!io->rename_file||!io->delete_file)return;
  if(old_report&&old_report->kind==BOOT_REPORT_OLD_UNKNOWN){
   /* Keep the unknown report byte-for-byte before a new report can exist. */
@@ -1172,18 +1304,18 @@ static void write_boot_report_file(const struct signed_update_io*io,uint32_t boo
  size_t entry_limit=boot_report_entry_max_override();
  for(;;){
   len=build_boot_report_text(text,sizeof text,boot_step,boot_sequence,status,selfcheck,mismatch,
-   log_wrapped,entries,first,count,entry_limit);
+   log_wrapped,log_meta,entries,first,count,entry_limit);
   if(len<=cap_limit)break;
   if(first+1u<count){first++;continue;}
   if(first<count){
    size_t base_len=build_boot_report_text(text,sizeof text,boot_step,boot_sequence,status,selfcheck,
-    mismatch,log_wrapped,entries,count,count,0);
+    mismatch,log_wrapped,log_meta,entries,count,count,0);
    if(base_len>=cap_limit)return;
    size_t budget=cap_limit-base_len;
    if(entry_limit&&entry_limit<budget)budget=entry_limit;
    if(budget<5u)return;
    len=build_boot_report_text(text,sizeof text,boot_step,boot_sequence,status,selfcheck,mismatch,
-    log_wrapped,entries,first,count,budget);
+    log_wrapped,log_meta,entries,first,count,budget);
   }
   break;
  }

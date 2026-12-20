@@ -842,7 +842,7 @@ int main(void){
  assert(log_entries[0].sequence==1&&log_entries[1].sequence==2);
  puts("PASS: persistent update boot log partial trailing slot skipped");
 
- /* Boot log 6: a log full of garbage reads cleanly, dump is read-only, and boot recovers. */
+ /* Boot log 6: a log full of garbage reads cleanly, dump is read-only, and boot reports unreadable with no history. */
  reset_io(&io);
  unsigned char garbage[PERSIST_UPDATE_BOOT_LOG_CAP];
  memset(garbage,0x5A,sizeof garbage);
@@ -858,11 +858,14 @@ int main(void){
  assert(raw_file_is(PERSIST_UPDATE_BOOT_LOG_PATH,garbage,sizeof garbage));
  put_record_raw(TARGET_PATH,old_target,sizeof old_target);
  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
+ assert(raw_file_is(PERSIST_UPDATE_BOOT_LOG_PATH,garbage,sizeof garbage));
  log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
                                         workspace,sizeof workspace);
- assert(log_count==1);
- assert(log_entries[0].sequence==1&&log_entries[0].code==PU_OK);
- expect_log_hash(&log_entries[0],old_target,sizeof old_target);
+ assert(log_count==0);
+ expect_report_contains("log=unreadable\n");
+ expect_report_contains("history=0\n");
+ expect_report_contains("log-slot=1 skipped (bad magic)\n");
+ expect_report_contains("log-slot=8 skipped (bad magic)\n");
  puts("PASS: persistent update boot log full of garbage reads cleanly");
 
  /* Boot log 7: the log never grows past its fixed 4096-byte cap. */

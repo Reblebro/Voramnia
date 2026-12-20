@@ -97,6 +97,18 @@ static void build_log_slot(unsigned char slot[PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE]
 }
 /* The older writer had no boot-step field at offset 128; bytes 128..511
  * stayed zero and the checksum covered that whole zero-filled padding. */
+static void build_future_log_slot(unsigned char slot[PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE],
+ uint32_t version,uint32_t seq){
+ for(size_t i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;i++)
+  slot[i]=(unsigned char)(0xA5u^(unsigned char)i);
+ memcpy(slot,PERSIST_UPDATE_BOOT_LOG_MAGIC,8);
+ put_le32_bytes(slot+8,version);
+ put_le32_bytes(slot+12,seq);
+ put_le32_bytes(slot+16,(uint32_t)PU_OK);
+ for(size_t i=0;i<8;i++)slot[20+i]=(unsigned char)(0x10u+i);
+ put_le32_bytes(slot+PERSIST_UPDATE_BOOT_LOG_STEP_OFFSET,seq);
+ put_le32_bytes(slot+28,0x12345678u);
+}
 static void build_old_log_slot(unsigned char slot[PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE],
  uint32_t seq,enum persist_update_status code,const unsigned char hash8[8]){
  memset(slot,0,PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE);
@@ -386,6 +398,12 @@ static void expect_boot_log(const char *root,const struct expected_entry *expect
  }
  struct log_capture actual={0};
  persist_update_boot_log_dump(&d.io,capture_emit,&actual,workspace,sizeof workspace);
+ if(expected_count==0){
+  static const char empty_dump[]="BOOT.LOG: no valid slots\n";
+  assert(actual.len==sizeof empty_dump-1u);
+  assert(!memcmp(actual.text,empty_dump,sizeof empty_dump-1u));
+  return;
+ }
  assert(actual.len==pos);
  assert(!memcmp(actual.text,expected_dump,pos));
 }
@@ -1003,6 +1021,7 @@ static void case_bad_middle_log_slot(void){
   "record=5\n"
   "status=PU_OK\n"
   "selfcheck=PU_SC_CLEAN\n"
+  "log-slot=2 skipped (bad magic)\n"
   "history=4\n"
   "boot=1 record=1 status=PU_OK\n"
   "boot=3 record=3 status=PU_OK\n"
@@ -1719,6 +1738,246 @@ static void case_unknown_report_rotation(void){
  puts("PASS: second unknown report rotates old copy to BOOT.RPT.OLD.1 and keeps both preserved files");
 }
 
+static void case_untrusted_wrong_magic(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"ut1");
+ prepare_installed(root);
+ unsigned char image[PERSIST_UPDATE_BOOT_LOG_CAP];
+ memset(image,0,sizeof image);
+ for(uint32_t seq=1u;seq<=3u;seq++)
+  build_log_slot(image+(seq-1u)*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,
+                 seq,seq,PU_OK,old_hash,0);
+ unsigned char*bad_slot=image+3u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
+ build_log_slot(bad_slot,4u,4u,PU_OK,old_hash,0);
+ bad_slot[0]^=0xffu;
+ unsigned char bad_before[PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE];
+ memcpy(bad_before,bad_slot,sizeof bad_before);
+ write_hand_file(root,PERSIST_UPDATE_BOOT_LOG_PATH,image,sizeof image);
+ spawn_child("boot",root);
+ expect_report(root,
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=4\n"
+  "record=4\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "log-slot=4 skipped (bad magic)\n"
+  "history=4\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "boot=3 record=3 status=PU_OK\n"
+  "boot=4 record=4 status=PU_OK\n"
+  "end\n");
+ struct expected_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t entry_count=0;
+ for(uint32_t seq=1u;seq<=4u;seq++)
+  add_expected_seq(entries,&entry_count,seq,PU_OK,old_hash,0);
+ expect_boot_log(root,entries,entry_count);
+ assert_log_file_size(root,PERSIST_UPDATE_BOOT_LOG_CAP);
+ unsigned char after[PERSIST_UPDATE_BOOT_LOG_CAP];
+ size_t after_len=0;
+ read_required(root,PERSIST_UPDATE_BOOT_LOG_PATH,after,sizeof after,&after_len);
+ assert(after_len==sizeof after);
+ assert(!memcmp(after+3u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,bad_before,sizeof bad_before));
+ assert(get_le32_bytes(after+4u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+12)==4u);
+ expect_absent(root,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+ dump_scenario("Case 16 untrusted wrong magic",root,
+  "1 process boot; wrong-magic slot 4 named once and not counted as history");
+ remove_tree(root);
+ puts("PASS: wrong-magic slot skipped by slot number, left unchanged, and excluded from history");
+}
+
+static void case_untrusted_future_version(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"ut2");
+ prepare_installed(root);
+ unsigned char image[PERSIST_UPDATE_BOOT_LOG_CAP];
+ memset(image,0,sizeof image);
+ for(uint32_t seq=1u;seq<=3u;seq++)
+  build_log_slot(image+(seq-1u)*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,
+                 seq,seq,PU_OK,old_hash,0);
+ unsigned char*future_slot=image+3u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
+ build_future_log_slot(future_slot,2u,4u);
+ unsigned char future_before[PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE];
+ memcpy(future_before,future_slot,sizeof future_before);
+ write_hand_file(root,PERSIST_UPDATE_BOOT_LOG_PATH,image,sizeof image);
+ spawn_child("boot",root);
+ expect_report(root,
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=4\n"
+  "record=4\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "log-slot=4 unread (newer firmware wrote it)\n"
+  "history=4\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "boot=3 record=3 status=PU_OK\n"
+  "boot=4 record=4 status=PU_OK\n"
+  "end\n");
+ struct expected_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t entry_count=0;
+ for(uint32_t seq=1u;seq<=4u;seq++)
+  add_expected_seq(entries,&entry_count,seq,PU_OK,old_hash,0);
+ expect_boot_log(root,entries,entry_count);
+ assert_log_file_size(root,PERSIST_UPDATE_BOOT_LOG_CAP);
+ unsigned char after[PERSIST_UPDATE_BOOT_LOG_CAP];
+ size_t after_len=0;
+ read_required(root,PERSIST_UPDATE_BOOT_LOG_PATH,after,sizeof after,&after_len);
+ assert(after_len==sizeof after);
+ assert(!memcmp(after+3u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,future_before,sizeof future_before));
+ assert(get_le32_bytes(after+4u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+12)==4u);
+ expect_absent(root,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+ dump_scenario("Case 17 untrusted future version",root,
+  "1 process boot; future-version slot 4 named once, kept unread, boot continues");
+ remove_tree(root);
+ puts("PASS: future-version slot kept unread byte-for-byte, named with newer-firmware notice, boot continues");
+}
+
+static void case_untrusted_reorder_repeat(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"ut3");
+ prepare_installed(root);
+ unsigned char image[PERSIST_UPDATE_BOOT_LOG_CAP];
+ memset(image,0,sizeof image);
+ build_log_slot(image+0u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,3u,3u,PU_OK,old_hash,0);
+ build_log_slot(image+1u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,1u,1u,PU_OK,old_hash,0);
+ build_log_slot(image+2u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,2u,2u,PU_OK,old_hash,0);
+ build_log_slot(image+3u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,2u,2u,PU_OK,old_hash,0);
+ write_hand_file(root,PERSIST_UPDATE_BOOT_LOG_PATH,image,sizeof image);
+ spawn_child("boot",root);
+ expect_report(root,
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=4\n"
+  "record=4\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "log=wrapped\n"
+  "log-record=2 repeated; dropped\n"
+  "history=4\n"
+  "boot=1 record=1 status=PU_OK\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "boot=3 record=3 status=PU_OK\n"
+  "boot=4 record=4 status=PU_OK\n"
+  "end\n");
+ struct expected_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t entry_count=0;
+ for(uint32_t seq=1u;seq<=4u;seq++)
+  add_expected_seq(entries,&entry_count,seq,PU_OK,old_hash,0);
+ expect_boot_log(root,entries,entry_count);
+ assert_log_file_size(root,PERSIST_UPDATE_BOOT_LOG_CAP);
+ unsigned char after[PERSIST_UPDATE_BOOT_LOG_CAP];
+ size_t after_len=0;
+ read_required(root,PERSIST_UPDATE_BOOT_LOG_PATH,after,sizeof after,&after_len);
+ assert(after_len==sizeof after);
+ assert(get_le32_bytes(after+0u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+12)==3u);
+ assert(get_le32_bytes(after+1u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+12)==1u);
+ assert(get_le32_bytes(after+2u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+12)==2u);
+ assert(get_le32_bytes(after+3u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+12)==4u);
+ dump_scenario("Case 18 untrusted reorder and repeat",root,
+  "1 process boot; records reordered by number, repeated record 2 dropped and named once");
+ remove_tree(root);
+ puts("PASS: valid records reordered by record number, repeated record dropped once and named once");
+}
+
+static void case_untrusted_future_no_overwrite(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"ut4");
+ prepare_installed(root);
+ unsigned char image[PERSIST_UPDATE_BOOT_LOG_CAP];
+ memset(image,0,sizeof image);
+ for(uint32_t seq=1u;seq<=7u;seq++)
+  build_log_slot(image+(seq-1u)*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,
+                 seq,seq,PU_OK,old_hash,0);
+ unsigned char*future_slot=image+7u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
+ build_future_log_slot(future_slot,2u,8u);
+ unsigned char log_before[PERSIST_UPDATE_BOOT_LOG_CAP];
+ memcpy(log_before,image,sizeof log_before);
+ write_hand_file(root,PERSIST_UPDATE_BOOT_LOG_PATH,image,sizeof image);
+ spawn_child("boot",root);
+ expect_report(root,
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=8\n"
+  "record=8\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "log=wrapped\n"
+  "log-slot=8 unread (newer firmware wrote it)\n"
+  "history=7\n"
+  "boot=2 record=2 status=PU_OK\n"
+  "boot=3 record=3 status=PU_OK\n"
+  "boot=4 record=4 status=PU_OK\n"
+  "boot=5 record=5 status=PU_OK\n"
+  "boot=6 record=6 status=PU_OK\n"
+  "boot=7 record=7 status=PU_OK\n"
+  "boot=8 record=8 status=PU_OK\n"
+  "end\n");
+ struct expected_entry entries[PERSIST_UPDATE_BOOT_LOG_SLOTS];
+ size_t entry_count=0;
+ for(uint32_t seq=2u;seq<=8u;seq++)
+  add_expected_seq(entries,&entry_count,seq,PU_OK,old_hash,0);
+ expect_boot_log(root,entries,entry_count);
+ assert_log_file_size(root,PERSIST_UPDATE_BOOT_LOG_CAP);
+ unsigned char after[PERSIST_UPDATE_BOOT_LOG_CAP];
+ size_t after_len=0;
+ read_required(root,PERSIST_UPDATE_BOOT_LOG_PATH,after,sizeof after,&after_len);
+ assert(after_len==sizeof after);
+ assert(!memcmp(after+7u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,
+                log_before+7u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,
+                PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE));
+ assert(!memcmp(after+7u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE,
+                future_slot,PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE));
+ assert(get_le32_bytes(after+7u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+8)==2u);
+ assert(get_le32_bytes(after+0u*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE+12)==8u);
+ expect_absent(root,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+ dump_scenario("Case 19 future version no overwrite",root,
+  "1 process boot; full log with future-version slot 8 keeps all 512 future bytes unchanged");
+ remove_tree(root);
+ puts("PASS: no future-version log slot overwritten; all 512 slot-8 bytes equal before and after boot");
+}
+
+static void case_untrusted_all_invalid(void){
+ char root[DISK_UPDATE_IO_PATH_CAP];
+ make_root(root,sizeof root,"ut5");
+ prepare_installed(root);
+ unsigned char image[PERSIST_UPDATE_BOOT_LOG_CAP];
+ memset(image,0,sizeof image);
+ for(uint32_t seq=1u;seq<=8u;seq++){
+  unsigned char*slot=image+(seq-1u)*PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;
+  build_log_slot(slot,seq,seq,PU_OK,old_hash,0);
+  slot[28]^=0x5au;
+ }
+ unsigned char before[PERSIST_UPDATE_BOOT_LOG_CAP];
+ memcpy(before,image,sizeof before);
+ write_hand_file(root,PERSIST_UPDATE_BOOT_LOG_PATH,image,sizeof image);
+ spawn_child("boot",root);
+ expect_report(root,
+  "VORAMNIA BOOT REPORT\n"
+  "format=2\n"
+  "boot=1\n"
+  "record=1\n"
+  "status=PU_OK\n"
+  "selfcheck=PU_SC_CLEAN\n"
+  "log=unreadable\n"
+  "history=0\n"
+  "end\n");
+ expect_boot_log(root,0,0);
+ assert_log_file_size(root,PERSIST_UPDATE_BOOT_LOG_CAP);
+ unsigned char after[PERSIST_UPDATE_BOOT_LOG_CAP];
+ size_t after_len=0;
+ read_required(root,PERSIST_UPDATE_BOOT_LOG_PATH,after,sizeof after,&after_len);
+ assert(after_len==sizeof after);
+ assert(!memcmp(after,before,sizeof before));
+ expect_absent(root,PERSIST_UPDATE_BOOT_LOG_TEMP_PATH);
+ dump_scenario("Case 20 untrusted all invalid",root,
+  "1 process boot; every slot invalid, log unreadable once, history=0, boot still completes");
+ remove_tree(root);
+ puts("PASS: all-invalid log boots with unreadable said once and history=0, log bytes unchanged");
+}
+
 #define FUZZ_RUN_COUNT 40u
 enum fuzz_kill_point {
  FUZZ_KILL_BEFORE_TEMP=0,
@@ -2380,8 +2639,13 @@ int main(int argc,char **argv){
   case_single_entry_shortened();
   case_log_wrap_visible_once();
   case_unknown_report_rotation();
+  case_untrusted_wrong_magic();
+  case_untrusted_future_version();
+  case_untrusted_reorder_repeat();
+  case_untrusted_future_no_overwrite();
+  case_untrusted_all_invalid();
   if(!crash_fuzz())return 1;
-  puts("PASS: persistent process harness proves four staging scenarios, five torn-write cases, five report-upgrade cases, four cap-pressure cases, and the 40-seed crash fuzz using real directory-backed files and separate child processes");
+  puts("PASS: persistent process harness proves four staging scenarios, five torn-write cases, five report-upgrade cases, four cap-pressure cases, five untrusted-slot cases, and the 40-seed crash fuzz using real directory-backed files and separate child processes");
   return 0;
  }
  if(argc==3){

@@ -42,10 +42,17 @@
  *   128..131 process boot number for this record (1 for the first boot;
  *           self-check records share the boot number of their boot)
  *   132..511 zero padding
- * The boot path writes one slot per boot at index (sequence-1) % 8. Existing
- * good slots are preserved; after 8 boots the oldest slot is replaced. A
- * partial, torn, or checksum-bad slot is skipped on read and does not hide
- * older good slots. Read and dump never change storage state.
+ * The boot path prefers index (sequence-1) % 8 for its one slot per write.
+ * Empty slots and valid version 1 slots may be replaced; after 8 valid
+ * slots the oldest valid slot is replaced. A complete slot with a higher
+ * format version, wrong magic, or another invalid shape is never trusted or
+ * overwritten. If the preferred slot is untrusted the write goes to the
+ * first empty slot, or else the oldest valid slot; if every slot is
+ * untrusted nothing is written and BOOT.LOG stays byte-for-byte unchanged.
+ * A partial trailing slot is discarded and healed on the next write. Read
+ * skips untrusted slots, sorts valid version 1 records by sequence number,
+ * and drops repeated sequence numbers (keeping the first slot occurrence).
+ * Read and dump never change storage state.
  *
  * Rollback request VORAMNIA/STAGING/ROLLBACK.REQ (48 bytes, little-endian):
  *   0..7   magic "VORARBQ1"
@@ -113,11 +120,17 @@
  * entry alone is too large for the remaining budget, its line is shortened
  * with a visible `...` marker so the report stays valid ASCII. A boot that
  * overwrites an existing valid BOOT.LOG slot adds one `log=wrapped` line after
- * `selfcheck=`; `history=N` counts only the valid log entries kept. Report
- * `boot` numbers are process boot steps; `record` keeps the BOOT.LOG sequence
- * number. A mismatch report has one extra line `mismatch=<record> stale
- * (<reason>)` after selfcheck. A report write failure leaves the old report
- * and boot result unchanged. */
+ * `selfcheck=`. Untrusted log notices follow it: `log=unreadable` once when
+ * every complete slot is untrusted and no safe slot exists; `log-slot=<n>
+ * skipped (bad magic)` once per wrong-magic slot; `log-slot=<n> unread
+ * (newer firmware wrote it)` once per higher-version slot; and
+ * `log-record=<n> repeated; dropped` once per repeated record number. Slot
+ * numbers are 1-based. If the log is unreadable no new slot is written and
+ * `history=0`; otherwise `history=N` counts only the trusted log entries
+ * kept. Report `boot` numbers are process boot steps; `record` keeps the
+ * BOOT.LOG sequence number. A mismatch report has one extra line
+ * `mismatch=<record> stale (<reason>)` after the log lines. A report write
+ * failure leaves the old report and boot result unchanged. */
 #define PERSIST_UPDATE_HEADER_SIZE 48u
 #define PERSIST_UPDATE_MAGIC "VORASTG1"
 #define PERSIST_UPDATE_VERSION 2u

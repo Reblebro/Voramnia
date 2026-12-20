@@ -344,28 +344,55 @@ status slot. Other slots leave these bytes zero. If a mismatch and a report
 notice occur in the same boot, the final log slot carries the mismatch first,
 followed by `; ` and the notice; the report `mismatch=` line stays exact.
 
-The next sequence number is one more than the largest valid sequence already
-in the file. The new slot is written at index `(sequence - 1) % 8`; other
-existing slots are preserved. A boot write replaces only its own slot (the
-oldest slot after wrap), so a good record from the same boot log update is
-never rewritten. The complete 4096-byte image is written to
-`VORAMNIA/STAGING/BOOT.LOG.TMP` and then renamed to `BOOT.LOG`, so a torn temp
-write leaves the previous log intact. The log file is always exactly 4096
-bytes and never grows past that cap; an existing oversized or corrupt file is
-replaced with a fresh 4096-byte image.
+The next sequence number is one more than the largest trusted version 1
+sequence already in the file. The preferred slot is `(sequence - 1) % 8`. If
+that slot is empty or a valid version 1 slot, it is used (the oldest valid
+slot is replaced on normal wrap). If it holds a future-version, wrong-magic,
+or otherwise invalid complete slot, that slot is left unchanged and the write
+goes to the first empty slot, or else the oldest valid version 1 slot. If no
+safe slot exists, nothing is written and `BOOT.LOG` stays byte-for-byte
+unchanged. A partial trailing slot is discarded and healed by the next write.
+The complete 4096-byte image is written to `VORAMNIA/STAGING/BOOT.LOG.TMP`
+and then renamed to `BOOT.LOG`, so a torn temp write leaves the previous log
+intact. The log file is always exactly 4096 bytes and never grows past that
+cap; an existing oversized file is replaced with a fresh 4096-byte image.
 
-`persist_update_boot_log_read` scans all complete 512-byte slots, skips slots
-with bad magic, version, code, zero sequence, or checksum, skips a partial
-trailing slot, and returns the valid entries sorted oldest to newest by
-sequence number. A bad or torn slot never hides older good slots, and reading
-never writes or deletes anything. `persist_update_boot_log_dump` uses that
-read function only and emits one line per kept slot, oldest to newest, in the
-form `seq=<n> code=<PU_NAME> hash=<16 hex digits>`, or
+`persist_update_boot_log_read` scans all complete 512-byte slots, skips
+future-version, wrong-magic, checksum-bad, bad-code, and partial trailing
+slots, sorts valid version 1 entries by sequence number, and drops repeated
+sequence numbers (keeping the first physical slot occurrence). A bad or torn
+slot never hides older good slots, and reading never writes or deletes
+anything. `persist_update_boot_log_dump` uses that read function only and
+emits one line per kept slot, oldest to newest, in the form
+`seq=<n> code=<PU_NAME> hash=<16 hex digits>`, or
 `seq=<n> code=<PU_NAME> hash=<16 hex digits> detail=<mismatch message>` when
 the mismatch detail is non-empty, or `BOOT.LOG: no valid slots` when none are
-valid. The emit callback keeps the
-routine usable both in tests and in a manual host run without adding stdio to
-the freestanding update code.
+valid. The emit callback keeps the routine usable both in tests and in a
+manual host run without adding stdio to the freestanding update code.
+
+### Untrusted boot-log slots
+
+A slot from a half-written flash, a wrong magic, or a newer format version is
+not trusted as history. Complete slots are classified as empty, valid
+version 1, future version, wrong magic, or invalid. Slot numbers in the report
+are 1-based (`1` through `8`):
+
+- **Wrong magic.** Treated as unknown, never counted as history, preserved
+  unchanged, and named once with `log-slot=<n> skipped (bad magic)`.
+- **Future version.** Magic `VORABLG1` with version greater than `1` is kept
+  unread, never overwritten, named once with
+  `log-slot=<n> unread (newer firmware wrote it)`, and the boot continues.
+- **Backwards or repeated record number.** Valid version 1 slots are ordered
+  by record number. A repeated record is dropped, keeping the first physical
+  occurrence, and named once with `log-record=<n> repeated; dropped`.
+- **All slots invalid.** When every one of the 8 complete slots is untrusted
+  with no valid or empty slot, no new slot is written, `BOOT.LOG` stays
+  unchanged, boot still completes, and the report has `log=unreadable` once and
+  `history=0`.
+
+The report prints `log=unreadable` first, then slot notices in slot order,
+then repeat notices in record order, all after `log=wrapped` (if present) and
+before any `mismatch=` line and `history=`.
 
 ### Boot report
 
@@ -389,8 +416,11 @@ end
 ```
 
 The `log=wrapped` line is present only when this boot overwrote an existing
-valid `BOOT.LOG` slot, and appears once. The `mismatch=` line is present only
-when `status=PU_STATE_MISMATCH`; other reports omit it and keep the fixed
+valid `BOOT.LOG` slot, and appears once. Untrusted log lines appear there when
+applicable: `log=unreadable`, `log-slot=<n> skipped (bad magic)`,
+`log-slot=<n> unread (newer firmware wrote it)`, and
+`log-record=<n> repeated; dropped`, each once. The `mismatch=` line is present
+only when `status=PU_STATE_MISMATCH`; other reports omit it and keep the fixed
 layout above without that line. The mismatch report shows
 `selfcheck=PU_STATE_MISMATCH` and carries the same exact message stored in
 `BOOT.LOG`. Example mismatch report:
@@ -419,10 +449,12 @@ self-check record on boot 2 shows `boot=2 record=<log-record> status=PU_SC_*`.
 `status=<code>` is the final boot status code and `selfcheck=<code>` is the
 self-check code from that boot, or `PU_STATE_MISMATCH` when the consistency
 check blocked the self-check. `history=N` gives the number of history lines
-after it and counts only valid `BOOT.LOG` entries still trusted after any ring
-wrap; when the cap trims lines, it matches the lines actually present. Up to 8
-history lines are emitted; the current boot's final status slot is included
-(and is last). `end` is the last line.
+after it and counts only trusted version 1 entries after reordering, duplicate
+drop, and any ring wrap; when the cap trims lines, it matches the lines
+actually present. Up to 8 history lines are emitted; normally the current
+boot's final status slot is included (and is last). If the log is unreadable,
+no slot is written, `record` shows the next sequence number, and `history=0`.
+`end` is the last line.
 
 There are no binary fields. The report contains only these fixed words,
 numbers, and code names; it never contains secrets or file contents. Every
@@ -444,6 +476,7 @@ the partial temp file is removed when possible.
 | `BOOT.RPT` reaches 512 bytes | oldest history lines first; newest entry never dropped | smaller `history=N`, valid `end`, report at most 512 bytes |
 | One history entry exceeds its remaining report budget | its line is shortened in place, then kept | visible trailing `...` marker on that line |
 | `BOOT.LOG` has 8 valid slots and a boot adds one | oldest valid slot at `(sequence - 1) % 8`; newest 8 valid slots kept | one `log=wrapped` line in `BOOT.RPT`; `history=N` counts only trusted entries |
+| `BOOT.LOG` has future-version, wrong-magic, or invalid slots | untrusted slot bytes never overwritten; next write uses an empty slot or oldest valid version 1 slot, else no write | one notice per bad/future slot or repeated record; `log=unreadable` once and `history=0` if all 8 slots are untrusted |
 | Unknown `BOOT.RPT` format | current report becomes `BOOT.RPT.OLD`; existing `OLD` shifts to `OLD.1` (older copies up to `OLD.8`) | both files kept byte-for-byte; one `report=unknown format <value>; preserved as BOOT.RPT.OLD` log detail |
 
 A host-process test-only override `VORAMNIA_REPORT_ENTRY_MAX` can lower the
@@ -514,7 +547,8 @@ current target, rollback then next boot `PU_OK`, and rollback after a
 rolled-back boot with no backup left), and boot log tests: first boot writes
 one slot, three boots keep three slots in order, ring wrap keeps the newest
 and drops the oldest, torn slot skipped, partial trailing slot skipped, log
-full of garbage reads cleanly, log never grows past its cap, dump prints slots
+full of garbage reads cleanly and boots with `log=unreadable` and `history=0`,
+log never grows past its cap, dump prints slots
 oldest to newest without changing state, failed apply logs `PU_NO_BACKUP`
 without touching the target, and rollback/refusal codes are logged. Staging
 self-check tests cover clean staging reports clean, one `.TMP` removed,
@@ -534,11 +568,14 @@ self-check removal, mismatch detail written to `BOOT.LOG` and `BOOT.RPT`, a
 clean set passing all checks with no code change, and a legacy target with a
 marker present. The process harness adds five report-upgrade cases for an old
 format=1 staging set, a torn format=1 report, a format=1 report without
-`history=`, an unknown report format, and the format=2 downgrade guard, plus
-four cap-pressure cases for report cap trimming, single-entry shortening with
-the test-only entry-budget override, wrapped log visibility with trusted
-history, and two unknown-format rotations preserving both `BOOT.RPT.OLD` and
-`BOOT.RPT.OLD.1`. The host-only cross-process harness is described below.
+`history=`, an unknown report format, and the format=2 downgrade guard, four
+cap-pressure cases for report cap trimming, single-entry shortening with the
+test-only entry-budget override, wrapped log visibility with trusted history,
+and two unknown-format rotations preserving both `BOOT.RPT.OLD` and
+`BOOT.RPT.OLD.1`, plus five untrusted-slot cases for wrong magic, a future
+version, backwards/repeated record numbers, future-version bytes unchanged on
+a full log, and an all-invalid log booting with `history=0` and one
+`log=unreadable` line. The host-only cross-process harness is described below.
 
 The Lab 43 network update screen calls boot recovery at entry and prints a
 distinct line when it restores `PREV.BIN`, reports a staging state mismatch,
@@ -572,7 +609,8 @@ compile these files or the harness.
 `tests/test_persist_update_process.c` builds one binary,
 `build/test_persist_update_process`. Running it with no arguments runs all
 four scenarios, the five torn-write cases, the five report-upgrade cases, the
-four cap-pressure cases, and the 40-seed crash fuzz below.
+four cap-pressure cases, the five untrusted-slot cases, and the 40-seed crash
+fuzz below.
 Each boot step is a separate exec'd child process of the same binary, so no
 memory state survives between boots; the only shared state is the real files
 in the scenario temp directory. The internal subcommands, each performing one
@@ -691,10 +729,11 @@ exact `BOOT.RPT` bytes and `BOOT.LOG` dump after the test boot:
    file is absent, and the fake temp content never appears in the report.
 5. **Bad middle `BOOT.LOG` slot.** Four clean child boots fill records 1 to 4;
    the parent corrupts the magic of the middle slot holding sequence 2. The
-   next boot skips that slot, keeps valid records in order, writes sequence 5
-   as process boot step 5, and reports `boot=5`, `record=5`, `status=PU_OK`,
-   `selfcheck=PU_SC_CLEAN`, and history `boot=1 record=1`, `boot=3 record=3`,
-   `boot=4 record=4`, `boot=5 record=5`.
+   next boot skips that slot, names it once as `log-slot=2 skipped (bad magic)`,
+   keeps valid records in order, writes sequence 5 as process boot step 5, and
+   reports `boot=5`, `record=5`, `status=PU_OK`, `selfcheck=PU_SC_CLEAN`, and
+   history `boot=1 record=1`, `boot=3 record=3`, `boot=4 record=4`,
+   `boot=5 record=5`.
 6. **SIGKILL during a temp write.** Process boot 1 starts from the same raw
    legacy target as Scenario B, writes the new `.PST`, saves and verifies
    `PREV.BIN`, then the host disk `write_file` callback writes only 64 bytes of
@@ -785,6 +824,34 @@ report bytes and log dump:
     asserted byte-for-byte, and a third normal format=2 boot leaves both alone
     with `PU_SC_CLEAN` and reports `history=3`. Target and marker stay
     unchanged.
+
+The five untrusted-slot cases also use the child-process harness and assert
+the exact report and log dump after the boot:
+
+16. **Wrong magic.** Hand-write three valid slots and one slot at position 4
+    with corrupted magic. Boot reports `log-slot=4 skipped (bad magic)` once,
+    writes record 4 into an empty safe slot, keeps `history=4` with records 1
+    to 4, leaves the bad slot bytes unchanged, and excludes it from history.
+17. **Future version.** Hand-write three valid slots and a version 2 slot at
+    position 4. Boot reads no record from it, reports
+    `log-slot=4 unread (newer firmware wrote it)` once, continues with
+    `status=PU_OK`, writes record 4 into a safe empty slot, reports `history=4`
+    with records 1 to 4, and leaves all 512 future-slot bytes unchanged.
+18. **Backwards and repeated record numbers.** Hand-write physical slots with
+    record numbers `3, 1, 2, 2`. Boot orders them `1, 2, 3`, drops the repeat,
+    reports `log-record=2 repeated; dropped` once, writes record 4, and reports
+    `history=4` as records 1 to 4 (with `log=wrapped` because the repeat slot
+    was reused).
+19. **Future-version slot not overwritten.** Hand-write seven valid slots and
+    a version 2 slot at position 8, so normal ring selection would target that
+    future slot. Boot leaves all 512 future-slot bytes byte-for-byte unchanged,
+    overwrites the oldest valid slot with record 8 instead, reports
+    `log-slot=8 unread (newer firmware wrote it)` and `log=wrapped`, and keeps
+    `history=7` for records 2 to 8.
+20. **All slots invalid.** Hand-write all 8 slots with valid magic but bad
+    checksums. Boot still completes `PU_OK` with `PU_SC_CLEAN`, writes no new
+    slot, leaves all 4096 log bytes unchanged, reports `log=unreadable` once
+    and `history=0`, and the exact log dump is `BOOT.LOG: no valid slots`.
 
 ### 40-seed crash fuzz (host only)
 
