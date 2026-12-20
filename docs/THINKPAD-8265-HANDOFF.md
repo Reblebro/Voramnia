@@ -100,52 +100,78 @@ internal disk or the managed Trial 10 recovery USB.
 
 The software persistent fetch path now stages the downloaded payload at
 `VORAMNIA/STAGING/BOOTX64.EFI.PST` with a 48-byte little-endian header:
-magic `VORASTG1`, uint32 format version `1`, uint32 payload length (maximum
-2 MiB), and the 32-byte SHA-256 of the payload, followed by the payload bytes.
-The file must be exactly 48 + payload length bytes. `persist_update.c` writes
-from the start of the path (a repeat run overwrites, it never appends), reads
-the record back and compares it, and refuses a short write, read-back mismatch,
-checksum mismatch, over-limit length, truncated leftover, or invalid header with
-a distinct result and text. Applying verifies the staged record before it
-replaces the incoming target; on refusal the old target blob stays in place and
-the update is not marked applied. `tests/test_persist_update.c` covers the good
-write/read-back, short write, corrupted middle byte, over-limit length,
-truncated leftover, second run, read-back mismatch, and failed target write
-cases. Real UEFI USB writes still remain unverified on hardware.
+magic `VORASTG1`, uint32 format version `2` for new records, uint32 payload
+length (maximum 2 MiB), and the 32-byte SHA-256 of the payload, followed by the
+payload bytes. Format version `1` records predate the completion marker and
+are still accepted as legacy records. The file must be exactly 48 + payload
+length bytes. `persist_update.c` writes from the start of the path (a repeat
+run overwrites, it never appends), reads the record back and compares it, and
+refuses a short write, read-back mismatch, checksum mismatch, over-limit
+length, truncated leftover, or invalid header with a distinct result and
+text. Applying verifies the staged record before it replaces the incoming
+target; on refusal the old target blob stays in place and the update is not
+marked applied. `tests/test_persist_update.c` covers the good write/read-back,
+short write, corrupted middle byte, over-limit length, truncated leftover,
+second run, read-back mismatch, and failed target write cases. Real UEFI USB
+writes still remain unverified on hardware.
 
-The apply path is now crash-safe. Before touching the target, it copies the
+The apply path is crash-safe. Before touching the target, it copies the
 current valid target payload to `VORAMNIA/STAGING/PREV.BIN` with its own
 48-byte length and SHA-256 header, reads the backup back, and refuses to
 continue if that copy cannot be verified. It writes the new target record to
-`target_path + ".TMP"`, verifies the write, and renames the temp record over
-the target only after the write verifies. A clean apply leaves no temp file.
-`persist_update_boot` verifies the target record at boot: if the target is
-missing or bad and `PREV.BIN` verifies, boot restores the backup through a
-verified temp record and rename and returns `PU_RESTORED_PREV`; if the backup
-is also bad, it returns `PU_NO_BACKUP` and leaves the target untouched.
-`PREV.BIN` is deleted only when the target record verifies clean on a later
-boot. The Lab 43 network update screen calls boot recovery at entry and prints
-a distinct line when it restores `PREV.BIN`. `tests/test_persist_update.c` adds
-five crash-safe cases: interrupted apply before rename, target corruption
-restoring `PREV.BIN` with `PU_RESTORED_PREV`, target and backup corruption
-reporting `PU_NO_BACKUP` without touching the target, a second apply over a
-restored target replacing one backup record, and a verified backup followed by
-a new payload checksum failure that changes neither target nor backup.
+`target_path + ".TMP"`, verifies the write, renames the temp record over the
+target only after the write verifies, and verifies the target again. Only
+after that read-back verify does it write the completion marker. A clean
+apply leaves no temp file.
+
+### Completion marker
+
+Path: `VORAMNIA/STAGING/APPLIED.MKR`. Size: 44 bytes, little-endian:
+
+- Bytes `0..7`: magic `VORAMRK1`.
+- Bytes `8..11`: uint32 marker format version `1`.
+- Bytes `12..43`: the 32-byte SHA-256 of the target payload.
+
+The marker is written only after the new target passes its read-back verify
+and the marker itself is read back and verified. A partial, torn, or
+mismatched marker counts as no marker. `persist_update_boot` verifies the
+target record at boot. If the target is missing or bad and `PREV.BIN`
+verifies, boot restores the backup through a verified temp record and rename,
+writes a marker for the restored target, and returns `PU_RESTORED_PREV`; if
+the backup is also bad, it returns `PU_NO_BACKUP` and leaves the target
+untouched. If the target is a version `2` record with a matching marker,
+boot returns `PU_OK` and removes `PREV.BIN` while keeping the marker. A valid
+version `2` target with no marker, a partial marker, or a marker whose
+checksum does not match the target restores `PREV.BIN` with
+`PU_RESTORED_PREV`. A restored target gets its own verified marker, so the
+next boot returns `PU_OK` and does not restore again.
+
+Old records are told apart by the record header format version at bytes
+`8..11`: legacy version `1` records were written before this change and are
+treated as finished without requiring a marker; new version `2` records
+require the matching `APPLIED.MKR` marker. A legacy version `1` target boots
+normally with `PU_OK` and removes `PREV.BIN`.
+
+The Lab 43 network update screen calls boot recovery at entry and prints a
+distinct line when it restores `PREV.BIN`. `tests/test_persist_update.c` adds
+the earlier five crash-safe cases plus marker tests: marker written only
+after target read-back verify, missing marker restores `PREV`, torn marker
+restores `PREV`, old format record boots normally, marker with wrong target
+checksum restores `PREV`, and no double restore on the next boot.
 
 `tests/test_persist_update_faults.c` is a test-only fault-injection harness
 using a fake filesystem and the production `persist_update` functions. It
 injects backup short write and bad checksum, temp payload short write, failed
 rename, post-rename read-back checksum failure, transient read-back I/O error,
-corrupt target with corrupt backup (`PU_NO_BACKUP`), and power cuts partway
-through each write and at each step boundary: after backup write before
-read-back verify, after backup before payload, after temp write before
-read-back verify, after temp verify before rename, after rename before verify
-(with both intact new record and torn target), after restore rename before the
-test-only completion marker, and partway through or before restore rename.
-Every case asserts boot handles the state: old target unchanged with `PU_OK`,
-`PREV.BIN` restored with `PU_RESTORED_PREV`, `PU_NO_BACKUP` with corrupt target
-bytes untouched, or a clean boot verification of the new target with `PU_OK`
-for the post-rename-before-verify window. No production behavior changed.
+partway marker write, corrupt target with corrupt backup (`PU_NO_BACKUP`), and
+power cuts partway through each write and at each step boundary: after backup
+write before read-back verify, after backup before payload, after temp write
+before read-back verify, after temp verify before rename, after rename before
+verify (with both intact new record and torn target), after restore rename
+before the restore marker and test-only boot checkpoint, and partway through
+or before restore rename. Every case asserts boot ends in one of: old target
+unchanged with `PU_OK`, `PREV.BIN` restored with `PU_RESTORED_PREV`, or
+`PU_NO_BACKUP` with corrupt target bytes untouched.
 
 Still unverified on real hardware: physical PCIe link and DMA completion,
 real firmware ALIVE and shutdown, hardware RX_POINTERS timing, RF-kill

@@ -39,10 +39,11 @@ static jmp_buf cut_env;
 static int cut_armed,cut_fired;
 static unsigned char old_target[256],payload_a[256],payload_b[256];
 static unsigned char workspace[PERSIST_UPDATE_WORKSPACE_SIZE];
-/* Production has no separate completion marker file. The harness treats a
- * returned boot status as its test-only completion marker; the restore cut
- * stops after the restored target rename but before that marker is set. */
-static int boot_completion_marker;
+/* Test-only checkpoint: set after persist_update_boot returns. This is
+ * separate from the production APPLIED.MKR completion marker; the restore cut
+ * stops after the restored target rename before boot verifies and writes the
+ * production marker. */
+static int boot_returned_checkpoint;
 
 static struct file*find(const char*path){
  for(unsigned i=0;i<MAX_FILES;i++)if(fs.files[i].used&&!strcmp(fs.files[i].path,path))
@@ -56,7 +57,7 @@ static void put_record_raw(const char*path,const unsigned char*payload,size_t le
  if(!f){for(unsigned i=0;i<MAX_FILES;i++)if(!fs.files[i].used){f=&fs.files[i];break;}}
  assert(f);memset(f,0,sizeof *f);strcpy(f->path,path);
  memcpy(f->data,PERSIST_UPDATE_MAGIC,8);
- f->data[8]=(unsigned char)PERSIST_UPDATE_VERSION;f->data[9]=0;f->data[10]=0;f->data[11]=0;
+ f->data[8]=(unsigned char)PERSIST_UPDATE_LEGACY_VERSION;f->data[9]=0;f->data[10]=0;f->data[11]=0;
  f->data[12]=(unsigned char)len;f->data[13]=(unsigned char)(len>>8);
  f->data[14]=(unsigned char)(len>>16);f->data[15]=(unsigned char)(len>>24);
  memcpy(f->data+16,digest,32);
@@ -144,7 +145,7 @@ static void reset_fs(void){
  memset(&fs,0,sizeof fs);
  put_record_raw(TARGET_PATH,old_target,sizeof old_target);
  put_record_raw(PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a);
- cut_armed=cut_fired=0;boot_completion_marker=0;
+ cut_armed=cut_fired=0;boot_returned_checkpoint=0;
 }
 static int record_valid(const char*path){
  struct file*f=find(path);
@@ -152,7 +153,8 @@ static int record_valid(const char*path){
  if(memcmp(f->data,PERSIST_UPDATE_MAGIC,8))return 0;
  uint32_t ver=(uint32_t)f->data[8]|(uint32_t)f->data[9]<<8|(uint32_t)f->data[10]<<16|(uint32_t)f->data[11]<<24;
  uint32_t len=(uint32_t)f->data[12]|(uint32_t)f->data[13]<<8|(uint32_t)f->data[14]<<16|(uint32_t)f->data[15]<<24;
- if(ver!=PERSIST_UPDATE_VERSION||!len||len>SIGNED_UPDATE_PAYLOAD_LIMIT)return 0;
+ if((ver!=PERSIST_UPDATE_VERSION&&ver!=PERSIST_UPDATE_LEGACY_VERSION)||
+    !len||len>SIGNED_UPDATE_PAYLOAD_LIMIT)return 0;
  if(f->len!=PERSIST_UPDATE_HEADER_SIZE+(size_t)len)return 0;
  unsigned char digest[32];update_sha256(f->data+PERSIST_UPDATE_HEADER_SIZE,len,digest);
  return !memcmp(digest,f->data+16,32);
@@ -162,6 +164,15 @@ static int payload_is(const char*path,const unsigned char*payload,size_t len){
  if(!f||f->len!=PERSIST_UPDATE_HEADER_SIZE+len)return 0;
  if(!record_valid(path))return 0;
  return !memcmp(f->data+PERSIST_UPDATE_HEADER_SIZE,payload,len);
+}
+static int marker_is(const unsigned char*payload,size_t len){
+ struct file*f=find(PERSIST_UPDATE_MARKER_PATH);
+ if(!f||f->len!=PERSIST_UPDATE_MARKER_SIZE)return 0;
+ if(memcmp(f->data,PERSIST_UPDATE_MARKER_MAGIC,8))return 0;
+ uint32_t ver=(uint32_t)f->data[8]|(uint32_t)f->data[9]<<8|(uint32_t)f->data[10]<<16|(uint32_t)f->data[11]<<24;
+ if(ver!=PERSIST_UPDATE_MARKER_VERSION)return 0;
+ unsigned char digest[32];update_sha256(payload,len,digest);
+ return !memcmp(f->data+12,digest,32);
 }
 static size_t snapshot_target(unsigned char*out){
  struct file*f=find(TARGET_PATH);
@@ -205,7 +216,7 @@ static enum boot_outcome boot_and_classify(struct signed_update_io*io,
  clear_faults();
  size_t len=0;
  enum persist_update_status st=persist_update_boot(io,TARGET_PATH,workspace,sizeof workspace,&len);
- boot_completion_marker=1;
+ boot_returned_checkpoint=1;
  if(status_out)*status_out=st;
  if(payload_len_out)*payload_len_out=len;
  assert(!find(TARGET_TEMP_PATH));
@@ -250,7 +261,7 @@ static int boot_with_cut(struct signed_update_io*io,enum persist_update_status*s
   size_t len=0;
   enum persist_update_status st=persist_update_boot(io,TARGET_PATH,workspace,sizeof workspace,&len);
   cut_armed=0;
-  boot_completion_marker=1;
+  boot_returned_checkpoint=1;
   if(status_out)*status_out=st;
   return 0;
  }
@@ -343,20 +354,35 @@ int main(void){
  puts("PASS: fault harness read-back bad checksum after rename restores PREV with PU_RESTORED_PREV");
 
  /* 4b. Read-back verify after rename hits an I/O error while the renamed
-  * target record itself is intact. Boot verifies and accepts the clean new
-  * target, which is the clean-next-start case from the apply contract. */
+  * target record itself is intact. The completion marker was not written, so
+  * boot restores PREV.BIN with PU_RESTORED_PREV. */
  reset_fs();before_len=snapshot_target(before);
  fs.read_fault_after_rename=2;
  assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
                              workspace,sizeof workspace,0)==PU_IO_ERROR);
  assert(payload_is(TARGET_PATH,payload_a,sizeof payload_a));
+ assert(!find(PERSIST_UPDATE_MARKER_PATH));
  assert(find(PERSIST_UPDATE_PREV_PATH)&&payload_is(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target));
- enum persist_update_status rb_st=PU_IO_ERROR;size_t rb_len=0;
- enum boot_outcome rb_o=boot_and_classify(&io,before,before_len,payload_a,sizeof payload_a,&rb_st,&rb_len);
- assert(rb_o==OUT_NEW_VERIFIED&&rb_st==PU_OK&&rb_len==sizeof payload_a);
+ assert(boot_after_fault(&io,before,before_len,payload_a,sizeof payload_a)==OUT_RESTORED_PREV);
+ assert(payload_is(TARGET_PATH,old_target,sizeof old_target));
+ assert(marker_is(old_target,sizeof old_target));
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ puts("PASS: fault harness read-back I/O error after rename restores PREV with PU_RESTORED_PREV");
+
+ /* 4d. Power loss partway through the completion marker write leaves a
+  * partial marker; boot treats it as no marker and restores PREV. */
+ reset_fs();before_len=snapshot_target(before);
+ fs.cut_partial_write_path=PERSIST_UPDATE_MARKER_PATH;fs.cut_partial_len=12;
+ assert(apply_with_cut(&io,0)==1);
+ assert(cut_fired);
  assert(payload_is(TARGET_PATH,payload_a,sizeof payload_a));
- assert(!find(PERSIST_UPDATE_PREV_PATH));
- puts("PASS: fault harness read-back I/O error after rename boots verified new target cleanly");
+ assert(find(PERSIST_UPDATE_MARKER_PATH)&&find(PERSIST_UPDATE_MARKER_PATH)->len==12);
+ assert(find(PERSIST_UPDATE_PREV_PATH)&&payload_is(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target));
+ assert(boot_after_fault(&io,before,before_len,payload_a,sizeof payload_a)==OUT_RESTORED_PREV);
+ assert(payload_is(TARGET_PATH,old_target,sizeof old_target));
+ assert(marker_is(old_target,sizeof old_target));
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ puts("PASS: fault harness partway marker write restores PREV with PU_RESTORED_PREV");
 
  /* 4c. Corrupt target and corrupt backup reports PU_NO_BACKUP without
   * touching the target bytes. */
@@ -385,21 +411,21 @@ int main(void){
  puts("PASS: fault harness power cut after backup before payload boots old target unchanged");
 
  /* 5b. Power loss after the payload is renamed into the target, before the
-  * post-rename verify runs. The renamed record was verified at the temp path,
-  * so boot verifies and accepts the clean new target. */
+  * post-rename verify and marker write run. Boot sees a valid version 2
+  * target with no marker and restores PREV.BIN with PU_RESTORED_PREV. */
  reset_fs();before_len=snapshot_target(before);
  fs.cut_after_rename_target=1;
  assert(apply_with_cut(&io,0)==1);
  assert(cut_fired);
  assert(payload_is(TARGET_PATH,payload_a,sizeof payload_a));
+ assert(!find(PERSIST_UPDATE_MARKER_PATH));
  assert(find(PERSIST_UPDATE_PREV_PATH)&&payload_is(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target));
  assert(!find(TARGET_TEMP_PATH));
- enum persist_update_status cut_st=PU_IO_ERROR;size_t cut_len=0;
- enum boot_outcome cut_o=boot_and_classify(&io,before,before_len,payload_a,sizeof payload_a,&cut_st,&cut_len);
- assert(cut_o==OUT_NEW_VERIFIED&&cut_st==PU_OK&&cut_len==sizeof payload_a);
- assert(payload_is(TARGET_PATH,payload_a,sizeof payload_a));
- assert(!find(PERSIST_UPDATE_PREV_PATH));
- puts("PASS: fault harness power cut after rename before verify boots verified new target cleanly");
+ assert(boot_after_fault(&io,before,before_len,payload_a,sizeof payload_a)==OUT_RESTORED_PREV);
+ assert(payload_is(TARGET_PATH,old_target,sizeof old_target));
+ assert(marker_is(old_target,sizeof old_target));
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ puts("PASS: fault harness power cut after rename before verify restores PREV with PU_RESTORED_PREV");
 
  /* 5c. Power loss after rename before verify with a torn target record on
   * media restores PREV.BIN with PU_RESTORED_PREV. */
@@ -416,8 +442,9 @@ int main(void){
  puts("PASS: fault harness power cut after rename before verify with torn target restores PREV");
 
  /* 5d. Power loss after the backup restore rename, before boot returns and
-  * before the test-only completion marker is written. The restored target
-  * still boots unchanged on the next start and PREV is then removed. */
+  * before the restore completion marker is written. The restored target has
+  * no marker, so the next boot restores PREV again, writes the marker, and the
+  * boot after that validates the restored target clean and removes PREV. */
  reset_fs();
  find(TARGET_PATH)->data[PERSIST_UPDATE_HEADER_SIZE+11]^=0x33;
  put_record_raw(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
@@ -426,17 +453,26 @@ int main(void){
  enum persist_update_status restore_st=PU_IO_ERROR;
  assert(boot_with_cut(&io,&restore_st)==1);
  assert(cut_fired);
- assert(boot_completion_marker==0);
+ assert(boot_returned_checkpoint==0);
  assert(payload_is(TARGET_PATH,old_target,sizeof old_target));
+ assert(!find(PERSIST_UPDATE_MARKER_PATH));
  assert(find(PERSIST_UPDATE_PREV_PATH)&&payload_is(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target));
  assert(!find(TARGET_TEMP_PATH));
- /* next start validates the restored target clean */
+ /* next start sees no marker and restores PREV again, then writes marker */
+ enum persist_update_status restore_retry_st=PU_IO_ERROR;size_t restore_retry_len=0;
+ enum boot_outcome restore_retry_o=boot_and_classify(&io,before,before_len,payload_a,sizeof payload_a,&restore_retry_st,&restore_retry_len);
+ assert(restore_retry_o==OUT_RESTORED_PREV&&restore_retry_st==PU_RESTORED_PREV&&restore_retry_len==sizeof old_target);
+ assert(payload_is(TARGET_PATH,old_target,sizeof old_target));
+ assert(marker_is(old_target,sizeof old_target));
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ /* following start validates the restored target clean */
  enum persist_update_status next_st=PU_IO_ERROR;size_t next_len=0;
  enum boot_outcome next_o=boot_and_classify(&io,before,before_len,payload_a,sizeof payload_a,&next_st,&next_len);
  assert(next_o==OUT_OLD_UNCHANGED&&next_st==PU_OK&&next_len==sizeof old_target);
  assert(payload_is(TARGET_PATH,old_target,sizeof old_target));
+ assert(marker_is(old_target,sizeof old_target));
  assert(!find(PERSIST_UPDATE_PREV_PATH));
- puts("PASS: fault harness power cut after backup restore before marker leaves restored target booting unchanged");
+ puts("PASS: fault harness power cut after restore before marker restores again then boots clean");
 
  /* 5e. Power loss partway through the backup write leaves a partial backup
   * that boot ignores because the old target is still valid. */
@@ -515,7 +551,7 @@ int main(void){
  enum persist_update_status retry_st=PU_IO_ERROR;
  assert(boot_with_cut(&io,&retry_st)==1);
  assert(cut_fired);
- assert(boot_completion_marker==0);
+ assert(boot_returned_checkpoint==0);
  assert(!record_valid(TARGET_PATH));
  assert(find(TARGET_TEMP_PATH)&&find(TARGET_TEMP_PATH)->len==120);
  assert(boot_after_fault(&io,before,before_len,payload_a,sizeof payload_a)==OUT_RESTORED_PREV);
@@ -533,7 +569,7 @@ int main(void){
  enum persist_update_status before_restore_st=PU_IO_ERROR;
  assert(boot_with_cut(&io,&before_restore_st)==1);
  assert(cut_fired);
- assert(boot_completion_marker==0);
+ assert(boot_returned_checkpoint==0);
  assert(!record_valid(TARGET_PATH));
  assert(find(TARGET_TEMP_PATH)&&payload_is(TARGET_TEMP_PATH,old_target,sizeof old_target));
  assert(boot_after_fault(&io,before,before_len,payload_a,sizeof payload_a)==OUT_RESTORED_PREV);

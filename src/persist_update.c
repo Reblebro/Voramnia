@@ -31,6 +31,37 @@ static int temp_path(const char*path,char*out,size_t cap){
  out[n]=0;
  return 1;
 }
+static int marker_matches(const struct signed_update_io*io,const unsigned char target_hash[32],
+ unsigned char*workspace,size_t cap){
+ if(!io->read_file||cap<PERSIST_UPDATE_MARKER_SIZE)return 0;
+ size_t got=0;
+ int r=io->read_file(io->ctx,PERSIST_UPDATE_MARKER_PATH,workspace,cap,&got);
+ if(r!=1||got!=PERSIST_UPDATE_MARKER_SIZE)return 0;
+ for(size_t i=0;i<8;i++)if(workspace[i]!=(unsigned char)PERSIST_UPDATE_MARKER_MAGIC[i])return 0;
+ if(le32(workspace+8)!=PERSIST_UPDATE_MARKER_VERSION)return 0;
+ return equal(workspace+12,target_hash,32);
+}
+static enum persist_update_status write_marker(const struct signed_update_io*io,
+ const unsigned char target_hash[32],unsigned char*workspace,size_t cap){
+ if(!io->write_file||!io->read_file||!workspace||cap<PERSIST_UPDATE_MARKER_SIZE)
+  return PU_IO_ERROR;
+ for(size_t i=0;i<8;i++)workspace[i]=(unsigned char)PERSIST_UPDATE_MARKER_MAGIC[i];
+ put_le32(workspace+8,PERSIST_UPDATE_MARKER_VERSION);
+ for(size_t i=0;i<32;i++)workspace[12+i]=target_hash[i];
+ if(!io->write_file(io->ctx,PERSIST_UPDATE_MARKER_PATH,workspace,PERSIST_UPDATE_MARKER_SIZE))
+  return PU_SHORT_WRITE;
+ size_t got=0;
+ int r=io->read_file(io->ctx,PERSIST_UPDATE_MARKER_PATH,workspace,cap,&got);
+ if(r==-2)return PU_READBACK_MISMATCH;
+ if(r==0)return PU_READBACK_MISMATCH;
+ if(r<0)return PU_IO_ERROR;
+ if(got!=PERSIST_UPDATE_MARKER_SIZE)return PU_READBACK_MISMATCH;
+ for(size_t i=0;i<8;i++)if(workspace[i]!=(unsigned char)PERSIST_UPDATE_MARKER_MAGIC[i])
+  return PU_READBACK_MISMATCH;
+ if(le32(workspace+8)!=PERSIST_UPDATE_MARKER_VERSION)return PU_READBACK_MISMATCH;
+ if(!equal(workspace+12,target_hash,32))return PU_READBACK_MISMATCH;
+ return PU_OK;
+}
 
 enum persist_update_status persist_update_write(const struct signed_update_io*io,const char*staging_path,
  const unsigned char*payload,size_t len,unsigned char*workspace,size_t cap){
@@ -79,7 +110,8 @@ enum persist_update_status persist_update_verify(const struct signed_update_io*i
  if(got<PERSIST_UPDATE_HEADER_SIZE)return PU_TRUNCATED;
  for(size_t i=0;i<8;i++)if(workspace[i]!=(unsigned char)PERSIST_UPDATE_MAGIC[i])
   return PU_BAD_HEADER;
- if(le32(workspace+8)!=PERSIST_UPDATE_VERSION)return PU_BAD_HEADER;
+ uint32_t version=le32(workspace+8);
+ if(version!=PERSIST_UPDATE_VERSION&&version!=PERSIST_UPDATE_LEGACY_VERSION)return PU_BAD_HEADER;
  uint32_t len=le32(workspace+12);
  if(!len)return PU_BAD_HEADER;
  if(len>SIGNED_UPDATE_PAYLOAD_LIMIT)return PU_TOO_LARGE;
@@ -147,6 +179,8 @@ enum persist_update_status persist_update_apply(const struct signed_update_io*io
  unsigned char actual[32];
  update_sha256(workspace+PERSIST_UPDATE_HEADER_SIZE,got_len,actual);
  if(!equal(actual,new_hash,32))return PU_READBACK_MISMATCH;
+ st=write_marker(io,actual,workspace,cap);
+ if(st!=PU_OK)return st;
  if(applied_len)*applied_len=new_len;
  return PU_APPLIED;
 }
@@ -162,11 +196,25 @@ enum persist_update_status persist_update_boot(const struct signed_update_io*io,
  size_t len=0;
  enum persist_update_status st=persist_update_verify(io,target_path,workspace,cap,&len);
  if(st==PU_OK){
-  /* The target reads back clean on this start. PREV.BIN is no longer needed. */
-  (void)io->delete_file(io->ctx,PERSIST_UPDATE_PREV_PATH);
-  if(payload_len)*payload_len=len;
-  return PU_OK;
+  uint32_t version=le32(workspace+8);
+  unsigned char target_hash[32];
+  for(size_t i=0;i<32;i++)target_hash[i]=workspace[16+i];
+  if(version==PERSIST_UPDATE_LEGACY_VERSION){
+   /* Legacy version 1 records predate the marker and count as finished. */
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_MARKER_PATH);
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_PREV_PATH);
+   if(payload_len)*payload_len=len;
+   return PU_OK;
+  }
+  if(marker_matches(io,target_hash,workspace,cap)){
+   /* Finished version 2 target: keep its marker, drop the backup. */
+   (void)io->delete_file(io->ctx,PERSIST_UPDATE_PREV_PATH);
+   if(payload_len)*payload_len=len;
+   return PU_OK;
+  }
+  /* Version 2 target with no matching marker: apply did not finish. */
  }
+ (void)io->delete_file(io->ctx,PERSIST_UPDATE_MARKER_PATH);
  size_t prev_len=0;
  enum persist_update_status bst=persist_update_verify(io,PERSIST_UPDATE_PREV_PATH,workspace,cap,&prev_len);
  if(bst!=PU_OK)return PU_NO_BACKUP;
@@ -185,6 +233,8 @@ enum persist_update_status persist_update_boot(const struct signed_update_io*io,
  unsigned char actual[32];
  update_sha256(workspace+PERSIST_UPDATE_HEADER_SIZE,got_len,actual);
  if(!equal(actual,prev_hash,32))return PU_READBACK_MISMATCH;
+ st=write_marker(io,actual,workspace,cap);
+ if(st!=PU_OK)return st;
  if(payload_len)*payload_len=prev_len;
  return PU_RESTORED_PREV;
 }

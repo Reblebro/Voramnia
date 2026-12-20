@@ -15,6 +15,7 @@ struct fake {
  const char *readback_flip_path;
  size_t readback_flip_offset;
  unsigned readback_flips;
+ unsigned readback_flip_min_renames;
  int fail_rename;
  unsigned reads,writes,renames,deletes;
 };
@@ -36,19 +37,23 @@ static void put_raw(const char*path,const unsigned char*data,size_t len){
  if(len)memcpy(f->data,data,len);
  f->len=len;f->used=1;
 }
-static void put_record_raw(const char*path,const unsigned char*payload,size_t len){
+static void put_record_version(const char*path,const unsigned char*payload,size_t len,uint32_t version){
  assert(len<=SIGNED_UPDATE_PAYLOAD_LIMIT);
  unsigned char digest[32];update_sha256(payload,len,digest);
  struct file*f=find(path);
  if(!f){for(unsigned i=0;i<MAX_FILES;i++)if(!fs.files[i].used){f=&fs.files[i];break;}}
  assert(f);memset(f,0,sizeof *f);strcpy(f->path,path);
  memcpy(f->data,PERSIST_UPDATE_MAGIC,8);
- f->data[8]=PERSIST_UPDATE_VERSION;f->data[9]=0;f->data[10]=0;f->data[11]=0;
+ f->data[8]=(unsigned char)version;f->data[9]=(unsigned char)(version>>8);
+ f->data[10]=(unsigned char)(version>>16);f->data[11]=(unsigned char)(version>>24);
  f->data[12]=(unsigned char)len;f->data[13]=(unsigned char)(len>>8);
  f->data[14]=(unsigned char)(len>>16);f->data[15]=(unsigned char)(len>>24);
  memcpy(f->data+16,digest,32);
  memcpy(f->data+PERSIST_UPDATE_HEADER_SIZE,payload,len);
  f->len=PERSIST_UPDATE_HEADER_SIZE+len;f->used=1;
+}
+static void put_record_raw(const char*path,const unsigned char*payload,size_t len){
+ put_record_version(path,payload,len,PERSIST_UPDATE_LEGACY_VERSION);
 }
 static void reset_fs(void){
  memset(&fs,0,sizeof fs);
@@ -60,7 +65,8 @@ static int fake_read(void*ctx,const char*path,unsigned char*buf,size_t cap,size_
  if(!file)return 0;
  if(file->len>cap)return -2;
  if(file->len)memcpy(buf,file->data,file->len);
- if(f->readback_flips&&f->readback_flip_path&&!strcmp(f->readback_flip_path,path)){
+ if(f->readback_flips&&f->readback_flip_path&&!strcmp(f->readback_flip_path,path)&&
+    f->renames>=f->readback_flip_min_renames){
   assert(f->readback_flip_offset<file->len);
   buf[f->readback_flip_offset]^=0x40;
   f->readback_flips--;
@@ -112,13 +118,26 @@ static void check_header(const char*path,const unsigned char*payload,size_t len)
  struct file*f=find(path);assert(f);
  assert(f->len==PERSIST_UPDATE_HEADER_SIZE+len);
  assert(!memcmp(f->data,PERSIST_UPDATE_MAGIC,8));
- assert(((uint32_t)f->data[8]|(uint32_t)f->data[9]<<8|(uint32_t)f->data[10]<<16|
-         (uint32_t)f->data[11]<<24)==PERSIST_UPDATE_VERSION);
+ uint32_t version=(uint32_t)f->data[8]|(uint32_t)f->data[9]<<8|(uint32_t)f->data[10]<<16|
+                  (uint32_t)f->data[11]<<24;
+ assert(version==PERSIST_UPDATE_VERSION||version==PERSIST_UPDATE_LEGACY_VERSION);
  assert(((uint32_t)f->data[12]|(uint32_t)f->data[13]<<8|(uint32_t)f->data[14]<<16|
          (uint32_t)f->data[15]<<24)==len);
  unsigned char digest[32];update_sha256(payload,len,digest);
  assert(!memcmp(f->data+16,digest,32));
  assert(!memcmp(f->data+PERSIST_UPDATE_HEADER_SIZE,payload,len));
+}
+static uint32_t le32_at(const unsigned char*p){
+ return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;
+}
+static void check_marker(const unsigned char*payload,size_t len){
+ struct file*f=find(PERSIST_UPDATE_MARKER_PATH);
+ assert(f);
+ assert(f->len==PERSIST_UPDATE_MARKER_SIZE);
+ assert(!memcmp(f->data,PERSIST_UPDATE_MARKER_MAGIC,8));
+ assert(le32_at(f->data+8)==PERSIST_UPDATE_MARKER_VERSION);
+ unsigned char digest[32];update_sha256(payload,len,digest);
+ assert(!memcmp(f->data+12,digest,32));
 }
 static int raw_file_is(const char*path,const unsigned char*expected,size_t len){
  struct file*f=find(path);
@@ -159,6 +178,7 @@ int main(void){
                              workspace,sizeof workspace,&applied)==PU_APPLIED);
  assert(applied==sizeof payload_a);
  assert(target_record_is(payload_a,sizeof payload_a));
+ check_marker(payload_a,sizeof payload_a);
  check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
  assert(fs.renames==1);
  assert(!find(TARGET_TEMP_PATH));
@@ -383,6 +403,104 @@ int main(void){
  assert(!find(TARGET_TEMP_PATH));
  puts("PASS: persistent update backup verified then new payload checksum fails leaves target and backup unchanged");
 
- puts("PASS: persistent staged update header length and SHA-256 checksum, crash-safe backup, temp rename, boot restore, refusal text, old blob preservation, and resumable overwrite");
+ /* Completion marker 1: marker is written only after target read-back verify. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ fs.readback_flip_path=TARGET_PATH;
+ fs.readback_flip_offset=PERSIST_UPDATE_HEADER_SIZE+2;
+ fs.readback_flips=1;
+ fs.readback_flip_min_renames=1;
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_BAD_CHECKSUM);
+ assert(!find(PERSIST_UPDATE_MARKER_PATH));
+ assert(target_record_is(payload_a,sizeof payload_a));
+ check_header(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target);
+ puts("PASS: persistent update marker written only after target read-back verify");
+
+ /* Completion marker 2: valid target version 2 with no marker restores PREV. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ check_marker(payload_a,sizeof payload_a);
+ find(PERSIST_UPDATE_MARKER_PATH)->used=0;
+ size_t missing_boot_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&missing_boot_len)==PU_RESTORED_PREV);
+ assert(missing_boot_len==sizeof old_target);
+ assert(target_record_is(old_target,sizeof old_target));
+ check_marker(old_target,sizeof old_target);
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ puts("PASS: persistent update missing marker restores PREV with PU_RESTORED_PREV");
+
+ /* Completion marker 3: torn or partial marker counts as no marker. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ find(PERSIST_UPDATE_MARKER_PATH)->len=PERSIST_UPDATE_MARKER_SIZE-1;
+ size_t torn_boot_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&torn_boot_len)==PU_RESTORED_PREV);
+ assert(torn_boot_len==sizeof old_target);
+ assert(target_record_is(old_target,sizeof old_target));
+ check_marker(old_target,sizeof old_target);
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ puts("PASS: persistent update torn marker restores PREV with PU_RESTORED_PREV");
+
+ /* Completion marker 4: older version 1 record with no marker boots normally. */
+ reset_io(&io);
+ put_record_raw(TARGET_PATH,old_target,sizeof old_target);
+ put_record_version(PERSIST_UPDATE_PREV_PATH,payload_b,sizeof payload_b,PERSIST_UPDATE_VERSION);
+ size_t legacy_boot_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&legacy_boot_len)==PU_OK);
+ assert(legacy_boot_len==sizeof old_target);
+ assert(find(TARGET_PATH)->len==PERSIST_UPDATE_HEADER_SIZE+sizeof old_target);
+ assert(le32_at(find(TARGET_PATH)->data+8)==PERSIST_UPDATE_LEGACY_VERSION);
+ assert(!memcmp(find(TARGET_PATH)->data+PERSIST_UPDATE_HEADER_SIZE,old_target,sizeof old_target));
+ assert(!find(PERSIST_UPDATE_PREV_PATH));
+ assert(!find(PERSIST_UPDATE_MARKER_PATH));
+ puts("PASS: persistent update old format record without marker boots normally");
+
+ /* Completion marker 5: marker with wrong target checksum restores PREV. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ check_marker(payload_a,sizeof payload_a);
+ find(PERSIST_UPDATE_MARKER_PATH)->data[12]^=0x01;
+ size_t wrong_marker_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&wrong_marker_len)==PU_RESTORED_PREV);
+ assert(wrong_marker_len==sizeof old_target);
+ assert(target_record_is(old_target,sizeof old_target));
+ check_marker(old_target,sizeof old_target);
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ puts("PASS: persistent update marker with wrong target checksum restores PREV with PU_RESTORED_PREV");
+
+ /* Completion marker 6: after a restore, the next boot does not restore again. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ find(TARGET_PATH)->data[PERSIST_UPDATE_HEADER_SIZE+5]^=0x66;
+ size_t restore_boot_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&restore_boot_len)==PU_RESTORED_PREV);
+ assert(restore_boot_len==sizeof old_target);
+ assert(target_record_is(old_target,sizeof old_target));
+ check_marker(old_target,sizeof old_target);
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ size_t clean_boot_len=0;
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,&clean_boot_len)==PU_OK);
+ assert(clean_boot_len==sizeof old_target);
+ assert(target_record_is(old_target,sizeof old_target));
+ check_marker(old_target,sizeof old_target);
+ assert(!find(PERSIST_UPDATE_PREV_PATH));
+ puts("PASS: persistent update restored target does not restore PREV again on next boot");
+
+ puts("PASS: persistent staged update header length and SHA-256 checksum, crash-safe backup, completion marker, temp rename, boot restore, refusal text, old blob preservation, and resumable overwrite");
  return 0;
 }
