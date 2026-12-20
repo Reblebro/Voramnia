@@ -53,9 +53,9 @@
  * PU_ROLLBACK_BACKUP_MISMATCH. A request naming the current target payload
  * returns PU_ROLLBACK_CURRENT. A valid request restores PREV.BIN, deletes the
  * request and old marker, writes a verified marker for the restored target,
- * and returns PU_ROLLED_BACK. A refused request is deleted after boot reports
- * the refusal and leaves the target, backup, and marker untouched; an
- * unreadable request returns PU_IO_ERROR and is left in place.
+ * and returns PU_ROLLED_BACK. A refused request leaves the target, backup, and
+ * marker untouched and is removed by the staging self-check; an unreadable
+ * request returns PU_IO_ERROR and is left in place.
  *
  * write replaces the record path from the start (never appends), reads it
  * back and compares it before returning PU_OK. apply first saves the current
@@ -67,14 +67,21 @@
  * returns PU_APPLIED. boot verifies the target record; if it is missing, bad,
  * or an unfinished version 2 record with no matching marker, boot restores
  * PREV.BIN when that backup verifies (PU_RESTORED_PREV) or leaves the target
- * untouched with PU_NO_BACKUP. PREV.BIN is deleted only when the target
- * verifies clean with its completion marker, or when it is a version 1 legacy
- * record. */
+ * untouched with PU_NO_BACKUP. After boot restore/rollback, one staging
+ * self-check runs over VORAMNIA/STAGING before the boot status log slot:
+ * leftover .TMP files, a refused request, an orphaned .PST when target and
+ * marker already match, and an unneeded PREV.BIN when the target is current
+ * and complete are removed in that order, each step only when the prior step
+ * succeeded. PREV.BIN is never removed when the target is unverified or when
+ * this boot restored/rolled back to it or refused a rollback request while
+ * protecting it. Unexpected files are left alone and reported. Every removal
+ * and refusal is logged to BOOT.LOG with its PU_SC_* code. */
 #define PERSIST_UPDATE_HEADER_SIZE 48u
 #define PERSIST_UPDATE_MAGIC "VORASTG1"
 #define PERSIST_UPDATE_VERSION 2u
 #define PERSIST_UPDATE_LEGACY_VERSION 1u
 #define PERSIST_UPDATE_WORKSPACE_SIZE (SIGNED_UPDATE_PAYLOAD_LIMIT + PERSIST_UPDATE_HEADER_SIZE)
+#define PERSIST_UPDATE_STAGING_DIR "VORAMNIA/STAGING"
 #define PERSIST_UPDATE_STAGING_PATH "VORAMNIA/STAGING/BOOTX64.EFI.PST"
 #define PERSIST_UPDATE_PREV_PATH "VORAMNIA/STAGING/PREV.BIN"
 #define PERSIST_UPDATE_MARKER_PATH "VORAMNIA/STAGING/APPLIED.MKR"
@@ -112,7 +119,17 @@ enum persist_update_status {
  PU_ROLLBACK_BACKUP_MISMATCH,
  PU_ROLLBACK_BAD_REQUEST,
  PU_ROLLBACK_OLD_FORMAT,
- PU_ROLLBACK_CURRENT
+ PU_ROLLBACK_CURRENT,
+ PU_SC_CLEAN,
+ PU_SC_REMOVED_TMP,
+ PU_SC_REMOVED_REQUEST,
+ PU_SC_REMOVED_ORPHAN_PST,
+ PU_SC_REMOVED_PREV,
+ PU_SC_UNEXPECTED_FILE,
+ PU_SC_KEPT_PREV_UNVERIFIED,
+ PU_SC_KEPT_PREV_IN_USE,
+ PU_SC_DELETE_FAILED,
+ PU_SC_SCAN_FAILED
 };
 
 enum persist_update_status persist_update_write(const struct signed_update_io*,const char *staging_path,
@@ -129,6 +146,10 @@ struct persist_update_boot_entry {
 
 enum persist_update_status persist_update_boot(const struct signed_update_io*,const char *target_path,
  unsigned char *workspace,size_t cap,size_t *payload_len);
+enum persist_update_status persist_update_boot_report(const struct signed_update_io*,const char *target_path,
+ unsigned char *workspace,size_t cap,size_t *payload_len,enum persist_update_status *selfcheck_code);
+enum persist_update_status persist_update_staging_selfcheck(const struct signed_update_io*,const char *target_path,
+ unsigned char *workspace,size_t cap);
 size_t persist_update_boot_log_read(const struct signed_update_io*,struct persist_update_boot_entry *out,
  size_t max_entries,unsigned char *workspace,size_t cap);
 void persist_update_boot_log_dump(const struct signed_update_io*,void (*emit)(void*,const char*),void *emit_ctx,

@@ -124,6 +124,44 @@ static int read_file(void*context,const char*path,unsigned char*buf,size_t cap,s
  *got=size;return closed?1:-1;
 }
 
+static int list_dir(void*context,const char*path,void(*visit)(void*,const char*),void*visit_ctx){
+ struct efi_store*st=context;uint16_t name[128];struct efi_file*dir=0;
+ if(!st||!st->root||!path||!visit||!ascii_path(path,name))return 0;
+ status r=st->root->open(st->root,&dir,name,MODE_READ,0);
+ if(EFI_ERROR(r))return r==EFI_NOT_FOUND?1:0;
+ if(!dir)return 0;
+ _Alignas(8) unsigned char buf[1024];
+ int ok=1;
+ for(;;){
+  size_t size=sizeof buf;
+  r=dir->read(dir,&size,buf);
+  if(EFI_ERROR(r)||size>sizeof buf){ok=0;break;}
+  if(!size)break;
+  size_t off=0;
+  while(off+sizeof(struct efi_file_info_header)<=size){
+   struct efi_file_info_header*info=(struct efi_file_info_header*)(buf+off);
+   if(info->size<sizeof *info||info->size>size-off){ok=0;break;}
+   const unsigned char*raw=buf+off+sizeof *info;
+   size_t max=(size_t)((info->size-sizeof *info)/2u);
+   char entry[128];size_t n=0;int ended=0;
+   for(size_t i=0;i<max;i++){
+    uint16_t c=(uint16_t)raw[2*i]|((uint16_t)raw[2*i+1]<<8);
+    if(!c){ended=1;break;}
+    if(c<32||c>126||c=='/'||c=='\\'||n+1>=sizeof entry){ok=0;break;}
+    entry[n++]=(char)c;
+   }
+   if(!ok||!ended){ok=0;break;}
+   entry[n]=0;
+   if(n&&!((n==1&&entry[0]=='.')||(n==2&&entry[0]=='.'&&entry[1]=='.')))
+    visit(visit_ctx,entry);
+   off+=info->size;
+  }
+  if(!ok)break;
+ }
+ if(dir->close&&EFI_ERROR(dir->close(dir)))ok=0;
+ return ok;
+}
+
 static int write_file(void*context,const char*path,const unsigned char*buf,size_t len){
  struct efi_store*st=context;uint16_t name[128];
  if(!st||!st->root||!path||(!buf&&len)||!ascii_path(path,name)||!parent_directories(st,name))return 0;
@@ -293,6 +331,7 @@ static int store_open(struct efi_store*st,handle image,struct system_table*s){
  st->io.ctx=st;st->io.read_file=read_file;st->io.write_file=write_file;
  st->io.replace_file=replace_file;st->io.free_bytes=free_bytes;
  st->io.rename_file=rename_file_cb;st->io.delete_file=delete_file_cb;
+ st->io.list_dir=list_dir;
  return 1;
 }
 static void store_close(struct efi_store*st){
@@ -558,14 +597,24 @@ int efi_network_update_screen(handle image,struct system_table *s,struct boot_in
   store_close(&store);return 0;
  }
  size_t boot_len=0;
- const enum persist_update_status boot_st=persist_update_boot(&store.io,"VORAMNIA/INCOMING/BOOTX64.EFI",
-  workspace,PERSIST_UPDATE_WORKSPACE_SIZE,&boot_len);
+ enum persist_update_status selfcheck_st=PU_SC_CLEAN;
+ const enum persist_update_status boot_st=persist_update_boot_report(&store.io,"VORAMNIA/INCOMING/BOOTX64.EFI",
+  workspace,PERSIST_UPDATE_WORKSPACE_SIZE,&boot_len,&selfcheck_st);
  if(boot_st==PU_RESTORED_PREV)say(s,L"PREVIOUS UPDATE RESTORED AFTER TARGET CHECK FAILED.\r\n");
  else if(boot_st==PU_ROLLED_BACK)say(s,L"ROLLBACK REQUEST COMPLETED - PREVIOUS UPDATE RESTORED.\r\n");
  else if(boot_st==PU_ROLLBACK_NO_BACKUP||boot_st==PU_ROLLBACK_BACKUP_MISMATCH||
          boot_st==PU_ROLLBACK_BAD_REQUEST||boot_st==PU_ROLLBACK_OLD_FORMAT||
          boot_st==PU_ROLLBACK_CURRENT)
   say(s,L"ROLLBACK REQUEST REFUSED - TARGET AND BACKUP UNCHANGED.\r\n");
+ {
+  char line[96];size_t p=0;
+  const char*prefix="STAGING SELF-CHECK: ";
+  for(size_t i=0;prefix[i]&&p+1<sizeof line;i++)line[p++]=prefix[i];
+  const char*code=persist_update_status_code_name(selfcheck_st);
+  for(size_t i=0;code[i]&&p+1<sizeof line;i++)line[p++]=code[i];
+  line[p]=0;
+  say_ascii(s,line);
+ }
  static _Alignas(16) unsigned char preboot_map[262144];
  int changed=0,have_key=0;
  struct input_key key={0,0};

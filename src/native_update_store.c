@@ -126,6 +126,6 @@ int native_update_stage_cb(void *ctx,const unsigned char *manifest,size_t manife
  s.sig=sig;s.sig_len=sig_len;s.payload=payload;s.payload_len=payload_len;
  s.staged_ready=0;
  unsigned char digest[32];update_sha256(payload,payload_len,digest);hex_encode(digest,s.incoming_sha);
- struct signed_update_io io={&s,read_file,write_file,replace_file,free_bytes,0,0};
+ struct signed_update_io io={&s,read_file,write_file,replace_file,free_bytes,0,0,0};
  return (int)signed_update_stage(&io,update_workspace,sizeof update_workspace,report);
 }

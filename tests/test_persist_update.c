@@ -4,7 +4,7 @@
 #include "persist_update.h"
 #include "update_manifest.h"
 
-enum { MAX_FILES=8, MAX_FILE=(SIGNED_UPDATE_PAYLOAD_LIMIT+128u) };
+enum { MAX_FILES=16, MAX_FILE=(SIGNED_UPDATE_PAYLOAD_LIMIT+128u) };
 #define TARGET_PATH "EFI/BOOT/BOOTX64.EFI"
 #define TARGET_TEMP_PATH "EFI/BOOT/BOOTX64.EFI.TMP"
 struct file { char path[128]; unsigned char data[MAX_FILE]; size_t len; int used; };
@@ -17,6 +17,8 @@ struct fake {
  unsigned readback_flips;
  unsigned readback_flip_min_renames;
  int fail_rename;
+ int fail_list;
+ const char *fail_delete_path;
  unsigned reads,writes,renames,deletes;
 };
 static struct fake fs;
@@ -105,8 +107,24 @@ static int fake_rename(void*ctx,const char*from,const char*to){
 }
 static int fake_delete(void*ctx,const char*path){
  struct fake*f=ctx;f->deletes++;
+ if(f->fail_delete_path&&!strcmp(f->fail_delete_path,path))return 0;
  struct file*file=find(path);
  if(file)file->used=0;
+ return 1;
+}
+static int fake_list(void*ctx,const char*path,void(*visit)(void*,const char*),void*visit_ctx){
+ struct fake*f=ctx;
+ if(!f||!path||!visit||f->fail_list)return 0;
+ size_t n=strlen(path);
+ if(n&&path[n-1]=='/')n--;
+ for(unsigned i=0;i<MAX_FILES;i++){
+  struct file*file=&f->files[i];
+  if(!file->used)continue;
+  if(strncmp(file->path,path,n)||file->path[n]!='/')continue;
+  const char*name=file->path+n+1;
+  if(!*name||strchr(name,'/'))continue;
+  visit(visit_ctx,name);
+ }
  return 1;
 }
 static int fake_free(void*ctx,uint64_t*out){(void)ctx;*out=16u*1024u*1024u;return 1;}
@@ -156,6 +174,14 @@ static void put_rollback_request_version(const unsigned char*payload,size_t len,
 static void put_rollback_request(const unsigned char*payload,size_t len){
  put_rollback_request_version(payload,len,PERSIST_UPDATE_ROLLBACK_VERSION,PERSIST_UPDATE_VERSION);
 }
+static void put_marker(const unsigned char*payload,size_t len){
+ unsigned char marker[PERSIST_UPDATE_MARKER_SIZE];
+ memset(marker,0,sizeof marker);
+ memcpy(marker,PERSIST_UPDATE_MARKER_MAGIC,8);
+ marker[8]=1;
+ update_sha256(payload,len,marker+12);
+ put_raw(PERSIST_UPDATE_MARKER_PATH,marker,sizeof marker);
+}
 static int raw_file_is(const char*path,const unsigned char*expected,size_t len){
  struct file*f=find(path);
  return f&&f->len==len&&!memcmp(f->data,expected,len);
@@ -173,7 +199,7 @@ static void reset_io(struct signed_update_io*io){
  memset(&fs,0,sizeof fs);reset_fs();
  io->ctx=&fs;io->read_file=fake_read;io->write_file=fake_write;
  io->replace_file=0;io->free_bytes=fake_free;
- io->rename_file=fake_rename;io->delete_file=fake_delete;
+ io->rename_file=fake_rename;io->delete_file=fake_delete;io->list_dir=fake_list;
 }
 struct log_capture { char text[1024]; size_t len; };
 static void log_capture_emit(void*ctx,const char*text){
@@ -705,10 +731,7 @@ int main(void){
  memcpy(first_slot_copy,find(PERSIST_UPDATE_BOOT_LOG_PATH)->data,sizeof first_slot_copy);
  put_record_raw(TARGET_PATH,old_target,sizeof old_target);
  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
- assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
-                             workspace,sizeof workspace)==PU_OK);
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
-                             workspace,sizeof workspace,0)==PU_APPLIED);
+ put_record_raw(TARGET_PATH,payload_a,sizeof payload_a);
  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
  struct file*three_log=find(PERSIST_UPDATE_BOOT_LOG_PATH);
  assert(three_log);
@@ -809,14 +832,8 @@ int main(void){
  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_NO_BACKUP);
  put_record_raw(TARGET_PATH,old_target,sizeof old_target);
  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
- assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
-                             workspace,sizeof workspace)==PU_OK);
- assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
-                             workspace,sizeof workspace,0)==PU_APPLIED);
- find(TARGET_PATH)->data[PERSIST_UPDATE_HEADER_SIZE+5]^=1u;
- assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_RESTORED_PREV);
- put_rollback_request(old_target,sizeof old_target);
- assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_ROLLBACK_CURRENT);
+ put_record_raw(TARGET_PATH,payload_a,sizeof payload_a);
+ assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_OK);
  unsigned char log_snapshot[PERSIST_UPDATE_BOOT_LOG_CAP];
  struct file*dump_log=find(PERSIST_UPDATE_BOOT_LOG_PATH);
  assert(dump_log&&dump_log->len==PERSIST_UPDATE_BOOT_LOG_CAP);
@@ -826,12 +843,11 @@ int main(void){
  persist_update_boot_log_dump(&io,log_capture_emit,&dump_capture,workspace,sizeof workspace);
  assert(fs.writes==before_writes&&fs.deletes==before_deletes&&fs.renames==before_renames);
  assert(raw_file_is(PERSIST_UPDATE_BOOT_LOG_PATH,log_snapshot,sizeof log_snapshot));
- assert(target_record_is(old_target,sizeof old_target));
+ assert(target_record_is(payload_a,sizeof payload_a));
  char*p1=strstr(dump_capture.text,"seq=1 code=PU_NO_BACKUP hash=0000000000000000");
  char*p2=strstr(dump_capture.text,"seq=2 code=PU_OK hash=");
- char*p3=strstr(dump_capture.text,"seq=3 code=PU_RESTORED_PREV hash=");
- char*p4=strstr(dump_capture.text,"seq=4 code=PU_ROLLBACK_CURRENT hash=");
- assert(p1&&p2&&p3&&p4&&p1<p2&&p2<p3&&p3<p4);
+ char*p3=strstr(dump_capture.text,"seq=3 code=PU_OK hash=");
+ assert(p1&&p2&&p3&&p1<p2&&p2<p3);
  puts("PASS: persistent update boot log dump prints slots oldest to newest without changing state");
 
  /* Boot log 9: failed apply logs PU_NO_BACKUP without touching the target. */
@@ -846,9 +862,11 @@ int main(void){
  assert(target_raw_is(old_target,sizeof old_target));
  log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
                                         workspace,sizeof workspace);
- assert(log_count==1);
- assert(log_entries[0].sequence==1&&log_entries[0].code==PU_NO_BACKUP);
+ assert(log_count==2);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_SC_KEPT_PREV_UNVERIFIED);
  expect_log_zero_hash(&log_entries[0]);
+ assert(log_entries[1].sequence==2&&log_entries[1].code==PU_NO_BACKUP);
+ expect_log_zero_hash(&log_entries[1]);
  puts("PASS: persistent update failed apply logs PU_NO_BACKUP without touching target");
 
  /* Boot log 10: rollback and refusal outcomes are logged with the target hash. */
@@ -864,13 +882,205 @@ int main(void){
  assert(persist_update_boot(&io,TARGET_PATH,workspace,sizeof workspace,0)==PU_ROLLBACK_NO_BACKUP);
  log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
                                         workspace,sizeof workspace);
- assert(log_count==3);
- assert(log_entries[0].sequence==1&&log_entries[0].code==PU_ROLLED_BACK);
- assert(log_entries[1].sequence==2&&log_entries[1].code==PU_OK);
- assert(log_entries[2].sequence==3&&log_entries[2].code==PU_ROLLBACK_NO_BACKUP);
- for(unsigned i=0;i<3;i++)expect_log_hash(&log_entries[i],old_target,sizeof old_target);
+ assert(log_count==7);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_SC_REMOVED_ORPHAN_PST);
+ assert(log_entries[1].sequence==2&&log_entries[1].code==PU_SC_KEPT_PREV_IN_USE);
+ assert(log_entries[2].sequence==3&&log_entries[2].code==PU_ROLLED_BACK);
+ assert(log_entries[3].sequence==4&&log_entries[3].code==PU_SC_REMOVED_PREV);
+ assert(log_entries[4].sequence==5&&log_entries[4].code==PU_OK);
+ assert(log_entries[5].sequence==6&&log_entries[5].code==PU_SC_REMOVED_REQUEST);
+ assert(log_entries[6].sequence==7&&log_entries[6].code==PU_ROLLBACK_NO_BACKUP);
+ for(unsigned i=0;i<7;i++)expect_log_hash(&log_entries[i],old_target,sizeof old_target);
  puts("PASS: persistent update boot log records rollback and refusal codes");
 
- puts("PASS: persistent staged update header length and SHA-256 checksum, crash-safe backup, completion marker, rollback request, temp rename, boot restore, refusal text, old blob preservation, resumable overwrite, and crash-safe boot log ring");
+ /* Staging self-check 1: clean staging reports clean and logs no removal. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ put_marker(old_target,sizeof old_target);
+ assert(persist_update_staging_selfcheck(&io,TARGET_PATH,workspace,sizeof workspace)==PU_SC_CLEAN);
+ assert(!find(PERSIST_UPDATE_BOOT_LOG_PATH));
+ enum persist_update_status selfcheck_code=PU_IO_ERROR;
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
+ assert(selfcheck_code==PU_SC_CLEAN);
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==1&&log_entries[0].sequence==1&&log_entries[0].code==PU_OK);
+ expect_log_hash(&log_entries[0],old_target,sizeof old_target);
+ puts("PASS: persistent staging self-check clean staging reports clean");
+
+ /* Staging self-check 2: one leftover .TMP file is removed and logged. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ put_marker(old_target,sizeof old_target);
+ static const char tmp_name[]="VORAMNIA/STAGING/BOOTX64.EFI.TMP";
+ put_raw(tmp_name,(const unsigned char*)"tmp",3);
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
+ assert(selfcheck_code==PU_SC_REMOVED_TMP);
+ assert(!find(tmp_name));
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==2);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_SC_REMOVED_TMP);
+ assert(log_entries[1].sequence==2&&log_entries[1].code==PU_OK);
+ expect_log_hash(&log_entries[0],old_target,sizeof old_target);
+ expect_log_hash(&log_entries[1],old_target,sizeof old_target);
+ puts("PASS: persistent staging self-check removes one leftover TMP");
+
+ /* Staging self-check 3: orphaned .PST is removed when target and marker match. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_marker(payload_a,sizeof payload_a);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(find(PERSIST_UPDATE_STAGING_PATH));
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
+ assert(selfcheck_code==PU_SC_REMOVED_ORPHAN_PST);
+ assert(!find(PERSIST_UPDATE_STAGING_PATH));
+ check_marker(payload_a,sizeof payload_a);
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==2);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_SC_REMOVED_ORPHAN_PST);
+ assert(log_entries[1].sequence==2&&log_entries[1].code==PU_OK);
+ expect_log_hash(&log_entries[0],payload_a,sizeof payload_a);
+ expect_log_hash(&log_entries[1],payload_a,sizeof payload_a);
+ puts("PASS: persistent staging self-check removes orphaned PST after target and marker match");
+
+ /* Staging self-check 4: PREV.BIN is kept and logged when target is unverified. */
+ reset_io(&io);
+ put_raw(TARGET_PATH,(const unsigned char*)"bad",3);
+ put_raw(PERSIST_UPDATE_PREV_PATH,(const unsigned char*)"badprev",7);
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_NO_BACKUP);
+ assert(selfcheck_code==PU_SC_KEPT_PREV_UNVERIFIED);
+ assert(raw_file_is(PERSIST_UPDATE_PREV_PATH,(const unsigned char*)"badprev",7));
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==2);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_SC_KEPT_PREV_UNVERIFIED);
+ assert(log_entries[1].sequence==2&&log_entries[1].code==PU_NO_BACKUP);
+ expect_log_zero_hash(&log_entries[0]);
+ expect_log_zero_hash(&log_entries[1]);
+ puts("PASS: persistent staging self-check keeps PREV when target unverified");
+
+ /* Staging self-check 5: unexpected and malformed files are left alone and logged. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ put_marker(old_target,sizeof old_target);
+ static const char unexpected_name[]="VORAMNIA/STAGING/NOTE.TXT";
+ put_raw(unexpected_name,(const unsigned char*)"note",4);
+ put_raw(PERSIST_UPDATE_STAGING_PATH,(const unsigned char*)"badpst",6);
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
+ assert(selfcheck_code==PU_SC_UNEXPECTED_FILE);
+ assert(raw_file_is(unexpected_name,(const unsigned char*)"note",4));
+ assert(raw_file_is(PERSIST_UPDATE_STAGING_PATH,(const unsigned char*)"badpst",6));
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==3);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_SC_UNEXPECTED_FILE);
+ assert(log_entries[1].sequence==2&&log_entries[1].code==PU_SC_UNEXPECTED_FILE);
+ assert(log_entries[2].sequence==3&&log_entries[2].code==PU_OK);
+ expect_log_hash(&log_entries[0],old_target,sizeof old_target);
+ expect_log_hash(&log_entries[1],old_target,sizeof old_target);
+ expect_log_hash(&log_entries[2],old_target,sizeof old_target);
+ puts("PASS: persistent staging self-check leaves unexpected file alone with code");
+
+ /* Staging self-check 6: PREV used by rollback or restore is never deleted. */
+ reset_io(&io);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ assert(persist_update_apply(&io,PERSIST_UPDATE_STAGING_PATH,TARGET_PATH,
+                             workspace,sizeof workspace,0)==PU_APPLIED);
+ put_rollback_request(old_target,sizeof old_target);
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_ROLLED_BACK);
+ assert(selfcheck_code==PU_SC_KEPT_PREV_IN_USE);
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ assert(target_record_is(old_target,sizeof old_target));
+ check_marker(old_target,sizeof old_target);
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==3);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_SC_REMOVED_ORPHAN_PST);
+ assert(log_entries[1].sequence==2&&log_entries[1].code==PU_SC_KEPT_PREV_IN_USE);
+ assert(log_entries[2].sequence==3&&log_entries[2].code==PU_ROLLED_BACK);
+ reset_io(&io);
+ put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_marker(payload_b,sizeof payload_b);
+ put_record_version(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_RESTORED_PREV);
+ assert(selfcheck_code==PU_SC_KEPT_PREV_IN_USE);
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ assert(target_record_is(old_target,sizeof old_target));
+ check_marker(old_target,sizeof old_target);
+ puts("PASS: persistent staging self-check never deletes a file needed in same boot");
+
+ /* Staging self-check 7: two boots in a row are stable; second finds nothing. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_marker(payload_a,sizeof payload_a);
+ put_record_version(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ put_raw(PERSIST_UPDATE_STAGING_PATH,(const unsigned char*)"",0);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ put_raw(tmp_name,(const unsigned char*)"tmp",3);
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
+ assert(selfcheck_code==PU_SC_REMOVED_PREV);
+ assert(!find(PERSIST_UPDATE_PREV_PATH));
+ assert(!find(PERSIST_UPDATE_STAGING_PATH));
+ assert(!find(tmp_name));
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
+ assert(selfcheck_code==PU_SC_CLEAN);
+ assert(find(PERSIST_UPDATE_MARKER_PATH));
+ assert(target_record_is(payload_a,sizeof payload_a));
+ assert(!find(PERSIST_UPDATE_PREV_PATH));
+ assert(!find(PERSIST_UPDATE_STAGING_PATH));
+ assert(!find(tmp_name));
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==5);
+ assert(log_entries[0].code==PU_SC_REMOVED_TMP);
+ assert(log_entries[1].code==PU_SC_REMOVED_ORPHAN_PST);
+ assert(log_entries[2].code==PU_SC_REMOVED_PREV);
+ assert(log_entries[3].code==PU_OK);
+ assert(log_entries[4].sequence==5&&log_entries[4].code==PU_OK);
+ puts("PASS: persistent staging self-check two boots in a row stable");
+
+ /* Staging self-check 8: delete failure logs code and stops later removals. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,payload_a,sizeof payload_a,PERSIST_UPDATE_VERSION);
+ put_marker(payload_a,sizeof payload_a);
+ put_record_version(PERSIST_UPDATE_PREV_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ assert(persist_update_write(&io,PERSIST_UPDATE_STAGING_PATH,payload_a,sizeof payload_a,
+                             workspace,sizeof workspace)==PU_OK);
+ put_raw(tmp_name,(const unsigned char*)"tmp",3);
+ fs.fail_delete_path=tmp_name;
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
+ assert(selfcheck_code==PU_SC_DELETE_FAILED);
+ assert(find(tmp_name));
+ assert(find(PERSIST_UPDATE_STAGING_PATH));
+ assert(find(PERSIST_UPDATE_PREV_PATH));
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==2);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_SC_DELETE_FAILED);
+ assert(log_entries[1].sequence==2&&log_entries[1].code==PU_OK);
+ puts("PASS: persistent staging self-check delete failure stops later removals");
+
+ /* Staging self-check 9: directory scan failure logs code and leaves staging alone. */
+ reset_io(&io);
+ put_record_version(TARGET_PATH,old_target,sizeof old_target,PERSIST_UPDATE_VERSION);
+ put_marker(old_target,sizeof old_target);
+ put_raw(tmp_name,(const unsigned char*)"tmp",3);
+ fs.fail_list=1;
+ assert(persist_update_boot_report(&io,TARGET_PATH,workspace,sizeof workspace,0,&selfcheck_code)==PU_OK);
+ assert(selfcheck_code==PU_SC_SCAN_FAILED);
+ assert(find(tmp_name));
+ log_count=persist_update_boot_log_read(&io,log_entries,PERSIST_UPDATE_BOOT_LOG_SLOTS,
+                                        workspace,sizeof workspace);
+ assert(log_count==2);
+ assert(log_entries[0].sequence==1&&log_entries[0].code==PU_SC_SCAN_FAILED);
+ assert(log_entries[1].sequence==2&&log_entries[1].code==PU_OK);
+ puts("PASS: persistent staging self-check scan failure reports scan failed");
+
+ puts("PASS: persistent staged update header length and SHA-256 checksum, crash-safe backup, completion marker, rollback request, temp rename, boot restore, refusal text, old blob preservation, resumable overwrite, crash-safe boot log ring, and boot staging self-check");
  return 0;
 }

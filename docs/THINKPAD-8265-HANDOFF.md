@@ -180,18 +180,72 @@ Refusal codes and rules:
 - `PU_ROLLBACK_CURRENT`: the request names the payload already in the current
   valid target; rollback does not run.
 
-A refused request leaves the target, backup, and marker untouched and is
-removed after boot reports the refusal, so the same request does not repeat.
-An unreadable request returns `PU_IO_ERROR` and stays in place. A request with
-no backup reports `PU_ROLLBACK_NO_BACKUP` before the current-target check.
+A refused request leaves the target, backup, and marker untouched. The boot
+staging self-check removes the refused request, so the same request does not
+repeat. An unreadable request returns `PU_IO_ERROR` and stays in place. A
+request with no backup reports `PU_ROLLBACK_NO_BACKUP` before the
+current-target check.
+
+### Staging self-check
+
+After the boot apply/restore/rollback decisions, boot runs one self-check over
+`VORAMNIA/STAGING/` before it appends the final boot status slot. The storage
+interface adds a `list_dir` callback at the end of `struct signed_update_io`:
+the UEFI store reads directory entries through `EFI_FILE_PROTOCOL`, and host
+and fault-test fakes enumerate their fake filesystem. `persist_update_boot_report`
+returns the boot status and an out self-check code; `persist_update_boot` wraps
+it, and `persist_update_staging_selfcheck` runs the same check directly.
+
+The check removes files in this fixed order, and each later removal runs only
+when every earlier step succeeded:
+
+1. Direct staging files whose name ends in `.TMP` are removed. A delete
+   failure logs `PU_SC_DELETE_FAILED` and stops all later cleanup steps.
+2. A `ROLLBACK.REQ` refused by this boot's rollback step is removed. A valid
+   request the boot used is already removed by the rollback step; a request
+   left without a boot refusal is treated as unexpected and left alone.
+3. A valid `BOOTX64.EFI.PST` staging record is removed only when the target
+   verifies and its completion marker matches the target payload hash. If the
+   target is unverified or its marker does not match, the record stays. A
+   malformed `.PST` is logged as unexpected and left alone; a valid pending
+   `.PST` that is not orphaned also stays.
+4. `PREV.BIN` is removed only when the target verifies as current and complete
+   (legacy version 1, or version 2 with a matching marker) and this boot did
+   not use or protect it. If the target is unverified or incomplete it is kept
+   and logged as `PU_SC_KEPT_PREV_UNVERIFIED`. If this boot restored or rolled
+   back to `PREV.BIN`, or refused a rollback request while keeping the backup
+   unchanged, it is kept and logged as `PU_SC_KEPT_PREV_IN_USE`.
+
+Every direct file in the staging directory that is not one of the known
+records is left alone and logged as `PU_SC_UNEXPECTED_FILE`. The leading
+`.TMP` cleanup removes only `.TMP` names; unexpected files are not deleted.
+A directory scan failure logs `PU_SC_SCAN_FAILED` and removes nothing.
+Summary code priority is scan failure, delete failure, unexpected file, then
+the last removal or refusal code, with `PU_SC_CLEAN` when nothing was found.
+
+Self-check codes are appended after `PU_ROLLBACK_CURRENT`:
+
+- `PU_SC_CLEAN`: staging had nothing to remove or report.
+- `PU_SC_REMOVED_TMP`: one or more leftover `.TMP` files were removed.
+- `PU_SC_REMOVED_REQUEST`: the refused rollback request was removed.
+- `PU_SC_REMOVED_ORPHAN_PST`: the orphaned `.PST` record was removed.
+- `PU_SC_REMOVED_PREV`: the unneeded `PREV.BIN` backup was removed.
+- `PU_SC_UNEXPECTED_FILE`: an unexpected or malformed staging file was left alone.
+- `PU_SC_KEPT_PREV_UNVERIFIED`: `PREV.BIN` stayed because the target is not verified complete.
+- `PU_SC_KEPT_PREV_IN_USE`: `PREV.BIN` stayed because this boot needs or protects it.
+- `PU_SC_DELETE_FAILED`: a removal failed and later cleanup steps stopped.
+- `PU_SC_SCAN_FAILED`: the staging directory could not be listed; nothing was removed.
 
 ### Boot log
 
 Path: `VORAMNIA/STAGING/BOOT.LOG`. The file is a fixed ring of **8 slots of
 512 bytes each**, with a hard file size cap of **4096 bytes** (it keeps the
-last 8 boots). It is written once for every `persist_update_boot` outcome that
-can report a status, including `PU_OK`, `PU_RESTORED_PREV`, `PU_NO_BACKUP`,
-`PU_ROLLED_BACK`, and all rollback refusal codes. Each slot is little-endian:
+last 8 boots). Every self-check removal, refusal, or unexpected-file event
+appends a slot with its `PU_SC_*` code before the final boot status slot. A
+clean self-check adds no event slot. The final slot is written for every
+`persist_update_boot` outcome that can report a status, including `PU_OK`,
+`PU_RESTORED_PREV`, `PU_NO_BACKUP`, `PU_ROLLED_BACK`, and all rollback refusal
+codes. Each slot is little-endian:
 
 - Bytes `0..7`: magic `VORABLG1`.
 - Bytes `8..11`: uint32 slot format version `1`.
@@ -238,11 +292,17 @@ one slot, three boots keep three slots in order, ring wrap keeps the newest
 and drops the oldest, torn slot skipped, partial trailing slot skipped, log
 full of garbage reads cleanly, log never grows past its cap, dump prints slots
 oldest to newest without changing state, failed apply logs `PU_NO_BACKUP`
-without touching the target, and rollback/refusal codes are logged.
+without touching the target, and rollback/refusal codes are logged. Staging
+self-check tests cover clean staging reports clean, one `.TMP` removed,
+orphaned `.PST` removed after target and marker match, `PREV.BIN` kept when
+the target is unverified, unexpected and malformed files left alone with
+their code, `PREV.BIN` never deleted when the same boot uses it, two boots in
+a row stable with the second finding nothing, delete failure stopping later
+steps, and directory scan failure reporting `PU_SC_SCAN_FAILED`.
 
 The Lab 43 network update screen calls boot recovery at entry and prints a
 distinct line when it restores `PREV.BIN`, completes a rollback request, or
-refuses a rollback request.
+refuses a rollback request, followed by `STAGING SELF-CHECK: <PU_SC_CODE>`.
 
 `tests/test_persist_update_faults.c` is a test-only fault-injection harness
 using a fake filesystem and the production `persist_update` functions. It

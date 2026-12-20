@@ -50,6 +50,10 @@ struct signed_update_io {
  int (*free_bytes)(void*,uint64_t*);
  int (*rename_file)(void*,const char*,const char*);
  int (*delete_file)(void*,const char*);
+ /* Calls visit(visit_ctx, name) for each direct child name in dir_path.
+  * Returns 1 when the directory was listed (empty is allowed), 0 on error.
+  * A missing directory is reported as an empty listing. */
+ int (*list_dir)(void*,const char*,void (*visit)(void*,const char*),void*);
 };
 
 struct signed_update_report {

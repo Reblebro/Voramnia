@@ -110,7 +110,7 @@ int main(void){
  memset(seed,1,32);crypto_ed25519_key_pair(factory_sk,factory_pk,seed);
  memset(seed,2,32);crypto_ed25519_key_pair(owner_sk,owner_pk,seed);
  setup_usb();
- struct signed_update_io io={&fs,fake_read,fake_write,fake_write,fake_free,0,0};
+ struct signed_update_io io={&fs,fake_read,fake_write,fake_write,fake_free,0,0,0};
  static unsigned char workspace[SIGNED_UPDATE_WORKSPACE_SIZE];
  struct signed_update_report r;
  unsigned char factory[256];make_payload(factory,10,1);

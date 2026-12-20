@@ -135,10 +135,23 @@ static int fake_delete(void*ctx,const char*path){
  if(file)file->used=0;
  return 1;
 }
+static int fake_list(void*ctx,const char*path,void(*visit)(void*,const char*),void*visit_ctx){
+ struct fake*f=ctx;
+ if(!f||!path||!visit)return 0;
+ size_t n=strlen(path);
+ for(unsigned i=0;i<MAX_FILES;i++){
+  if(!f->files[i].used)continue;
+  if(strncmp(f->files[i].path,path,n)||f->files[i].path[n]!='/')continue;
+  const char*name=f->files[i].path+n+1;
+  if(!*name||strchr(name,'/'))continue;
+  visit(visit_ctx,name);
+ }
+ return 1;
+}
 static int fake_free(void*ctx,uint64_t*out){(void)ctx;*out=16u*1024u*1024u;return 1;}
 
 static struct signed_update_io make_io(void){
- struct signed_update_io io={&fs,fake_read,fake_write,0,fake_free,fake_rename,fake_delete};
+ struct signed_update_io io={&fs,fake_read,fake_write,0,fake_free,fake_rename,fake_delete,fake_list};
  return io;
 }
 static void reset_fs(void){

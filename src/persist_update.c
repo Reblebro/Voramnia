@@ -211,7 +211,7 @@ static int boot_slot_decode(const unsigned char*slot,struct persist_update_boot_
  if(le32(slot+8)!=PERSIST_UPDATE_BOOT_LOG_VERSION)return 0;
  uint32_t seq=le32(slot+12);
  uint32_t code=le32(slot+16);
- if(!seq||code>(uint32_t)PU_ROLLBACK_CURRENT)return 0;
+ if(!seq||code>(uint32_t)PU_SC_SCAN_FAILED)return 0;
  uint32_t h=2166136261u;
  for(size_t i=0;i<PERSIST_UPDATE_BOOT_LOG_SLOT_SIZE;i++){
   unsigned char b=(i>=28u&&i<32u)?0:slot[i];
@@ -224,6 +224,52 @@ static int boot_slot_decode(const unsigned char*slot,struct persist_update_boot_
 }
 static void boot_slot_zero(unsigned char*p,size_t n){
  for(size_t i=0;i<n;i++)p[i]=0;
+}
+static int path_join_name(const char*dir,const char*name,char*out,size_t cap){
+ if(!dir||!name||!out||!cap)return 0;
+ size_t n=0;
+ for(size_t i=0;dir[i];i++){if(n+1>=cap)return 0;out[n++]=dir[i];}
+ if(!n||out[n-1]!='/'){if(n+1>=cap)return 0;out[n++]='/';}
+ for(size_t i=0;name[i];i++){if(n+1>=cap)return 0;out[n++]=name[i];}
+ out[n]=0;return 1;
+}
+static int text_is(const char*a,const char*b){
+ if(!a||!b)return 0;
+ while(*a&&*a==*b){a++;b++;}
+ return *a==*b;
+}
+static int name_ends_with(const char*name,const char*suffix){
+ size_t n=0,sn=0;
+ while(name&&name[n])n++;
+ while(suffix&&suffix[sn])sn++;
+ if(!name||!suffix||sn>n)return 0;
+ for(size_t i=0;i<sn;i++)if(name[n-sn+i]!=suffix[i])return 0;
+ return 1;
+}
+#define SELFCHECK_MAX_NAMES 16u
+#define SELFCHECK_NAME_CAP 64u
+struct selfcheck_names {
+ char names[SELFCHECK_MAX_NAMES][SELFCHECK_NAME_CAP];
+ unsigned count;
+ int overflow;
+};
+static void selfcheck_collect(void*ctx,const char*name){
+ struct selfcheck_names*c=ctx;
+ if(!c||!name||!*name)return;
+ if(text_is(name,".")||text_is(name,".."))return;
+ size_t n=0;
+ while(name[n]){
+  if(n+1>=SELFCHECK_NAME_CAP){c->overflow=1;return;}
+  n++;
+ }
+ if(c->count>=SELFCHECK_MAX_NAMES){c->overflow=1;return;}
+ for(size_t i=0;i<=n;i++)c->names[c->count][i]=name[i];
+ c->count++;
+}
+static int selfcheck_has_name(const struct selfcheck_names*c,const char*name){
+ if(!c||!name)return 0;
+ for(unsigned i=0;i<c->count;i++)if(text_is(c->names[i],name))return 1;
+ return 0;
 }
 static void boot_log_append(const struct signed_update_io*io,enum persist_update_status status,
  const unsigned char hash8[8],unsigned char*workspace,size_t cap){
@@ -275,8 +321,9 @@ static void boot_log_append(const struct signed_update_io*io,enum persist_update
 }
 
 static enum persist_update_status boot_internal(const struct signed_update_io*io,const char*target_path,
- unsigned char*workspace,size_t cap,size_t*payload_len){
+ unsigned char*workspace,size_t cap,size_t*payload_len,int*refused_request){
  if(payload_len)*payload_len=0;
+ if(refused_request)*refused_request=0;
  if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
     !target_path||!*target_path||!workspace)return PU_IO_ERROR;
  char temp[PERSIST_UPDATE_PATH_CAP];
@@ -288,27 +335,27 @@ static enum persist_update_status boot_internal(const struct signed_update_io*io
  int req_r=io->read_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH,workspace,cap,&req_got);
  if(req_r!=0){
   if(req_r==-2){
-   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   if(refused_request)*refused_request=1;
    return PU_ROLLBACK_BAD_REQUEST;
   }
   if(req_r<0)return PU_IO_ERROR;
   have_request=1;
   if(req_got!=PERSIST_UPDATE_ROLLBACK_HEADER_SIZE){
-   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   if(refused_request)*refused_request=1;
    return PU_ROLLBACK_BAD_REQUEST;
   }
   for(size_t i=0;i<8;i++)if(workspace[i]!=(unsigned char)PERSIST_UPDATE_ROLLBACK_MAGIC[i]){
-   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   if(refused_request)*refused_request=1;
    return PU_ROLLBACK_BAD_REQUEST;
   }
   uint32_t req_ver=le32(workspace+8);
   uint32_t named_ver=le32(workspace+12);
   if(req_ver<named_ver){
-   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   if(refused_request)*refused_request=1;
    return PU_ROLLBACK_OLD_FORMAT;
   }
   if(req_ver!=PERSIST_UPDATE_ROLLBACK_VERSION||named_ver!=PERSIST_UPDATE_VERSION){
-   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   if(refused_request)*refused_request=1;
    return PU_ROLLBACK_BAD_REQUEST;
   }
   for(size_t i=0;i<32;i++)request_hash[i]=workspace[16+i];
@@ -326,22 +373,22 @@ static enum persist_update_status boot_internal(const struct signed_update_io*io
   enum persist_update_status bst=persist_update_verify(io,PERSIST_UPDATE_PREV_PATH,
    workspace,cap,&prev_len);
   if(bst==PU_NOT_STAGED){
-   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   if(refused_request)*refused_request=1;
    return PU_ROLLBACK_NO_BACKUP;
   }
   if(bst!=PU_OK){
    if(bst==PU_IO_ERROR)return PU_IO_ERROR;
-   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   if(refused_request)*refused_request=1;
    return PU_ROLLBACK_BACKUP_MISMATCH;
   }
   unsigned char prev_hash[32];
   for(size_t i=0;i<32;i++)prev_hash[i]=workspace[16+i];
   if(current_valid&&equal(current_hash,request_hash,32)){
-   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   if(refused_request)*refused_request=1;
    return PU_ROLLBACK_CURRENT;
   }
   if(!equal(prev_hash,request_hash,32)){
-   (void)io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH);
+   if(refused_request)*refused_request=1;
    return PU_ROLLBACK_BACKUP_MISMATCH;
   }
   enum persist_update_status st=restore_target_record(io,target_path,temp,workspace,cap,
@@ -363,13 +410,11 @@ static enum persist_update_status boot_internal(const struct signed_update_io*io
   if(version==PERSIST_UPDATE_LEGACY_VERSION){
    /* Legacy version 1 records predate the marker and count as finished. */
    (void)io->delete_file(io->ctx,PERSIST_UPDATE_MARKER_PATH);
-   (void)io->delete_file(io->ctx,PERSIST_UPDATE_PREV_PATH);
    if(payload_len)*payload_len=len;
    return PU_OK;
   }
   if(marker_matches(io,target_hash,workspace,cap)){
-   /* Finished version 2 target: keep its marker, drop the backup. */
-   (void)io->delete_file(io->ctx,PERSIST_UPDATE_PREV_PATH);
+   /* Finished version 2 target: self-check drops an unneeded backup. */
    if(payload_len)*payload_len=len;
    return PU_OK;
   }
@@ -389,13 +434,120 @@ static enum persist_update_status boot_internal(const struct signed_update_io*io
  return PU_RESTORED_PREV;
 }
 
-enum persist_update_status persist_update_boot(const struct signed_update_io*io,const char*target_path,
- unsigned char*workspace,size_t cap,size_t*payload_len){
+static enum persist_update_status selfcheck_run(const struct signed_update_io*io,const char*target_path,
+ unsigned char*workspace,size_t cap,int prev_used,int refused_request){
+ if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
+    !target_path||!*target_path||!workspace||cap<PERSIST_UPDATE_HEADER_SIZE)
+  return PU_SC_SCAN_FAILED;
+ unsigned char hash8[8]={0};
+ int target_valid=0,marker_ok=0,target_complete=0;
+ size_t tlen=0;
+ if(persist_update_verify(io,target_path,workspace,cap,&tlen)==PU_OK){
+  target_valid=1;
+  unsigned char target_hash[32];
+  for(size_t i=0;i<32;i++)target_hash[i]=workspace[16+i];
+  for(size_t i=0;i<8;i++)hash8[i]=target_hash[i];
+  uint32_t ver=le32(workspace+8);
+  marker_ok=marker_matches(io,target_hash,workspace,cap);
+  if(ver==PERSIST_UPDATE_LEGACY_VERSION||marker_ok)target_complete=1;
+ }
+ if(!io->list_dir){
+  boot_log_append(io,PU_SC_SCAN_FAILED,hash8,workspace,cap);
+  return PU_SC_SCAN_FAILED;
+ }
+ struct selfcheck_names names;
+ names.count=0;names.overflow=0;
+ if(!io->list_dir(io->ctx,PERSIST_UPDATE_STAGING_DIR,selfcheck_collect,&names)){
+  boot_log_append(io,PU_SC_SCAN_FAILED,hash8,workspace,cap);
+  return PU_SC_SCAN_FAILED;
+ }
+ enum persist_update_status last=PU_SC_CLEAN;
+ int delete_failed=0;
+ int unexpected=names.overflow?1:0;
+ if(names.overflow)boot_log_append(io,PU_SC_UNEXPECTED_FILE,hash8,workspace,cap);
+ /* Step 1: leftover .TMP files. */
+ if(!delete_failed){
+  for(unsigned i=0;i<names.count;i++){
+   if(!name_ends_with(names.names[i],".TMP"))continue;
+   char full[PERSIST_UPDATE_PATH_CAP];
+   if(!path_join_name(PERSIST_UPDATE_STAGING_DIR,names.names[i],full,sizeof full)||
+      !io->delete_file(io->ctx,full)){
+    boot_log_append(io,PU_SC_DELETE_FAILED,hash8,workspace,cap);
+    delete_failed=1;break;
+   }
+   boot_log_append(io,PU_SC_REMOVED_TMP,hash8,workspace,cap);
+   last=PU_SC_REMOVED_TMP;
+  }
+ }
+ /* Step 2: refused request file. */
+ if(!delete_failed&&selfcheck_has_name(&names,"ROLLBACK.REQ")){
+  if(!refused_request){
+   boot_log_append(io,PU_SC_UNEXPECTED_FILE,hash8,workspace,cap);
+   unexpected=1;
+  }else if(io->delete_file(io->ctx,PERSIST_UPDATE_ROLLBACK_PATH)){
+   boot_log_append(io,PU_SC_REMOVED_REQUEST,hash8,workspace,cap);
+   last=PU_SC_REMOVED_REQUEST;
+  }else{
+   boot_log_append(io,PU_SC_DELETE_FAILED,hash8,workspace,cap);
+   delete_failed=1;
+  }
+ }
+ /* Step 3: orphaned .PST staging record when target and marker match. */
+ if(!delete_failed&&selfcheck_has_name(&names,"BOOTX64.EFI.PST")){
+  size_t slen=0;
+  enum persist_update_status pst=persist_update_verify(io,PERSIST_UPDATE_STAGING_PATH,workspace,cap,&slen);
+  if(pst!=PU_OK){
+   boot_log_append(io,PU_SC_UNEXPECTED_FILE,hash8,workspace,cap);
+   unexpected=1;
+  }else if(target_valid&&marker_ok){
+   if(io->delete_file(io->ctx,PERSIST_UPDATE_STAGING_PATH)){
+    boot_log_append(io,PU_SC_REMOVED_ORPHAN_PST,hash8,workspace,cap);
+    last=PU_SC_REMOVED_ORPHAN_PST;
+   }else{
+    boot_log_append(io,PU_SC_DELETE_FAILED,hash8,workspace,cap);
+    delete_failed=1;
+   }
+  }
+ }
+ /* Step 4: PREV.BIN only when target is current and complete. */
+ if(!delete_failed&&selfcheck_has_name(&names,"PREV.BIN")){
+  if(!target_complete){
+   boot_log_append(io,PU_SC_KEPT_PREV_UNVERIFIED,hash8,workspace,cap);
+   last=PU_SC_KEPT_PREV_UNVERIFIED;
+  }else if(prev_used||refused_request){
+   boot_log_append(io,PU_SC_KEPT_PREV_IN_USE,hash8,workspace,cap);
+   last=PU_SC_KEPT_PREV_IN_USE;
+  }else if(io->delete_file(io->ctx,PERSIST_UPDATE_PREV_PATH)){
+   boot_log_append(io,PU_SC_REMOVED_PREV,hash8,workspace,cap);
+   last=PU_SC_REMOVED_PREV;
+  }else{
+   boot_log_append(io,PU_SC_DELETE_FAILED,hash8,workspace,cap);
+   delete_failed=1;
+  }
+ }
+ /* Leave unexpected files alone and report each. */
+ for(unsigned i=0;i<names.count;i++){
+  const char*n=names.names[i];
+  if(name_ends_with(n,".TMP"))continue;
+  if(text_is(n,"BOOT.LOG")||text_is(n,"APPLIED.MKR")||text_is(n,"PREV.BIN")||
+     text_is(n,"ROLLBACK.REQ")||text_is(n,"BOOTX64.EFI.PST"))continue;
+  boot_log_append(io,PU_SC_UNEXPECTED_FILE,hash8,workspace,cap);
+  unexpected=1;
+ }
+ if(delete_failed)return PU_SC_DELETE_FAILED;
+ if(unexpected)return PU_SC_UNEXPECTED_FILE;
+ return last;
+}
+
+enum persist_update_status persist_update_boot_report(const struct signed_update_io*io,const char*target_path,
+ unsigned char*workspace,size_t cap,size_t*payload_len,enum persist_update_status*selfcheck_code){
+ if(selfcheck_code)*selfcheck_code=PU_SC_CLEAN;
  if(payload_len)*payload_len=0;
  if(!io||!io->read_file||!io->write_file||!io->rename_file||!io->delete_file||
     !target_path||!*target_path||!workspace)return PU_IO_ERROR;
+ int refused_request=0;
  size_t len=0;
- enum persist_update_status st=boot_internal(io,target_path,workspace,cap,&len);
+ enum persist_update_status st=boot_internal(io,target_path,workspace,cap,&len,&refused_request);
  if(payload_len)*payload_len=len;
  unsigned char hash8[8]={0};
  if(cap>=PERSIST_UPDATE_HEADER_SIZE){
@@ -403,8 +555,21 @@ enum persist_update_status persist_update_boot(const struct signed_update_io*io,
   if(persist_update_verify(io,target_path,workspace,cap,&got)==PU_OK)
    for(size_t i=0;i<8;i++)hash8[i]=workspace[16+i];
  }
+ int prev_used=(st==PU_RESTORED_PREV||st==PU_ROLLED_BACK);
+ enum persist_update_status sc=selfcheck_run(io,target_path,workspace,cap,prev_used,refused_request);
+ if(selfcheck_code)*selfcheck_code=sc;
  boot_log_append(io,st,hash8,workspace,cap);
  return st;
+}
+
+enum persist_update_status persist_update_boot(const struct signed_update_io*io,const char*target_path,
+ unsigned char*workspace,size_t cap,size_t*payload_len){
+ return persist_update_boot_report(io,target_path,workspace,cap,payload_len,0);
+}
+
+enum persist_update_status persist_update_staging_selfcheck(const struct signed_update_io*io,const char*target_path,
+ unsigned char*workspace,size_t cap){
+ return selfcheck_run(io,target_path,workspace,cap,0,0);
 }
 
 size_t persist_update_boot_log_read(const struct signed_update_io*io,struct persist_update_boot_entry*out,
@@ -490,6 +655,16 @@ const char *persist_update_status_code_name(enum persist_update_status status){
  case PU_ROLLBACK_BAD_REQUEST:return "PU_ROLLBACK_BAD_REQUEST";
  case PU_ROLLBACK_OLD_FORMAT:return "PU_ROLLBACK_OLD_FORMAT";
  case PU_ROLLBACK_CURRENT:return "PU_ROLLBACK_CURRENT";
+ case PU_SC_CLEAN:return "PU_SC_CLEAN";
+ case PU_SC_REMOVED_TMP:return "PU_SC_REMOVED_TMP";
+ case PU_SC_REMOVED_REQUEST:return "PU_SC_REMOVED_REQUEST";
+ case PU_SC_REMOVED_ORPHAN_PST:return "PU_SC_REMOVED_ORPHAN_PST";
+ case PU_SC_REMOVED_PREV:return "PU_SC_REMOVED_PREV";
+ case PU_SC_UNEXPECTED_FILE:return "PU_SC_UNEXPECTED_FILE";
+ case PU_SC_KEPT_PREV_UNVERIFIED:return "PU_SC_KEPT_PREV_UNVERIFIED";
+ case PU_SC_KEPT_PREV_IN_USE:return "PU_SC_KEPT_PREV_IN_USE";
+ case PU_SC_DELETE_FAILED:return "PU_SC_DELETE_FAILED";
+ case PU_SC_SCAN_FAILED:return "PU_SC_SCAN_FAILED";
  default:return "PU_UNKNOWN";
  }
 }
@@ -514,6 +689,16 @@ const char *persist_update_status_text(enum persist_update_status status){
  case PU_ROLLBACK_BAD_REQUEST:return "ROLLBACK REFUSED - REQUEST MALFORMED OR TORN";
  case PU_ROLLBACK_OLD_FORMAT:return "ROLLBACK REFUSED - REQUEST OLDER THAN NAMED RECORD FORMAT";
  case PU_ROLLBACK_CURRENT:return "ROLLBACK REFUSED - REQUEST NAMES CURRENT TARGET";
+ case PU_SC_CLEAN:return "STAGING SELF-CHECK CLEAN - NOTHING TO REMOVE";
+ case PU_SC_REMOVED_TMP:return "STAGING SELF-CHECK REMOVED LEFTOVER TMP FILE";
+ case PU_SC_REMOVED_REQUEST:return "STAGING SELF-CHECK REMOVED REFUSED ROLLBACK REQUEST";
+ case PU_SC_REMOVED_ORPHAN_PST:return "STAGING SELF-CHECK REMOVED ORPHANED PST RECORD";
+ case PU_SC_REMOVED_PREV:return "STAGING SELF-CHECK REMOVED UNNEEDED PREV BACKUP";
+ case PU_SC_UNEXPECTED_FILE:return "STAGING SELF-CHECK FOUND UNEXPECTED FILE - LEFT ALONE";
+ case PU_SC_KEPT_PREV_UNVERIFIED:return "STAGING SELF-CHECK KEPT PREV - TARGET NOT VERIFIED AND COMPLETE";
+ case PU_SC_KEPT_PREV_IN_USE:return "STAGING SELF-CHECK KEPT PREV - USED BY THIS BOOT";
+ case PU_SC_DELETE_FAILED:return "STAGING SELF-CHECK REMOVAL FAILED - STOPPED";
+ case PU_SC_SCAN_FAILED:return "STAGING SELF-CHECK SCAN FAILED - NOTHING REMOVED";
  default:return "UNKNOWN STAGED UPDATE STATUS";
  }
 }
